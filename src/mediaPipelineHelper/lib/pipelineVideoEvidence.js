@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { inspectStreams, inspectMedia } = require("./mediaSourceProbe");
 const { framehash } = require("./mediaFrameEvidence");
 const { copiedVideoShift, transformedPacketShift } = require("./mediaClockEvidence");
+const { promotedVideoPackets } = require("./mediaVideoPresentation");
 const { verifyMappedAudioClocks, equivalentHevcExtradata } = require("./mediaClockVerification");
 const { verifyCopiedAudio } = require("./mediaCopiedAudio");
 const { fileDigest } = require("./mediaEvidenceFiles");
@@ -85,9 +86,11 @@ async function verifyVideoStage(request, directory, tools) {
     const sourcePackets = framehash(request.sourceFile, `0:v:${index}`, "copy", tools.ffmpeg, directory);
     const candidatePackets = framehash(request.candidateFile, `0:v:${index}`, "copy", tools.ffmpeg, directory);
     const hevcCopy = !transcoded && stream.codec_name === "hevc" && actual.codec_name === "hevc";
+    const packets = transcoded ? null : promotedVideoPackets(request.sourceFile, request.candidateFile,
+      index, index, sourcePackets, candidatePackets);
     const shift = transcoded
       ? transformedPacketShift(sourcePackets, candidatePackets)
-      : copiedVideoShift(sourcePackets, candidatePackets,
+      : copiedVideoShift(packets.source, packets.output,
         hevcCopy ? { allowEquivalentExtradata: () => equivalentHevcExtradata(request.sourceFile, index, request.candidateFile, index, tools.ffprobe) } : {});
     if (offset && !sameOffset(offset, shift)) throw Error("Video streams have independent timeline shifts");
     offset = shift;

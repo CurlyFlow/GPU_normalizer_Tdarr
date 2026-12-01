@@ -3,18 +3,24 @@
 const path = require("node:path");
 const { recoverPublishedFile } = require("./publishedImportRecovery");
 
-async function getId(args, app, host, headers, title) {
+function entityId(value) {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^[1-9]\d*$/.test(value))) return -1;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : -1;
+}
+
+async function getId(args, app, host, request, title) {
   const imdb = /\b(tt|nm|co|ev|ch|ni)\d{7,10}\b/i.exec(title)?.[0] || "";
   const entity = app === "radarr" ? "movie" : "series";
   if (imdb) {
-    const response = await args.deps.axios({ method: "get", headers, timeout: 15000, maxContentLength: 4194304,
+    const response = await args.deps.axios({ ...request, method: "get",
       url: `${host}/api/v3/${entity}/lookup?term=imdb:${imdb}` });
-    const id = Number(response.data?.[0]?.id ?? -1);
+    const id = entityId(response.data?.[0]?.id);
     if (id !== -1) return id;
   }
-  const response = await args.deps.axios({ method: "get", headers, timeout: 15000, maxContentLength: 4194304,
+  const response = await args.deps.axios({ ...request, method: "get",
       url: `${host}/api/v3/parse?title=${encodeURIComponent(title)}` });
-  return Number(response.data?.[entity]?.id ?? -1);
+  return entityId(response.data?.[entity]?.id);
 }
 
 async function notifyPublishedPackage(args) {
@@ -22,6 +28,7 @@ async function notifyPublishedPackage(args) {
   if (!["radarr", "sonarr"].includes(app)) throw new Error("Unsupported Arr application");
   const host = String(args.inputs.arr_host).trim().replace(/\/$/, "");
   const headers = { "Content-Type": "application/json", "X-Api-Key": String(args.inputs.arr_api_key), Accept: "application/json" };
+  const request = { headers, timeout: 15000, maxContentLength: 4194304, maxRedirects: 0 };
   const original = args.originalLibraryFile?._id || "";
   const current = args.inputFileObj?._id || "";
   try {
@@ -31,12 +38,12 @@ async function notifyPublishedPackage(args) {
       path.basename(original, path.extname(original)), path.basename(current, path.extname(current))];
     let id = -1;
     for (const title of new Set(titles.filter(value => typeof value === "string" && value))) {
-      id = await getId(args, app, host, headers, title);
+      id = await getId(args, app, host, request, title);
       if (id !== -1) break;
     }
     let notified = id !== -1;
     if (notified) {
-      await args.deps.axios({ method: "post", url: `${host}/api/v3/command`, headers, timeout: 15000, maxContentLength: 4194304,
+      await args.deps.axios({ ...request, method: "post", url: `${host}/api/v3/command`,
         data: JSON.stringify(app === "radarr" ? { name: "RefreshMovie", movieIds: [id] }
           : { name: "RefreshSeries", seriesId: id }) });
       args.jobLog("Arr refresh queued.");

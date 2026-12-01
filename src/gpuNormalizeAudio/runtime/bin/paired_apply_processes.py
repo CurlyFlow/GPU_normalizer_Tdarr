@@ -1,23 +1,72 @@
 import os
-import signal
 import subprocess
-import sys
 import threading
+
+from paired_apply_output import PairedOutputCapture
+
+TERMINATION_GRACE_SECONDS = 5
 
 
 class ManagedProcess:
-    def __init__(self, name, proc, handles=None, output_thread=None):
+    def __init__(self, name, proc, handles=None):
         self.name = name
         self.proc = proc
         self.handles = list(handles or [])
-        self.output_thread = output_thread
+        self.output = None
+        self.stop_requested = False
+        self.stop_timer = None
+        self.error = None
+        self.closed = False
+        self.lock = threading.Lock()
+
+    def kill(self):
+        try:
+            if self.proc.poll() is None:
+                self.proc.kill()
+        except ProcessLookupError:
+            pass
+        except OSError as error:
+            self.error = self.error or error
+
+    def terminate(self):
+        with self.lock:
+            if self.closed or self.stop_requested:
+                return
+            self.stop_requested = True
+            if self.proc.poll() is not None:
+                return
+            try:
+                self.proc.terminate()
+            except ProcessLookupError:
+                pass
+            except OSError as error:
+                self.error = self.error or error
+            self.stop_timer = threading.Timer(TERMINATION_GRACE_SECONDS, self.kill)
+            self.stop_timer.start()
 
     def wait(self):
-        code = self.proc.wait()
-        if self.output_thread is not None:
-            self.output_thread.join()
-        self.close()
-        return code
+        try:
+            code = self.proc.wait(timeout=TERMINATION_GRACE_SECONDS if self.stop_requested else None)
+        except subprocess.TimeoutExpired:
+            if not self.stop_requested:
+                raise
+            self.kill()
+            code = self.proc.wait(timeout=TERMINATION_GRACE_SECONDS)
+        with self.lock:
+            self.closed = True
+            timer = self.stop_timer
+            if timer is not None:
+                timer.cancel()
+        if timer is not None:
+            timer.join()
+        try:
+            if self.output is not None:
+                self.output.finish()
+            if self.error is not None:
+                raise self.error
+            return code
+        finally:
+            self.close()
 
     def close(self):
         while self.handles:
@@ -33,49 +82,16 @@ class PairedApplyProcessSupervisor:
         self.processes = []
 
     def terminate_process(self, managed):
-        proc = managed.proc
-        if proc.poll() is not None:
-            return
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except Exception:
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+        managed.terminate()
 
     def terminate_all(self):
         for managed in self.processes:
             self.terminate_process(managed)
 
-    def wait_silent(self, managed):
-        try:
-            return managed.wait()
-        except Exception:
-            return 0
-
-    def _tee_output(self, pipe, paths, emit_stdout):
-        handles = [open(path, 'ab', buffering=0) for path in paths]
-        try:
-            while True:
-                chunk = pipe.read(65536)
-                if not chunk:
-                    break
-                if emit_stdout:
-                    sys.stdout.buffer.write(chunk)
-                    sys.stdout.buffer.flush()
-                for handle in handles:
-                    handle.write(chunk)
-        finally:
-            for handle in handles:
-                handle.close()
-            pipe.close()
-
     def start_shell(self, name, command, *, tee_paths=(), emit_stdout=True, stderr_path=None, pass_fds=(), parent_fds=()):
         handles = []
         stdout = None
         stderr = None
-        output_thread = None
         if tee_paths:
             stdout = subprocess.PIPE
             stderr = subprocess.STDOUT
@@ -88,9 +104,13 @@ class PairedApplyProcessSupervisor:
                 stdin=subprocess.DEVNULL,
                 stdout=stdout,
                 stderr=stderr,
-                start_new_session=True,
+                start_new_session=False,
                 pass_fds=tuple(pass_fds),
             )
+        except BaseException:
+            for handle in handles:
+                handle.close()
+            raise
         finally:
             for fd in tuple(pass_fds) + tuple(parent_fds):
                 if fd is None:
@@ -99,11 +119,16 @@ class PairedApplyProcessSupervisor:
                     os.close(fd)
                 except OSError:
                     pass
-        if tee_paths:
-            output_thread = threading.Thread(target=self._tee_output, args=(proc.stdout, tee_paths, emit_stdout), daemon=True)
-            output_thread.start()
-        managed = ManagedProcess(name, proc, handles=handles, output_thread=output_thread)
+        managed = ManagedProcess(name, proc, handles=handles)
         self.processes.append(managed)
+        if tee_paths:
+            try:
+                managed.output = PairedOutputCapture(proc.stdout, tee_paths, emit_stdout,
+                                                    managed.terminate, TERMINATION_GRACE_SECONDS)
+            except BaseException:
+                managed.terminate()
+                managed.wait()
+                raise
         return managed
 
     def run_foreground(self, name, command):
@@ -111,8 +136,12 @@ class PairedApplyProcessSupervisor:
         return managed.wait()
 
     def close_all(self):
+        self.terminate_all()
+        error = None
         for managed in self.processes:
-            if managed.proc.poll() is None:
-                self.wait_silent(managed)
-            else:
-                managed.close()
+            try:
+                managed.wait()
+            except Exception as failure:
+                error = error or failure
+        if error is not None:
+            raise error

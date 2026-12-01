@@ -5,7 +5,7 @@ const prepareOnlyDisplay = {
   sets: [{ logic: "AND", inputs: [{ name: "phase", value: "prepare", condition: "===" }] }],
 };
 
-const details = () => ({
+const detailsForInputDefaults = (inputDefaults) => ({
   name: "Media Pipeline Helper",
   description: "Explicit prepare/finish stages around GPU Normalize Audio. Owns media admission, repair, video/subtitles, publication, application handoff and acknowledged audited download rejection.",
   style: { borderColor: "#a78bfa" }, tags: "video,media,prepare,publish,helper",
@@ -24,9 +24,9 @@ const details = () => ({
     { label: "Include Untagged Companion Subtitles", name: "sidecarIncludeUntagged", type: "boolean", defaultValue: true, inputUI: { type: "switch" }, tooltip: "Finish: include untagged companion subtitles using the configured default language." },
     { label: "HEVC Video Preset", name: "videoPreset", type: "string", defaultValue: "p5", inputUI: { type: "dropdown", options: ["p1", "p2", "p3", "p4", "p5", "p6", "p7"] }, tooltip: "Finish: NVENC preset p1–p7. Already-HEVC video is copied." },
     { label: "HEVC Video Quality (QP)", name: "videoQuality", type: "string", defaultValue: "25", inputUI: { type: "text" }, tooltip: "Finish: integer0–51; lower values retain more quality. Applies only when video encoding is required." },
-    { label: "Max Concurrent CPU Tasks", name: "maxConcurrentCpuJobs", type: "string", defaultValue: "1", inputUI: { type: "text", displayConditions: prepareOnlyDisplay }, tooltip: "Prepare (inherited by Finish): host-wide CPU concurrency limit across all running jobs and plugins for preparation, probes, copy muxing, verification, and publication. 0 disables the guard." },
-    { label: "Max Concurrent GPU Tasks", name: "maxConcurrentJobs", type: "string", defaultValue: "1", inputUI: { type: "text", displayConditions: prepareOnlyDisplay }, tooltip: "Prepare (inherited by Finish): host-wide GPU concurrency limit across all running jobs and plugins (shared with GPU Normalize Audio; Finish uses GPU slots only for NVENC video encoding). 0 disables the guard." },
-    { label: "Debug Logging", name: "debugLogging", type: "boolean", defaultValue: false, inputUI: { type: "switch" }, tooltip: "Default off. Enables full successful helper FFmpeg output." },
+    { label: "Max Concurrent CPU Tasks", name: "maxConcurrentCpuJobs", type: "string", defaultValue: inputDefaults.maxConcurrentCpuJobs, inputUI: { type: "text", displayConditions: prepareOnlyDisplay }, tooltip: "Prepare (inherited by Finish): host-wide CPU concurrency limit across all running jobs and plugins for preparation, probes, copy muxing, verification, and publication. 0 disables the guard." },
+    { label: "Max Concurrent GPU Tasks", name: "maxConcurrentJobs", type: "string", defaultValue: inputDefaults.maxConcurrentJobs, inputUI: { type: "text", displayConditions: prepareOnlyDisplay }, tooltip: "Prepare (inherited by Finish): host-wide GPU concurrency limit across all running jobs and plugins (shared with GPU Normalize Audio; Finish uses GPU slots only for NVENC video encoding). 0 disables the guard." },
+    { label: "Debug Logging", name: "debugLogging", type: "boolean", defaultValue: inputDefaults.debugLogging, inputUI: { type: "switch" }, tooltip: `Default ${inputDefaults.debugLogging ? "on" : "off"}. Enables full successful helper FFmpeg output.` },
     { label: "FFprobe Executable", name: "ffprobePath", type: "string", defaultValue: "", inputUI: { type: "text" }, tooltip: "Optional individual executable path. Empty uses FFPROBE or ffprobe from PATH; FFmpeg comes from the actual Tdarr worker configuration. No host-specific binary directory is assumed." },
     { label: "Completed Directory", name: "outputDirectory", type: "string", defaultValue: "", inputUI: { type: "directory" }, tooltip: "Required: same completed root on both helper nodes. Publication preserves package ownership and byte identity." },
     { label: "Decision and Publication State Directory", name: "namingStateDirectory", type: "string", defaultValue: "", inputUI: { type: "directory" }, tooltip: "Required: same existing private persistent directory on both helper nodes. Stores immutable identity/hash/media/decision/ACK/cleanup evidence outside packages." },
@@ -42,4 +42,7 @@ const details = () => ({
   ],
 });
 
-module.exports = { details };
+// Tdarr loads the flattened installed closure; source tools inject the data.
+const details = () => detailsForInputDefaults(require("./audioInputDefaults").inputDefaults);
+
+module.exports = { details, detailsForInputDefaults };

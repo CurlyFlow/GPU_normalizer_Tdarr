@@ -9,7 +9,8 @@ const { verifyCopiedAudio } = require("./mediaCopiedAudio");
 const { stereoReferenceRecipe, singleAudioReferenceRecipe } = require("./mediaAudioReferenceRecipe");
 const { loadCpuReferencePlugin, referenceEnvironment, beginReference, finishReference } = require("./mediaReferenceProof");
 const { requireReferenceCapacity } = require("./mediaAudioReferenceCapacity");
-const { normalizesAudio } = require("./mediaAudioValueProtocol");
+const { normalizesAudio, CPU_PLUGIN_SHA256 } = require("./mediaAudioValueProtocol");
+const { createCpuExecutionObserver } = require("./mediaReferenceExecution");
 
 function referenceMeasurement(line) {
   if (typeof line !== "string" || line.length > 4096 || !line.startsWith("Loudnorm first pass values returned:")) return null;
@@ -102,10 +103,16 @@ async function createNormalizationReference(request, map, directory, tools) {
   const referenceWork = path.join(directory, "cpu-oracle");
   fs.mkdirSync(referenceWork, { mode: 0o700 });
   let measurement = null;
-  const result = await cpu.plugin({ inputFileObj: { _id: prepared, ffProbeData: { streams: inspectStreams(prepared, tools.ffprobe) } },
+  const preparedStreams = inspectStreams(prepared, tools.ffprobe);
+  const execution = request.plugin.sha256 === CPU_PLUGIN_SHA256 ? createCpuExecutionObserver({
+    ffmpegPath: request.ffmpegPath, prepared, inputs: map.inputs,
+    sourceRate: Number(preparedStreams.find(stream => stream.type === "audio")?.sample_rate),
+  }) : null;
+  const result = await cpu.plugin({ inputFileObj: { _id: prepared, ffProbeData: { streams: preparedStreams } },
     inputs: { ...map.inputs }, ffmpegPath: request.ffmpegPath, platform: process.platform, workerType: "transcodecpu",
     workDir: referenceWork, variables: {}, deps: { fsextra: { ensureDirSync: dir => fs.mkdirSync(dir, { recursive: true, mode: 0o700 }) } },
-    jobLog(line) { measurement = referenceMeasurement(line) || measurement; }, logFullCliOutput: false, updateWorker() {} });
+    jobLog(line) { measurement = referenceMeasurement(line) || measurement; if (execution) execution.observe(line); },
+    logFullCliOutput: Boolean(execution), updateWorker() {} });
   if (result.outputNumber !== 1 || typeof result.outputFileObj?._id !== "string") throw Error("Unsupported CPU reference outcome");
   const output = result.outputFileObj._id;
   if (output !== prepared && (!path.resolve(output).startsWith(referenceWork + path.sep) || fs.realpathSync(output) !== output)) {
@@ -113,6 +120,8 @@ async function createNormalizationReference(request, map, directory, tools) {
   }
   const proof = finishReference(start, output, request.ffmpegPath);
   proof.measurement = measurement;
+  if (execution) proof.execution = execution.finish(output, measurement,
+    Number(inspectStreams(output, tools.ffprobe).find(stream => stream.type === "audio")?.sample_rate));
   if (fileDigest(request.plugin.file).sha256 !== request.plugin.sha256) throw Error("Independent CPU normalizer changed during execution");
   return { output, proof };
 }

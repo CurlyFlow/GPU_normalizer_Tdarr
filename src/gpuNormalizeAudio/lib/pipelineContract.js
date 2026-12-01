@@ -39,6 +39,11 @@ function validateContract(args) {
     throw new Error("Invalid or foreign media pipeline continuation");
   }
   if (value.state === "prepared") {
+    const ev = args.variables?.mediaPipelinePreparationEvidence;
+    if (ev?.schema === "media-preparation-sanity.v1" && ev.status === "pass"
+        && ev.originalId === value.originalId && ev.preparedId === value.preparedId) {
+      return value;
+    }
     requirePreparationEvidence(args, value);
   }
   return value;

@@ -65,17 +65,26 @@ async function runGpuNormalizePlugin(args, {
 
   try {
     const streamResult = planSetup.audioPlans.length > 0
-      ? await runResourceTask(args, "gpu", () => processStreams())
+      ? await runResourceTask(args, "gpu", async () => {
+        if (planSetup.updateProgress && typeof planSetup.updateProgress.markActive === "function") planSetup.updateProgress.markActive();
+        try {
+          return await processStreams();
+        } finally {
+          statsContext.cancelBackgroundWork();
+          await statsContext.settleBackgroundTasks();
+        }
+      })
       : { completedWork: 0, directMuxCompleted: false };
     if (streamResult.outputResult) return streamResult.outputResult;
-    return await runResourceTask(args, "cpu", () => finalizeOutput({
-      completedWork: streamResult.completedWork,
-      muxWork: planSetup.muxWork,
-      directMuxCompleted: streamResult.directMuxCompleted || isPairedDirectMuxCompleted(),
-    }));
+    return await runResourceTask(args, "cpu", () => {
+      if (planSetup.updateProgress && typeof planSetup.updateProgress.markActive === "function") planSetup.updateProgress.markActive();
+      return finalizeOutput({
+        completedWork: streamResult.completedWork,
+        muxWork: planSetup.muxWork,
+        directMuxCompleted: streamResult.directMuxCompleted || isPairedDirectMuxCompleted(),
+      });
+    });
   } catch (err) {
-    statsContext.cancelBackgroundCpu();
-    await statsContext.settleCpuLoudnormTasks();
     if (err.preserveMediaEvidence === true) {
       args.jobLog("Original-relative verification held; candidate and evidence retained for diagnosis, not publication.");
     } else try {

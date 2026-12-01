@@ -13,10 +13,12 @@ const {
   createPluginPlanSetup,
 } = require("./pluginPlanSetup");
 const { rejectInput } = require("./inputRejection");
+const { inputDefaults } = require("./audioInputDefaults");
+const { installedNormalizerVersion } = require("./outputAudioSpecs");
 
 function initializePluginRun({ args, details }) {
   const { getContainer, getFileName, getPluginWorkDir } = initializePluginInputs(args, details);
-  const debugLogging = boolInput(args.inputs.debugLogging, false) || args.logFullCliOutput === true;
+  const debugLogging = boolInput(args.inputs.debugLogging, inputDefaults.debugLogging) || args.logFullCliOutput === true;
   args.logFullCliOutput = debugLogging;
 
   const streams = (((args.inputFileObj || {}).ffProbeData || {}).streams);
@@ -26,9 +28,16 @@ function initializePluginRun({ args, details }) {
     requestedInputs: Object.fromEntries(details().inputs.map(input => [input.name, args.inputs[input.name]])),
   } };
   const audioStreams = streams.filter((stream) => stream.codec_type === "audio");
-  const earlyResult = audioStreams.length === 0
+  let earlyResult = audioStreams.length === 0
     ? rejectInput(args, "noAudioStreams") : null;
-  const requireGpuWorker = boolInput(args.inputs.requireGpuWorker, true);
+  const currentVersion = installedNormalizerVersion();
+  const existingTag = String(args.inputFileObj?.ffProbeData?.format?.tags?.gpu_normalize_version || "").trim();
+  if (!earlyResult && currentVersion !== "dev" && existingTag === currentVersion) {
+    args.jobLog(`GPU Normalize Audio: file already normalized at current revision (${currentVersion}); skipping.`);
+    if (typeof args.updateWorker === "function") args.updateWorker({ percentage: 100, ETA: "0:00:00" });
+    earlyResult = { outputFileObj: args.inputFileObj, outputNumber: 1, variables: args.variables };
+  }
+  const requireGpuWorker = boolInput(args.inputs.requireGpuWorker, inputDefaults.requireGpuWorker);
   const workerType = String(args.workerType || "").trim().toLowerCase();
   if (!earlyResult && requireGpuWorker && workerType && workerType !== "transcodegpu") {
     throw new Error(`GPU Normalize Audio must run on a Transcode GPU worker; Tdarr scheduled workerType=${workerType}. Add a Worker Type gate or disable Transcode CPU workers for this flow.`);

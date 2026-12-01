@@ -8,7 +8,7 @@ extern "C" __global__ void safe_feedback_channel_energy_f64_kernel(
     const double *a
 ) {
     const unsigned int c = blockIdx.x;
-    if (threadIdx.x != 0 || channels != 6U || c >= channels) return;
+    if (threadIdx.x != 0 || channels < 6U || channels > 8U || c >= channels) return;
     const int slot = ebur_channel_slot_dev(channels, c);
     if (slot < 0) return;
     const double weight = ebur_slot_weight_dev(slot);
@@ -19,7 +19,7 @@ extern "C" __global__ void safe_feedback_channel_energy_f64_kernel(
     double v3 = out_states[base + 2];
     double v4 = out_states[base + 3];
     for (unsigned int n = 0; n < frames; n++) {
-        const double x = output[((unsigned long long)n * 6ULL) + c];
+        const double x = output[((unsigned long long)n * (unsigned long long)channels) + c];
         const double v0 = kweight_v0_rn_dev(x, a, v1, v2, v3, v4);
         const double y = kweight_y_rn_dev(b, v0, v1, v2, v3, v4);
         frame_energy[((unsigned long long)n * 5ULL) + (unsigned int)slot] = y * y * weight;
@@ -87,7 +87,7 @@ extern "C" __global__ void safe_feedback_stitch_f64_kernel(
     unsigned int fill_gain_count,
     unsigned int source_faithful_stereo
 ) {
-    if (blockIdx.x != 0 || threadIdx.x != 0 || (channels != 6U && channels != 2U)) return;
+    if (blockIdx.x != 0 || threadIdx.x != 0 || (channels != 2U && (channels < 6U || channels > 8U))) return;
     const int source_precomputed = source_faithful_stereo >= 2U && channels == 2U && input_window_sums;
     const double weights[21] = {
         0.0019290645132252328,

@@ -9,64 +9,7 @@ const {
 const {
   loudnormNumber,
 } = require("./common");
-
-function envNumber(name, fallback = 0) {
-  const raw = process.env[name];
-  const value = raw === undefined || raw === "" ? fallback : Number(raw);
-  return Number.isFinite(value) ? value : fallback;
-}
-
-function createFirstPassParityPolicy() {
-  const mixedStereoOffsetEps = () => envNumber("LOUDNORM_GPU_FIRST_PASS_MIXED_STEREO_OFFSET_EPS", 0);
-
-  const applyMixedStereoOffsetEps = (plan, values) => {
-    if (!plan.stereoFallback) return values;
-    const eps = mixedStereoOffsetEps();
-    if (eps !== 0) {
-      values.target_offset = (loudnormNumber(values, "target_offset") + eps).toFixed(2);
-      values.output_i = (loudnormNumber(values, "output_i") - eps).toFixed(2);
-      values._gpuFirstPassMixedStereoOffsetEps = eps;
-    }
-    const inputBias = envNumber("LOUDNORM_GPU_FIRST_PASS_STEREO_INPUT_BIAS_DB");
-    if (inputBias !== 0) {
-      values.input_i = (loudnormNumber(values, "input_i") + inputBias).toFixed(2);
-      values.input_thresh = (loudnormNumber(values, "input_thresh") + inputBias).toFixed(2);
-      values._gpuFirstPassStereoInputBiasDb = inputBias;
-    }
-    const lraBias = envNumber("LOUDNORM_GPU_FIRST_PASS_STEREO_LRA_BIAS_DB");
-    if (lraBias !== 0) {
-      values.input_lra = (loudnormNumber(values, "input_lra") + lraBias).toFixed(2);
-      values._gpuFirstPassStereoLraBiasDb = lraBias;
-    }
-    return values;
-  };
-
-  const applyOriginalOffsetBias = (plan, values) => {
-    if (plan.stereoFallback) return values;
-    const bias = envNumber("LOUDNORM_GPU_FIRST_PASS_ORIGINAL_OFFSET_BIAS_DB", 0);
-    if (bias === 0) return values;
-    const minSeconds = envNumber("LOUDNORM_GPU_FIRST_PASS_ORIGINAL_OFFSET_BIAS_MIN_SECONDS", 120);
-    const planSeconds = plan.channels > 0 ? Number(plan.work || 0) / plan.channels : 0;
-    if (minSeconds > 0 && planSeconds > 0 && planSeconds < minSeconds) return values;
-    values.target_offset = (loudnormNumber(values, "target_offset") + bias).toFixed(2);
-    values.output_i = (loudnormNumber(values, "output_i") - bias).toFixed(2);
-    values._gpuFirstPassOriginalOffsetBiasDb = bias;
-    if (minSeconds > 0) values._gpuFirstPassOriginalOffsetBiasMinSeconds = minSeconds;
-    return values;
-  };
-
-  const apply = (plan, values) => {
-    applyMixedStereoOffsetEps(plan, values);
-    applyOriginalOffsetBias(plan, values);
-    return values;
-  };
-
-  return {
-    apply,
-    envNumber,
-    mixedStereoOffsetEps,
-  };
-}
+const { createGpuFirstPassPolicy } = require("./cpuLoudnormFirstPassPolicy");
 
 function compareGpuFirstPassValues(args, planLabel, cpuValues, gpuValues) {
   const keys = ["input_i", "input_tp", "input_lra", "input_thresh", "target_offset"];
@@ -89,14 +32,14 @@ function createGpuFirstPassTaskRunner({
   trackStatsCachePath,
   wrapRuntimeProfile,
 }) {
-  const parityPolicy = createFirstPassParityPolicy();
+  const firstPassPolicy = createGpuFirstPassPolicy();
   const runFirstPassBackend = createGpuFirstPassExecutionBackends({
     args,
     debugLogging,
     backgroundCpuGroup,
     buildGpuFirstPassInputMeasure,
     buildGpuFirstPassMeasure,
-    parityPolicy,
+    firstPassPolicy,
     runChecked,
     wrapRuntimeProfile,
   });
@@ -109,13 +52,13 @@ function createGpuFirstPassTaskRunner({
     const firstPassPlan = createGpuFirstPassPlan({
       plan,
       writeStatsCache,
-      parityPolicy,
+      firstPassPolicy,
       processingSampleRateFor,
       statsCachePathFor,
       trackStatsCachePath,
     });
     const startedAt = Date.now();
-    return await runFirstPassBackend({
+    const result = await runFirstPassBackend({
       plan,
       firstPassPlan,
       task: {
@@ -125,6 +68,8 @@ function createGpuFirstPassTaskRunner({
         startedAt,
       },
     });
+    if (result.statsSampleRate !== processingSampleRateFor(plan, result.values)) result.statsCache = "";
+    return result;
   };
 
   const startGpuFirstPassTask = (plan, { key, background, queuedAt, opts, measurementStore }) => {

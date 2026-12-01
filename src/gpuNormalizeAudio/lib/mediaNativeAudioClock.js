@@ -1,5 +1,7 @@
 "use strict";
 
+const { observeSync, observeAsync } = require("./mediaEvidenceObservation");
+
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -8,6 +10,7 @@ const { StringDecoder } = require("node:string_decoder");
 const { readEvidenceLines } = require("./mediaEvidenceFiles");
 const { createAudioTimelineAccumulator } = require("./mediaClockEvidence");
 const { unexpectedMediaDiagnostics } = require("./mediaSourceProbe");
+const { ownProcessLifetime } = require("./ownedProcessLifetime");
 
 const STREAM_FIELDS = ["index", "codec_type", "sample_rate", "channels", "time_base"];
 const FRAME_FIELDS = ["media_type", "stream_index", "pts", "nb_samples", "channels"];
@@ -155,7 +158,11 @@ function parseAudioTimelineFile(output, stream, overrideTick = null) {
 function probeAudioTimeline(file, index, stream, ffprobePath, directory, overrideTick = null, evidenceCache = null) {
   assert.ok(Number.isSafeInteger(index) && index >= 0 && index < 256, "Invalid audio ordinal");
   const key = audioTimelineCacheKey(file, index, overrideTick);
-  if (evidenceCache?.timelines?.has(key)) return evidenceCache.timelines.get(key);
+  return observeSync(evidenceCache?.timelines, key,
+    () => produceAudioTimeline(file, index, stream, ffprobePath, directory, overrideTick));
+}
+
+function produceAudioTimeline(file, index, stream, ffprobePath, directory, overrideTick) {
   const owned = fs.mkdtempSync(path.join(directory, ".audio-frame-clock-"));
   const output = path.join(owned, "frames.txt");
   try {
@@ -169,9 +176,7 @@ function probeAudioTimeline(file, index, stream, ffprobePath, directory, overrid
     if (result.error || result.status !== 0 || unexpected) {
       throw Error(`Complete native audio frame inspection failed: ${result.error?.message || unexpected.slice(-4000) || result.status}`);
     }
-    const timeline = parseAudioTimelineFile(output, stream, overrideTick);
-    evidenceCache?.timelines?.set(key, timeline);
-    return timeline;
+    return parseAudioTimelineFile(output, stream, overrideTick);
   } finally {
     if (fs.existsSync(output)) fs.unlinkSync(output);
     fs.rmdirSync(owned);
@@ -181,19 +186,22 @@ function probeAudioTimeline(file, index, stream, ffprobePath, directory, overrid
 function probeAudioTimelineAsync(file, index, stream, ffprobePath, directory, overrideTick = null, evidenceCache = null) {
   assert.ok(Number.isSafeInteger(index) && index >= 0 && index < 256, "Invalid audio ordinal");
   const key = audioTimelineCacheKey(file, index, overrideTick);
-  if (evidenceCache?.timelines?.has(key)) return Promise.resolve(evidenceCache.timelines.get(key));
+  return observeAsync(evidenceCache?.timelines, key,
+    () => produceAudioTimelineAsync(file, index, stream, ffprobePath, directory, overrideTick));
+}
+
+function produceAudioTimelineAsync(file, index, stream, ffprobePath, directory, overrideTick) {
   const parser = createAudioTimelineParser(stream, overrideTick);
   if (!parser) {
-    return Promise.resolve().then(() => probeAudioTimeline(file, index, stream, ffprobePath, directory, overrideTick, evidenceCache));
+    return Promise.resolve().then(() => produceAudioTimeline(file, index, stream, ffprobePath, directory, overrideTick));
   }
   return new Promise((resolve, reject) => {
-    let stderr = "", pending = "", settled = false, escalation = null, parseError = null;
+    let stderr = "", pending = "", settled = false, parseError = null;
     const decoder = new StringDecoder("utf8");
     const finish = (error, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
-      if (escalation) clearTimeout(escalation);
       if (error) return reject(error);
       return resolve(value);
     };
@@ -203,10 +211,10 @@ function probeAudioTimelineAsync(file, index, stream, ffprobePath, directory, ov
     } catch (error) {
       return reject(error);
     }
+    const lifetime = ownProcessLifetime(child);
     const deadline = setTimeout(() => {
-      child.kill("SIGTERM");
-      escalation = setTimeout(() => child.kill("SIGKILL"), 5000);
-      finish(Error("Complete native audio frame inspection failed: timeout"));
+      parseError ??= Error("Complete native audio frame inspection failed: timeout");
+      lifetime.stop();
     }, 900000);
     const consume = (text) => {
       if (parseError) return;
@@ -222,13 +230,18 @@ function probeAudioTimelineAsync(file, index, stream, ffprobePath, directory, ov
     };
     child.stdout.on("data", chunk => {
       try { consume(decoder.write(chunk)); }
-      catch (error) { parseError = error; child.kill("SIGKILL"); }
+      catch (error) { parseError = error; lifetime.kill(); }
     });
     child.stderr.on("data", chunk => {
       if (stderr.length < 16384) stderr += chunk.toString("utf8");
     });
-    child.on("error", error => finish(Error(`Complete native audio frame inspection failed: ${error.message}`)));
-    child.on("close", (code, signal) => {
+    child.on("error", error => {
+      parseError ??= Error(`Complete native audio frame inspection failed: ${error.message}`);
+      lifetime.kill();
+    });
+    child.on("close", async (code, signal) => {
+      try { await lifetime.closed; }
+      catch (error) { return finish(error); }
       if (parseError) return finish(parseError);
       const unexpected = unexpectedMediaDiagnostics(stderr);
       if (signal || code !== 0 || unexpected) {
@@ -237,9 +250,7 @@ function probeAudioTimelineAsync(file, index, stream, ffprobePath, directory, ov
       try {
         const tail = pending + decoder.end();
         if (tail) parser.pushLine(tail.replace(/\r$/, ""));
-        const timeline = parser.finish();
-        evidenceCache?.timelines?.set(key, timeline);
-        return finish(null, timeline);
+        return finish(null, parser.finish());
       } catch (error) {
         return finish(error);
       }

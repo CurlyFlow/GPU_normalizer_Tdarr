@@ -12,11 +12,11 @@ def launch_parallel_skip_safe_feedback(ctx, result, apply_chunk, feedback_state_
     frame_specialized = (
         (getattr(cfg.exact, 'exact_safe_skip_apply_frame_kernel', False) or getattr(cfg.exact, 'exact_skip_apply_rolling_ring_6ch', False))
         and state.enabled('above_threshold')
-        and ctx.args.channels in (2, 6)
+        and ctx.args.channels in (2, 6, 7, 8)
         and ctx.args.output_format == 'f64le'
     )
     skip_lookahead_scan_6ch = (
-        ctx.args.channels == 6
+        ctx.args.channels in (6, 7, 8)
         and state.enabled('above_threshold')
         and state.get('limiter_maybe_above_ceiling') == 0
         and state.get('limiter_state') == 0
@@ -47,7 +47,7 @@ def launch_parallel_unsafe_feedback(ctx, result, apply_chunk, feedback_state_i_h
         unsafe_kernel = ctx.kernels.safe_feedback_skip_apply_fn
         unsafe_label = 'unsafe-feedback-skip-parallel6'
         unsafe_block_x = 256
-    elif cfg.exact.exact_unsafe_skip_kernel_6ch and not output_sums_active and ctx.args.channels == 6 and (
+    elif cfg.exact.exact_unsafe_skip_kernel_6ch and not output_sums_active and ctx.args.channels in (6, 7, 8) and (
         feedback_state_i_view(feedback_state_i_host).enabled('above_threshold')
         or parallel_skip_before_threshold_6ch_enabled(cfg, ctx.args)
     ):

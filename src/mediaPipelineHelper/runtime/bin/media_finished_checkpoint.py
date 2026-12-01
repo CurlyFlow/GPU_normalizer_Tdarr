@@ -4,10 +4,10 @@ import json
 import stat
 from pathlib import Path
 
-from media_history_store import private_json, retain_private
+from media_private_state import private_json, retain_private
 from media_decision_audit import read_decision
 from media_original_retention import same_retained_generation
-from tdarr_media_names import path_identity
+from media_file_observation import path_identity
 
 
 def checkpoint_prefix(authority):

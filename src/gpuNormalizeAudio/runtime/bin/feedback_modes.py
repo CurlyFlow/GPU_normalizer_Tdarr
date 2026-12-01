@@ -45,7 +45,7 @@ def can_prefix_skip_safe_feedback(ctx, apply_chunk, feedback_state_i_host):
 
 def parallel_skip_before_threshold_6ch_enabled(cfg, args):
     return (
-        args.channels == 6
+        args.channels in (6, 7, 8)
         and cfg.exact.exact_safe_feedback_slot_accum
         and env_flag('LOUDNORM_GPU_PARALLEL_SKIP_BEFORE_THRESHOLD_6CH', True)
     )
@@ -63,7 +63,7 @@ def can_parallel_skip_safe_feedback(ctx, apply_chunk, feedback_state_i_host):
     return (
         cfg.exact.exact_parallel_skip_safe_feedback
         and not cfg.exact.exact_profile_counts
-        and args.channels in (2, 6)
+        and args.channels in (2, 6, 7, 8)
         and args.output_format == 'f64le'
         and apply_chunk.this_frames > 0
         and (apply_chunk.this_frames % cfg.input_shape.frames_per_window) == 0

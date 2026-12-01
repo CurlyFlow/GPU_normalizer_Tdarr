@@ -191,7 +191,7 @@ def segmented_safe_feedback_status(args, *, exact_limiter_active, exact_segmente
         return False, False
     state = feedback_state_i_view(feedback_state_i_host)
     is_candidate = (
-        args.channels in (2, 6)
+        args.channels in (2, 6, 7, 8)
         and args.output_format == 'f64le'
         and frame_offset < exact_prefinal_frames
         and this_frames > 0
@@ -210,7 +210,7 @@ def parallel_unsafe_feedback_status(args, *, exact_parallel_unsafe_feedback, exa
         return False
     state = feedback_state_i_view(feedback_state_i_host)
     return (
-        args.channels in (2, 6)
+        args.channels in (2, 6, 7, 8)
         and args.output_format == 'f64le'
         and frame_offset < exact_prefinal_frames
         and this_frames > 0

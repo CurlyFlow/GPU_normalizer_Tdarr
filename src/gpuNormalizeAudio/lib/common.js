@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("fs");
+const path = require("path");
 
 function q(value) {
   return `'${String(value).replace(/'/g, `'"'"'`)}'`;
@@ -180,39 +181,39 @@ function gpuProgressFraction(line) {
   return Math.max(0, Math.min(1, parsed));
 }
 
-function createProgressUpdater(args, totalWork, baselineSeconds = 0) {
-  const started = Date.now();
+function createProgressUpdater(args, totalWork, baselineSeconds = 0, nowFn = Date.now) {
+  let activeStarted = null;
   let lastPercentage = 0;
   let lastUpdate = 0;
   let lastEta = null;
-  return (workDone, force = false) => {
+  const update = (workDone, force = false) => {
     if (typeof args.updateWorker !== "function" || !(totalWork > 0)) return;
-    const now = Date.now();
+    const now = nowFn();
     const percentage = Math.max(lastPercentage, Math.min(99.9, (workDone / totalWork) * 100));
-    if (!force && now - lastUpdate < 1000 && percentage - lastPercentage < 0.1) return;
-    const elapsed = (now - started) / 1000;
+    if (!force && lastUpdate > 0 && now - lastUpdate < 1000 && percentage - lastPercentage < 0.1) return;
     if (percentage <= 0) {
+      const elapsed = activeStarted === null ? 0 : Math.max(0, (now - activeStarted) / 1000);
       const baselineEta = Math.max(0, baselineSeconds - elapsed);
       args.updateWorker({ percentage: 0, ETA: formatEta(baselineEta) });
       lastUpdate = now;
       lastEta = baselineEta > 0 ? baselineEta : null;
       return;
     }
+    if (activeStarted === null) activeStarted = now;
+    const elapsed = Math.max(0.001, (now - activeStarted) / 1000);
     const rateEstimate = (elapsed / percentage) * (100 - percentage);
     let estimate = rateEstimate;
-    if (baselineSeconds > 0) {
-      const baselineCountdown = Math.max(0, baselineSeconds - elapsed);
-      const lagWindow = Math.max(1, baselineSeconds * 0.3);
-      const lagRatio = Math.max(0, (elapsed - (baselineSeconds * 0.7)) / lagWindow);
-      const progressWeight = Math.min(0.6, lagRatio * 0.25);
-      estimate = baselineCountdown + ((Math.max(rateEstimate, baselineCountdown) - baselineCountdown) * progressWeight);
+    if (baselineSeconds > 0 && percentage < 10) {
+      const baselineRemaining = baselineSeconds * ((100 - percentage) / 100);
+      const rateWeight = percentage / 10;
+      estimate = (baselineRemaining * (1 - rateWeight)) + (rateEstimate * rateWeight);
     }
     let eta = estimate;
-    if (lastEta !== null) {
+    if (lastEta !== null && lastUpdate > 0) {
       const sinceLast = Math.max(0, (now - lastUpdate) / 1000);
       const countdownEta = Math.max(0, lastEta - sinceLast);
       eta = estimate > countdownEta
-        ? countdownEta + ((estimate - countdownEta) * 0.2)
+        ? countdownEta + ((estimate - countdownEta) * 0.25)
         : estimate;
     }
     args.updateWorker({ percentage: Number(percentage.toFixed(2)), ETA: formatEta(eta) });
@@ -220,11 +221,30 @@ function createProgressUpdater(args, totalWork, baselineSeconds = 0) {
     lastUpdate = now;
     lastEta = eta;
   };
+  update.markActive = () => {
+    if (activeStarted === null) activeStarted = nowFn();
+  };
+  return update;
 }
 
 function profileValue(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value.toFixed(6) : String(value);
   return String(value).replace(/\s+/g, "_").replace(/[^A-Za-z0-9_.=:+-]/g, "_");
+}
+
+const installedArtifactVersionCache = new Map();
+function installedArtifactVersion(pluginRoot) {
+  const key = path.resolve(String(pluginRoot || ""));
+  if (installedArtifactVersionCache.has(key)) return installedArtifactVersionCache.get(key);
+  let version = "dev";
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(key, "artifact-manifest.json"), "utf8"));
+    if (typeof manifest?.version === "string" && manifest.version.trim()) {
+      version = manifest.version.trim();
+    }
+  } catch { /* dev source tree without artifact-manifest.json */ }
+  installedArtifactVersionCache.set(key, version);
+  return version;
 }
 
 function logProfileStage(args, fields) {
@@ -239,6 +259,7 @@ module.exports = {
   envFlag,
   ffmpegProgressFraction,
   gpuProgressFraction,
+  installedArtifactVersion,
   intNum,
   langTag,
   logProfileStage,

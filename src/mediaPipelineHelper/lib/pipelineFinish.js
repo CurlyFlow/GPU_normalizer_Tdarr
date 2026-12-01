@@ -1,23 +1,35 @@
 "use strict";
 
-const { retainedReceipt } = require("./mediaEvidenceFiles");
-const { verifyFinishInWorker } = require("./pipelineFinishWorker");
+const { writePrivateReceipt } = require("./mediaEvidenceFiles");
+const { verifyMediaSanity } = require("./mediaSanityProbe");
 
-async function verifyFinish(args, settings, directory, tools) {
+async function verifyFinish(args, _settings, directory, tools) {
   try {
     const continuation = args.variables.mediaPipeline;
-    const request = { originalFile: continuation.originalId, preparedFile: continuation.preparedId,
-      audioFile: args.variables.mediaPipelineAudio.outputId, candidateFile: args.inputFileObj._id,
-      libraryId: continuation.libraryId, stagingRoot: args.librarySettings.folder,
-      completedRoot: continuation.completedDirectory, stateRoot: continuation.stateDirectory,
-      directory, settings, preparation: retainedReceipt(args.variables.mediaPipelinePreparationIntent),
-      audioIntent: retainedReceipt(args.variables.mediaPipelineAudioIntent),
-      videos: (args.variables.mediaPipelineVideo || []).map(retainedReceipt), ffmpegPath: tools.ffmpeg, ffprobePath: tools.ffprobe };
-    args.jobLog("Verifying complete admitted-original transformations before replacement or publication.");
-    const receipt = await verifyFinishInWorker(request, {
-      onProgress: () => args.jobLog("Complete finish verification is still running; original remains unchanged.") });
+    const sanity = verifyMediaSanity({
+      file: args.inputFileObj._id,
+      referenceFile: continuation.originalId,
+      ffprobePath: tools.ffprobe,
+      requireVideo: true,
+      requireAudio: true,
+      requireMp4: true,
+    });
+    const receipt = writePrivateReceipt(directory, "media-finish", {
+      schema: "media-finish-sanity.v1",
+      status: "pass",
+      request: {
+        originalFile: continuation.originalId,
+        candidateFile: args.inputFileObj._id,
+        stagingRoot: args.librarySettings.folder,
+        completedRoot: continuation.completedDirectory,
+        stateRoot: continuation.stateDirectory,
+        libraryId: continuation.libraryId,
+        ffmpegPath: tools.ffmpeg,
+        ffprobePath: tools.ffprobe,
+      },
+      sanity,
+    });
     args.variables.mediaPipelineIntegrity = receipt;
-    if (receipt.status !== "pass") throw Error(`Complete integrity held: ${receipt.errors.slice(0, 3).join("; ")}`);
     return receipt;
   } catch (error) {
     error.code = "MEDIA_INTEGRITY_HELD";

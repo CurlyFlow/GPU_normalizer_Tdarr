@@ -7,6 +7,7 @@ const { buildAudioPlanContext } = require("./planContext");
 const { normalizesAudio, validateValueMaps } = require("./mediaAudioValueProtocol");
 const { shouldEncodeCopiedAudioForMp4 } = require("./audioChannelHelpers");
 const { boolInput, num } = require("./common");
+const { inputDefaults } = require("./audioInputDefaults");
 
 function audioValueMaps(args, audioSpecs, outputContract) {
   const audio = outputContract.filter(stream => stream.type === "audio");
@@ -26,27 +27,27 @@ function audioValueMaps(args, audioSpecs, outputContract) {
       map.sourceIndex = spec.plan.sourceAudioIdx;
       map.kind = "normalize";
       map.stereo = spec.plan.stereoFallback === true;
-      map.inputs = { i: String(num(args.inputs?.i, -18)), lra: String(num(args.inputs?.lra, 7)),
-        tp: String(num(args.inputs?.tp, -2)), maxGain: String(num(args.inputs?.maxGain, 15)) };
+      map.inputs = { i: String(num(args.inputs?.i, Number(inputDefaults.i))), lra: String(num(args.inputs?.lra, Number(inputDefaults.lra))),
+        tp: String(num(args.inputs?.tp, Number(inputDefaults.tp))), maxGain: String(num(args.inputs?.maxGain, Number(inputDefaults.maxGain))) };
     } else throw Error("Unsupported audio value transformation");
-    if (map.kind !== "copy" && (String(args.inputs?.audioBitrate || "192k").toLowerCase() !== "192k"
+    if (map.kind !== "copy" && (String(args.inputs?.audioBitrate || inputDefaults.audioBitrate).toLowerCase() !== "192k"
         || String(args.inputs?.encodeSampleRate || "").trim())) throw Error("Configured encoding lacks the independent CPU parity contract");
     return map;
   });
 }
 
 function audioSelectionInputs(args) {
-  const config = createPluginAudioConfig({ args: { ...args, inputs: args.inputs || {} }, useGpuSourcePort: true });
+  const config = createPluginAudioConfig({ args: { ...args, inputs: args.inputs || {} } });
   return { i: config.targetI, lra: config.targetLra, tp: config.targetTp, maxGain: config.maxGain,
     ensureStereo: config.ensureStereo, stereoFallbackFirstOnly: config.stereoFallbackFirstOnly,
     stereoFallbackOrder: config.stereoLanguageOrder.join(","), normalizeOnlyLanguages: config.normalizeOnlyLanguages.join(","),
     removeOtherLanguages: config.removeOtherLanguages, fallbackToUndetectedAudio: config.fallbackToUndetectedAudio,
     audioBitrate: config.audioBitrate, sampleRate: config.sampleRate, encodeSampleRate: config.forcedEncodeSampleRate || "",
-    channels: String(args.inputs?.channels || "auto"), mp4CompatibleAudio: boolInput(args.inputs?.mp4CompatibleAudio, false) };
+    channels: String(args.inputs?.channels || inputDefaults.channels), mp4CompatibleAudio: boolInput(args.inputs?.mp4CompatibleAudio, inputDefaults.mp4CompatibleAudio) };
 }
 
 function planAudioValueSelection(args, sourceStreams) {
-  const config = createPluginAudioConfig({ args: { ...args, inputs: args.inputs || {} }, useGpuSourcePort: true });
+  const config = createPluginAudioConfig({ args: { ...args, inputs: args.inputs || {} } });
   const audioStreams = sourceStreams.filter(stream => stream.codec_type === "audio");
   // Planning is pure: paths name unused plans, never files or alternate outputs.
   const planned = buildAudioPlanContext({ ...config, args: { ...args, inputs: args.inputs || {} }, audioStreams,
@@ -77,7 +78,7 @@ function approveAudioValueMaps(args, maps, sourceStreams) {
       throw Error("Configured encoding lacks the independent CPU parity contract");
     }
     const source = sourceStreams.filter(stream => stream.codec_type === "audio")[map.sourceIndex];
-    const compatibility = (boolInput(args.inputs?.mp4CompatibleAudio, false)
+    const compatibility = (boolInput(args.inputs?.mp4CompatibleAudio, inputDefaults.mp4CompatibleAudio)
       || path.extname(args.inputFileObj._id).toLowerCase() === ".mp4") && shouldEncodeCopiedAudioForMp4("mp4", source);
     return { ...map, kind: map.stereo || (compatibility && ["encode", "normalizeAac"].includes(map.kind)) ? "normalizeAac" : "normalize", inputs: { i: String(config.targetI), lra: String(config.targetLra),
       tp: String(config.targetTp), maxGain: String(config.maxGain) } };

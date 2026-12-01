@@ -6,8 +6,8 @@ import time
 
 from media_decision_audit import decision_evidence, retain_decision, retain_decision_result, assert_decision_source
 from media_download_rejection import failure_message, rejection_lease, request_key, source_identity
-from media_history_store import (committed_publication_for_file, finished_media_digest, private_json,
-                                 publication_record_digest, retain_private)
+from media_history_store import committed_publication_for_file, finished_media_digest, publication_record_digest
+from media_private_state import private_json, retain_private
 from media_package_transaction import package_namespace
 from media_quality_decision import proved_quality_decision, quality_snapshot, assert_library_unchanged, non_upgrade_rows
 from media_rejection_step import package_inventory, finish_rejection

@@ -4,9 +4,10 @@ import os
 from pathlib import Path
 import stat
 
-from media_history_store import canonical_root, private_json, retain_private
+from media_history_store import canonical_root
+from media_private_state import private_json, retain_private
 from media_package_transaction import move_exclusive, sync_directory
-from tdarr_media_names import path_identity
+from media_file_observation import path_identity, regular_file_observation
 
 
 def private_child(root, name):
@@ -21,6 +22,25 @@ def private_child(root, name):
         raise ValueError('Retention directory must be private and owned')
     sync_directory(root)
     return child
+
+
+def write_candidate_chunks(chunks, pending, expected_bytes, checkpoint=lambda _: None):
+    if type(expected_bytes) is not int or expected_bytes < 0 or expected_bytes > 2 ** 53 - 1:
+        raise ValueError('Invalid candidate byte extent')
+    descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(descriptor, 'wb') as output:
+        checkpoint('copy-start')
+        written = 0
+        for chunk in chunks:
+            if not isinstance(chunk, bytes) or len(chunk) > expected_bytes - written:
+                raise ValueError('Candidate transport exceeds admitted extent')
+            output.write(chunk)
+            written += len(chunk)
+            checkpoint('copy-chunk')
+        if written != expected_bytes:
+            raise ValueError('Candidate transport ended before admitted extent')
+        output.flush()
+        os.fsync(output.fileno())
 
 
 def copy_candidate(source, target, record, expected, assert_owner, checkpoint=lambda _: None):
@@ -50,14 +70,8 @@ def copy_candidate(source, target, record, expected, assert_owner, checkpoint=la
                 raise PermissionError('Exact copy ownership is required before discarding partial work')
             pending.unlink()
             sync_directory(pending.parent)
-        descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(descriptor, 'wb') as output, source.open('rb') as original:
-            checkpoint('copy-start')
-            for chunk in iter(lambda: original.read(1024 * 1024), b''):
-                output.write(chunk)
-                checkpoint('copy-chunk')
-            output.flush()
-            os.fsync(output.fileno())
+        with regular_file_observation(source, expected[:7]) as chunks:
+            write_candidate_chunks(chunks, pending, expected[4], checkpoint)
         if list(path_identity(source)) != expected:
             raise ValueError('Admitted candidate changed during transport')
         actual = list(path_identity(pending))

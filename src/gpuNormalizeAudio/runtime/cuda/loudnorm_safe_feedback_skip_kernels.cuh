@@ -50,13 +50,13 @@ extern "C" __global__ void safe_feedback_skip_apply6_f64_kernel(
     (void)output_window_sums;
     (void)output_metric_state_i;
     (void)output_metric_state_d;
-    if (blockIdx.x != 0 || (channels != 6U && channels != 2U)) return;
+    if (blockIdx.x != 0 || (channels != 2U && (channels < 6U || channels > 8U))) return;
     const unsigned int tid = threadIdx.x;
     const unsigned int stride = blockDim.x;
     const unsigned int source_feedback_mode = source_faithful_stereo & 15U;
     const int frame_specialized = ((source_faithful_stereo & 16U) != 0U);
     const int rolling_ring_6ch = ((source_faithful_stereo & 32U) != 0U) && channels == 6U;
-    const int skip_limiter_lookahead_scan_6ch = ((source_faithful_stereo & 64U) != 0U) && channels == 6U;
+    const int skip_limiter_lookahead_scan_6ch = ((source_faithful_stereo & 64U) != 0U) && channels >= 6U && channels <= 8U;
     const int single_wrap_6ch = ((source_faithful_stereo & 128U) != 0U) && channels == 6U;
     const int source_precomputed = (source_feedback_mode >= 2U && channels == 2U && source_channel_sums);
     const int skip_limiter_lookahead_scan = ((source_feedback_mode == 3U || source_feedback_mode == 5U) && source_precomputed);
@@ -192,7 +192,7 @@ extern "C" __global__ void safe_feedback_skip_apply6_f64_kernel(
     double out_v2 = 0.0;
     double out_v3 = 0.0;
     double out_v4 = 0.0;
-    const int out_slot_6ch = (!source_precomputed && channels == 6U && tid < 6U) ? ebur_channel_slot_dev(channels, tid) : -1;
+    const int out_slot_6ch = (!source_precomputed && channels >= 6U && channels <= 8U && tid < channels) ? ebur_channel_slot_dev(channels, tid) : -1;
     const double out_weight_6ch = out_slot_6ch >= 0 ? ebur_slot_weight_dev(out_slot_6ch) : 0.0;
     if (source_precomputed && tid < 2U) {
         const unsigned int state_base = tid * 4U;
@@ -275,12 +275,20 @@ extern "C" __global__ void safe_feedback_skip_apply6_f64_kernel(
                     limiter_buf[dst_base + 3ULL] = v3;
                     limiter_buf[dst_base + 4ULL] = v4;
                     limiter_buf[dst_base + 5ULL] = v5;
-                } else {
+                } else if (channels == 2U) {
                     const double v0 = __dmul_rn(__dmul_rn(src_valid ? input[src_base + 0ULL] : 0.0, timed_gain), offset_amp);
                     const double v1 = __dmul_rn(__dmul_rn(src_valid ? input[src_base + 1ULL] : 0.0, timed_gain), offset_amp);
                     if (v0 > ceiling || v0 < -ceiling || v1 > ceiling || v1 < -ceiling) atomicMax(&limiter_maybe_above_s, 3U);
                     limiter_buf[dst_base + 0ULL] = v0;
                     limiter_buf[dst_base + 1ULL] = v1;
+                } else {
+                    int any_exceed = 0;
+                    for (unsigned int c = 0U; c < channels; c++) {
+                        const double vc = __dmul_rn(__dmul_rn(src_valid ? input[src_base + (unsigned long long)c] : 0.0, timed_gain), offset_amp);
+                        if (vc > ceiling || vc < -ceiling) any_exceed = 1;
+                        limiter_buf[dst_base + (unsigned long long)c] = vc;
+                    }
+                    if (any_exceed) atomicMax(&limiter_maybe_above_s, 3U);
                 }
             }
             }
@@ -349,10 +357,18 @@ extern "C" __global__ void safe_feedback_skip_apply6_f64_kernel(
                         const double v4 = limiter_buf[base + 4ULL];
                         const double v5 = limiter_buf[base + 5ULL];
                         if (v0 > ceiling || v0 < -ceiling || v1 > ceiling || v1 < -ceiling || v2 > ceiling || v2 < -ceiling || v3 > ceiling || v3 < -ceiling || v4 > ceiling || v4 < -ceiling || v5 > ceiling || v5 < -ceiling) atomicMax(&limiter_maybe_above_s, 3U);
-                    } else {
+                    } else if (channels == 2U) {
                         const double v0 = limiter_buf[base + 0ULL];
                         const double v1 = limiter_buf[base + 1ULL];
                         if (v0 > ceiling || v0 < -ceiling || v1 > ceiling || v1 < -ceiling) atomicMax(&limiter_maybe_above_s, 3U);
+                    } else {
+                        for (unsigned int c = 0U; c < channels; c++) {
+                            const double vc = limiter_buf[base + (unsigned long long)c];
+                            if (vc > ceiling || vc < -ceiling) {
+                                atomicMax(&limiter_maybe_above_s, 3U);
+                                break;
+                            }
+                        }
                     }
                 }
                 }
@@ -462,13 +478,20 @@ extern "C" __global__ void safe_feedback_skip_apply6_f64_kernel(
                         output[dst_base + 3ULL] = v3;
                         output[dst_base + 4ULL] = v4;
                         output[dst_base + 5ULL] = v5;
-                    } else {
+                    } else if (channels == 2U) {
                         double v0 = limiter_buf[src_base + 0ULL];
                         double v1 = limiter_buf[src_base + 1ULL];
                         if (v0 > ceiling) v0 = ceiling; else if (v0 < -ceiling) v0 = -ceiling;
                         if (v1 > ceiling) v1 = ceiling; else if (v1 < -ceiling) v1 = -ceiling;
                         output[dst_base + 0ULL] = v0;
                         output[dst_base + 1ULL] = v1;
+                    } else {
+                        for (unsigned int c = 0U; c < channels; c++) {
+                            double vc = limiter_buf[src_base + (unsigned long long)c];
+                            if (vc > ceiling) vc = ceiling;
+                            else if (vc < -ceiling) vc = -ceiling;
+                            output[dst_base + (unsigned long long)c] = vc;
+                        }
                     }
                 }
                 }
@@ -532,7 +555,7 @@ extern "C" __global__ void safe_feedback_skip_apply6_f64_kernel(
                 }
             }
             __syncthreads();
-        } else if (channels == 6U && above_threshold_s == 0) {
+        } else if (channels >= 6U && channels <= 8U && above_threshold_s == 0) {
             if (tid == 0U) {
                 for (unsigned int s = 0U; s < 5U; s++) slot_sum_s[s] = 0.0;
             }
@@ -540,7 +563,7 @@ extern "C" __global__ void safe_feedback_skip_apply6_f64_kernel(
             if (out_slot_6ch >= 0) {
                 double local_slot_sum = 0.0;
                 for (unsigned int n = 0U; n < nb_s; n++) {
-                    const double out = output[((unsigned long long)(produced_s + n) * 6ULL) + tid];
+                    const double out = output[((unsigned long long)(produced_s + n) * (unsigned long long)channels) + tid];
                     const double v0 = kweight_v0_rn_dev(out, a, out_v1, out_v2, out_v3, out_v4);
                     const double y = kweight_y_rn_dev(b, v0, out_v1, out_v2, out_v3, out_v4);
                     local_slot_sum += y * y * out_weight_6ch;

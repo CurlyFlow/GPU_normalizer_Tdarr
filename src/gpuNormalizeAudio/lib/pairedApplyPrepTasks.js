@@ -3,6 +3,7 @@
 const {
   preparePairedApplyPlan,
 } = require("./pairedApplyPreparation");
+const { runLimitedParallel } = require("./runtimeExecution");
 
 function createPairedApplyPrepTasks({
   args,
@@ -73,7 +74,8 @@ function createPairedApplyPrepTasks({
 
 async function preparePairedApplyPair(opts) {
   const { fallbackPrepPromise, originalPrepPromise } = createPairedApplyPrepTasks(opts);
-  const [fallbackPrep, originalPrep] = await Promise.all([fallbackPrepPromise, originalPrepPromise]);
+  const tasks = [fallbackPrepPromise, originalPrepPromise];
+  const [fallbackPrep, originalPrep] = await runLimitedParallel(tasks, tasks.length, task => task);
   return {
     fallbackPrep,
     gate: [fallbackPrep, originalPrep].find((item) => item && item.skipReason),

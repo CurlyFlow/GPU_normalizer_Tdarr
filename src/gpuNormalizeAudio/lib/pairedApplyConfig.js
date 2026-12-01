@@ -5,8 +5,8 @@ const {
   intNum,
 } = require("./common");
 
-function createPairedApplyConfig({ args, useGpuSourcePort, useStreamingSourcePort }) {
-  const enabled = envFlag("LOUDNORM_GPU_PAIR_FALLBACK_APPLY", false) && useGpuSourcePort && useStreamingSourcePort && args.platform !== "win32";
+function createPairedApplyConfig({ args }) {
+  const enabled = envFlag("LOUDNORM_GPU_PAIR_FALLBACK_APPLY", false) && args.platform !== "win32";
   const singleRuntime = enabled && envFlag("LOUDNORM_GPU_PAIR_FALLBACK_APPLY_SINGLE_RUNTIME");
   const originalOnly = enabled && envFlag("LOUDNORM_GPU_PAIR_FALLBACK_APPLY_DIRECT_MUX_ORIGINAL_ONLY");
   const encodedFifoOriginal = enabled && String(process.env.LOUDNORM_GPU_PAIR_FALLBACK_APPLY_ENCODED_FIFO_MUX || "").toLowerCase() === "original";

@@ -12,24 +12,9 @@ import stat
 import logging
 
 from media_history_projection import project_history, validate_category
-from media_package_transaction import identity as entry_identity, move_exclusive, sync_directory
+from media_package_transaction import identity as entry_identity
+from media_private_state import private_json, retain_private
 from tdarr_media_names import package_identity
-
-
-def private_json(path):
-    path = Path(path)
-    if path.resolve(strict=True) != path:
-        raise ValueError('Private adapter state is not canonical')
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, 'rb') as stream:
-        info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                or info.st_uid != os.geteuid() or info.st_mode & 0o077):
-            raise ValueError('Private adapter state ownership is unsafe')
-        data = stream.read(4 * 1024 * 1024 + 1)
-        if len(data) > 4 * 1024 * 1024:
-            raise ValueError('Private adapter state is oversized')
-        return json.loads(data)
 
 
 def canonical_root(value):
@@ -37,21 +22,6 @@ def canonical_root(value):
     if not path.is_absolute() or path.resolve(strict=True) != path or not path.is_dir():
         raise ValueError('Adapter root is not canonical')
     return path
-
-
-def retain_private(path, value):
-    if path.exists():
-        if private_json(path) != value:
-            raise ValueError('Immutable adapter evidence differs')
-        return
-    pending = path.with_suffix(path.suffix + '.pending')
-    descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, 'wb') as stream:
-        stream.write(json.dumps(value, sort_keys=True).encode())
-        stream.flush()
-        os.fsync(stream.fileno())
-    move_exclusive(pending, path)
-    sync_directory(path.parent)
 
 
 def publication_record_digest(value):
@@ -299,10 +269,10 @@ def committed_publication_for_file(state_root, file, publication_path=None):
     return path, plan, result
 
 
-def verify_committed(path, plan, filesystem_path=Path):
+def _committed_evidence(path, plan, filesystem_path, *, retained_required):
     receipt = path.with_suffix('.result')
     if not receipt.exists():
-        return False
+        return None
     result = private_json(receipt)
     target = Path(plan['target'])
     if (result['publishedStorage'] != plan['destination']
@@ -315,24 +285,26 @@ def verify_committed(path, plan, filesystem_path=Path):
     digest = publication_record_digest([plan, result])
     verified_path = path.with_suffix('.history-verified')
     verified = private_json(verified_path) if verified_path.exists() else None
+    if retained_required and verified is None:
+        return None
     if verified is not None and verified.get('identity') != digest:
         raise ValueError('Retained publication evidence differs from its plan')
     parent_path = filesystem_path(target.parent)
     if not parent_path.exists():
-        return verified is not None
+        return verified
     metadata = publication_metadata(target.parent, parent_path)
     if verified is not None:
         retained = verified.get('metadata', {})
         parent = str(target.parent)
         if metadata == retained:
-            return True
+            return verified
         # Ordinary import may consume proved entries. No replacement or changed
         # remaining entry is accepted; metadata uses logical names across mounts.
         if (not set(metadata) < set(retained)
                 or metadata[parent][:3] != retained.get(parent, [])[:3]
                 or any(value != retained.get(name) for name, value in metadata.items() if name != parent)):
             raise ValueError('Verified package changed after publication')
-        return True
+        return verified
     actual = package_identity(parent_path)
     expected = plan['evidence']['packageIdentity']
     if set(actual) != {str(parent_path), *(str(parent_path / name) for name in plan['names'].values())}:
@@ -344,5 +316,18 @@ def verify_committed(path, plan, filesystem_path=Path):
             raise ValueError('Committed package differs from its media evidence')
     if publication_metadata(target.parent, parent_path) != metadata:
         raise ValueError('Committed package changed during verification')
-    retain_private(verified_path, {'identity': digest, 'metadata': metadata})
+    return {'identity': digest, 'metadata': metadata}
+
+
+def verify_committed(path, plan, filesystem_path=Path):
+    """Verify retained independent proof without creating or repairing state."""
+    return _committed_evidence(path, plan, filesystem_path, retained_required=True) is not None
+
+
+def retain_committed(path, plan, filesystem_path=Path):
+    """The terminal publication job proves bytes and retains its immutable receipt."""
+    evidence = _committed_evidence(path, plan, filesystem_path, retained_required=False)
+    if evidence is None:
+        return False
+    retain_private(path.with_suffix('.history-verified'), evidence)
     return True

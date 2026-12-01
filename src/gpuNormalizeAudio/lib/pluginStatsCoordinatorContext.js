@@ -19,7 +19,6 @@ const {
 
 function createProcessingOrder({
   audioPlans,
-  useGpuSourcePort,
   gpuFirstPassMeasure,
 }) {
   const fallbackPlans = audioPlans.filter((plan) => plan.stereoFallback);
@@ -29,7 +28,7 @@ function createProcessingOrder({
   const earlyCpuPrefetch = (!gpuFirstPassMeasure || earlyPrefetchWithGpuFirstPass)
     && envFlag("LOUDNORM_GPU_CPU_LOUDNORM_EARLY_PREFETCH", true);
   const earlyCpuPrefetchLimit = Math.max(1, intNum(process.env.LOUDNORM_GPU_CPU_LOUDNORM_EARLY_PREFETCH_LIMIT, 1));
-  const processingPlans = useGpuSourcePort && fallbackFirst && fallbackPlans.length > 0
+  const processingPlans = fallbackFirst && fallbackPlans.length > 0
     ? [...fallbackPlans, ...audioPlans.filter((plan) => !plan.stereoFallback)]
     : audioPlans;
   const processingOrder = new Map(processingPlans.map((plan, idx) => [plan.idx, idx]));
@@ -47,28 +46,21 @@ function createCpuLoudnormStatsCoordinator({
   core,
   planSetup,
   preflight,
-  runtimeConfig,
   runtimeContext,
   processingPlans,
   cpuMeasurementAvailability,
 }) {
-  const { runtimePathConfig } = runtimeConfig;
   return createPluginCpuLoudnormContext({
     args: core.args,
     debugLogging: preflight.debugLogging,
-    useGpuSourcePort: runtimePathConfig.useGpuSourcePort,
     gpuFirstPassMeasure: runtimeContext.gpuFirstPassMeasure,
     gpuFirstPassOriginalOnly: runtimeContext.gpuFirstPassOriginalOnly,
     gpuFirstPassAudit: runtimeContext.gpuFirstPassAudit,
-    pairCpuLoudnormMeasure: runtimeContext.pairCpuLoudnormMeasure,
-    audioPlans: planSetup.audioPlans,
-    needsInlineStereoDownmix: planSetup.needsInlineStereoDownmix,
     runChecked: runtimeContext.runChecked,
     wrapRuntimeProfile: runtimeContext.wrapRuntimeProfile,
     buildGpuFirstPassInputMeasure: runtimeContext.buildGpuFirstPassInputMeasure,
     buildGpuFirstPassMeasure: runtimeContext.buildGpuFirstPassMeasure,
     buildCpuLoudnormMeasure: runtimeContext.buildCpuLoudnormMeasure,
-    buildPairedCpuLoudnormMeasure: runtimeContext.buildPairedCpuLoudnormMeasure,
     processingSampleRateFor: runtimeContext.processingSampleRateFor,
     statsCachePathFor: planSetup.statsCachePathFor,
     trackStatsCachePath: planSetup.trackStatsCachePath,
@@ -84,14 +76,12 @@ function createSplitStatsStatsCoordinator({
   core,
   planSetup,
   preflight,
-  runtimeConfig,
   runtimeContext,
   processingOrderContext,
   cpuLoudnormContext,
   splitStatsConfig,
   splitStatsPolicy,
 }) {
-  const { audioConfig, runtimePathConfig } = runtimeConfig;
   const {
     fallbackPlans,
     processingOrder,
@@ -100,8 +90,6 @@ function createSplitStatsStatsCoordinator({
   return createSplitStatsCoordinator({
     args: core.args,
     debugLogging: preflight.debugLogging,
-    useGpuSourcePort: runtimePathConfig.useGpuSourcePort,
-    useStreamingSourcePort: audioConfig.useStreamingSourcePort,
     gpuFirstPassMeasure: runtimeContext.gpuFirstPassMeasure,
     fallbackPlans,
     audioPlans: planSetup.audioPlans,
@@ -127,11 +115,9 @@ function createSplitStatsStatsCoordinator({
 }
 
 function createPluginStatsCoordinatorContext(model, runtimeContext) {
-  const { core, planSetup, preflight, runtimeConfig } = model;
-  const { audioConfig, runtimePathConfig } = runtimeConfig;
+  const { core, planSetup, preflight } = model;
   const processingOrderContext = createProcessingOrder({
     audioPlans: planSetup.audioPlans,
-    useGpuSourcePort: runtimePathConfig.useGpuSourcePort,
     gpuFirstPassMeasure: runtimeContext.gpuFirstPassMeasure,
   });
   const splitStatsConfig = createSplitStatsConfig({
@@ -140,8 +126,6 @@ function createPluginStatsCoordinatorContext(model, runtimeContext) {
   });
   const splitStatsPolicy = createSplitStatsPolicy({
     splitStatsConfig,
-    useGpuSourcePort: runtimePathConfig.useGpuSourcePort,
-    useStreamingSourcePort: audioConfig.useStreamingSourcePort,
     gpuFirstPassMeasure: runtimeContext.gpuFirstPassMeasure,
     fallbackPlans: processingOrderContext.fallbackPlans,
     audioPlans: planSetup.audioPlans,
@@ -157,7 +141,6 @@ function createPluginStatsCoordinatorContext(model, runtimeContext) {
     core,
     planSetup,
     preflight,
-    runtimeConfig,
     runtimeContext,
     processingPlans: processingOrderContext.processingPlans,
     cpuMeasurementAvailability,
@@ -166,7 +149,6 @@ function createPluginStatsCoordinatorContext(model, runtimeContext) {
     core,
     planSetup,
     preflight,
-    runtimeConfig,
     runtimeContext,
     processingOrderContext,
     cpuLoudnormContext,
@@ -177,7 +159,10 @@ function createPluginStatsCoordinatorContext(model, runtimeContext) {
   return {
     canFuseAnyCpuLoudnormWithSplitStats: splitStatsCoordinator.canFuseAnyCpuLoudnormWithSplitStats,
     canSplitStatsPlan: splitStatsCoordinator.canSplitStatsPlan,
-    cancelBackgroundCpu: cpuLoudnormContext.cancelBackgroundCpu,
+    cancelBackgroundWork: () => {
+      splitStatsCoordinator.cancelSplitStats();
+      cpuLoudnormContext.cancelBackgroundCpu();
+    },
     earlyCpuPrefetch: processingOrderContext.earlyCpuPrefetch,
     earlyCpuPrefetchLimit: processingOrderContext.earlyCpuPrefetchLimit,
     getCpuLoudnormRecord: cpuLoudnormContext.getCpuLoudnormRecord,
@@ -186,7 +171,10 @@ function createPluginStatsCoordinatorContext(model, runtimeContext) {
     prefetchNextSplitStats: splitStatsCoordinator.prefetchNextSplitStats,
     processingOrder: processingOrderContext.processingOrder,
     processingPlans: processingOrderContext.processingPlans,
-    settleCpuLoudnormTasks: cpuLoudnormContext.settleCpuLoudnormTasks,
+    settleBackgroundTasks: () => Promise.all([
+      splitStatsCoordinator.settleSplitStatsTasks(),
+      cpuLoudnormContext.settleCpuLoudnormTasks(),
+    ]),
     splitPrefetchNextStatsAtProgress: splitStatsCoordinator.splitPrefetchNextStatsAtProgress,
     splitPrefetchNextStatsDuringStats: splitStatsCoordinator.splitPrefetchNextStatsDuringStats,
     startCpuLoudnormTask: cpuLoudnormContext.startCpuLoudnormTask,

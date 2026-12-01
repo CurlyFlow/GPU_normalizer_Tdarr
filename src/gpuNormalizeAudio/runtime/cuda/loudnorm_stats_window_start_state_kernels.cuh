@@ -34,7 +34,7 @@ extern "C" __global__ void kweight_build_start_states_f64_kernel(
 ) {
     const unsigned int c = blockIdx.x;
     if (c >= channels || threadIdx.x != 0) return;
-    const int mapped_unused = (channels == 6U && c == 3U);
+    const int mapped_unused = ebur_channel_slot_dev(channels, c) < 0;
     double p_full[16];
     double p_last[16];
     kweight_transition_matrix_dev(frames_per_window, a, p_full);
@@ -87,7 +87,7 @@ extern "C" __global__ void kweight_build_start_states_range_f64_kernel(
 ) {
     const unsigned int c = blockIdx.x;
     if (c >= channels || threadIdx.x != 0) return;
-    const int mapped_unused = (channels == 6U && c == 3U);
+    const int mapped_unused = ebur_channel_slot_dev(channels, c) < 0;
     double p_full[16];
     kweight_transition_matrix_dev(frames_per_window, a, p_full);
     double s0 = state_d[(unsigned long long)c * 4ULL + 0ULL];
@@ -176,25 +176,7 @@ extern "C" __global__ void kweight_build_start_states_range_shared_f64_kernel(
         }
         return;
     }
-    int slot = -1;
-    if (channels == 4U) {
-        if (c == 0U) slot = 0;
-        else if (c == 1U) slot = 1;
-        else if (c == 2U) slot = 3;
-        else if (c == 3U) slot = 4;
-    } else if (channels == 5U) {
-        if (c == 0U) slot = 0;
-        else if (c == 1U) slot = 1;
-        else if (c == 2U) slot = 2;
-        else if (c == 3U) slot = 3;
-        else if (c == 4U) slot = 4;
-    } else {
-        if (c == 0U) slot = 0;
-        else if (c == 1U) slot = 1;
-        else if (c == 2U) slot = 2;
-        else if (c == 4U) slot = 3;
-        else if (c == 5U) slot = 4;
-    }
+    const int slot = ebur_channel_slot_dev(channels, c);
     double s0 = state_d[(unsigned long long)c * 4ULL + 0ULL];
     double s1 = state_d[(unsigned long long)c * 4ULL + 1ULL];
     double s2 = state_d[(unsigned long long)c * 4ULL + 2ULL];

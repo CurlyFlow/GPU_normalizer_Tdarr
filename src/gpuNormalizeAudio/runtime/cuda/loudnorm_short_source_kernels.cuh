@@ -41,11 +41,12 @@ extern "C" __global__ void short_source_gain_f64_kernel(
         double sum = 0.0;
         for (unsigned int c = 0; c < channels; c++) {
             // Default ff_ebur128 channel map used by Tdarr's af_loudnorm.
-            if (c >= 6 || (channels >= 6 && c == 3)) continue;
+            const int slot = ebur_channel_slot_dev(channels, c);
+            if (slot < 0) continue;
             double channel_sum = 0.0;
             for (unsigned int f = end - block; f < end; f++)
                 channel_sum = __dadd_rn(channel_sum, energy[(unsigned long long)f * channels + c]);
-            if ((channels == 4 && c >= 2) || (channels == 5 && c >= 3) || (channels >= 6 && c >= 4))
+            if (slot >= 3)
                 channel_sum = __dmul_rn(channel_sum, 1.41);
             sum = __dadd_rn(sum, channel_sum);
         }

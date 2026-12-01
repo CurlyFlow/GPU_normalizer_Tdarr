@@ -10,11 +10,9 @@ const {
 function createPairedApplyCoordinator(context) {
   const { model, statsContext } = context;
   const { args } = model.core;
-  const { useGpuSourcePort } = model.runtimeConfig.runtimePathConfig;
-  const { useStreamingSourcePort } = model.runtimeConfig.audioConfig;
   const { audioPlans, usesStereoFallbackSourcePath } = model.planSetup;
   const { canSplitStatsPlan } = statsContext;
-  const pairedApplyConfig = createPairedApplyConfig({ args, useGpuSourcePort, useStreamingSourcePort });
+  const pairedApplyConfig = createPairedApplyConfig({ args });
   const pairStereoFallbackApply = pairedApplyConfig.enabled;
   let pairedDirectMuxCompleted = false;
   const pairedApplyCompleted = new Set();

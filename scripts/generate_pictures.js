@@ -4,6 +4,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { inputDefaults } = require("../src/gpuNormalizeAudio/lib/audioInputDefaults");
 
 const repoRoot = path.resolve(__dirname, "..");
 const picturesDir = path.join(repoRoot, "pictures");
@@ -131,7 +132,7 @@ function buildPictureMap(readmeText = fs.readFileSync(path.join(repoRoot, "READM
 function loadFreshDetails(modulePath) {
   const resolved = require.resolve(modulePath);
   delete require.cache[resolved];
-  return require(resolved).details();
+  return require(resolved).detailsForInputDefaults(inputDefaults);
 }
 
 function computeUiHashes(versionOverride = null) {

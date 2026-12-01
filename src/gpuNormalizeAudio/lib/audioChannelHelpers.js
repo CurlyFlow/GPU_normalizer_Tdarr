@@ -1,6 +1,7 @@
 "use strict";
 
 const { intNum, langTag } = require("./common");
+const { inputDefaults } = require("./audioInputDefaults");
 
 function primaryAudioChannels(stream, fallback) {
   const parsed = Number.parseInt(String((stream || {}).channels), 10);
@@ -33,7 +34,7 @@ function shouldEncodeCopiedAudioForMp4(container, stream) {
 }
 
 function channelCount(value, primaryAudioStream, fallback) {
-  const raw = String(value || "auto").trim().toLowerCase();
+  const raw = String(value || inputDefaults.channels).trim().toLowerCase();
   if (raw === "" || raw === "auto" || raw === "source") return primaryAudioChannels(primaryAudioStream, fallback);
   const parsed = Number.parseInt(raw, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : primaryAudioChannels(primaryAudioStream, fallback);

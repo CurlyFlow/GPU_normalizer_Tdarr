@@ -3,8 +3,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 import stat
 
-from media_history_store import publication_record_digest, retain_private, private_json
-from tdarr_media_names import path_identity, path_metadata
+from media_history_store import publication_record_digest
+from media_private_state import retain_private, private_json
+from media_file_observation import path_identity, path_metadata
 
 
 def content_identity(source, verified_digest=None):

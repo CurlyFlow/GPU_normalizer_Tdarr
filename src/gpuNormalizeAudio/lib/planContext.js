@@ -19,6 +19,7 @@ const {
   q,
   sampleBytes,
 } = require("./common");
+const { inputDefaults } = require("./audioInputDefaults");
 
 function buildAudioPlanPaths({
   workDir,
@@ -405,7 +406,7 @@ function buildAudioPlanContext({
   const describeRemove = (plan) => `remove #${plan.sourceIdx} ${plan.language} ${plan.channels}ch`;
   const logDebugPlanSummary = () => {
     if (!debugLogging) return;
-    args.jobLog(`GPU normalize audio streams: normalize_scope=${normalizeOnlyLanguages.length > 0 ? "only_languages" : "all"} normalize_only_languages=${normalizeOnlyLanguages.join(",") || "all"} remove_other_languages=${shouldRemoveOtherLanguages ? "true" : "false"} fallback_to_undetected_audio=${fallbackToUndetectedAudio ? "true" : "false"} selected_languages=${selectedLanguageKeys.join(",") || (normalizeOnlyLanguages.length > 0 ? "none" : "all")} normalized_count=${audioPlans.length} copied_audio_count=${skippedAudioPlans.length} fallback_undetected_count=${fallbackUndetectedAudioPlans.length} removed_audio_count=${removedAudioPlans.length} channel_input=${String(args.inputs.channels || "auto")} effective_channels=${audioPlans.map((plan) => plan.channels).join(",") || "none"} ensure_stereo=${ensureStereo ? "true" : "false"} stereo_scope=${ensureStereo ? (stereoFallbackFirstOnly ? "first_language" : "all_non_stereo_audio") : "off"} stereo_language_order=${stereoLanguageOrder.join(",") || "source"}`);
+    args.jobLog(`GPU normalize audio streams: normalize_scope=${normalizeOnlyLanguages.length > 0 ? "only_languages" : "all"} normalize_only_languages=${normalizeOnlyLanguages.join(",") || "all"} remove_other_languages=${shouldRemoveOtherLanguages ? "true" : "false"} fallback_to_undetected_audio=${fallbackToUndetectedAudio ? "true" : "false"} selected_languages=${selectedLanguageKeys.join(",") || (normalizeOnlyLanguages.length > 0 ? "none" : "all")} normalized_count=${audioPlans.length} copied_audio_count=${skippedAudioPlans.length} fallback_undetected_count=${fallbackUndetectedAudioPlans.length} removed_audio_count=${removedAudioPlans.length} channel_input=${String(args.inputs.channels || inputDefaults.channels)} effective_channels=${audioPlans.map((plan) => plan.channels).join(",") || "none"} ensure_stereo=${ensureStereo ? "true" : "false"} stereo_scope=${ensureStereo ? (stereoFallbackFirstOnly ? "first_language" : "all_non_stereo_audio") : "off"} stereo_language_order=${stereoLanguageOrder.join(",") || "source"}`);
     if (skippedAudioPlans.length > 0) args.jobLog(`GPU normalize retained audio: ${skippedAudioPlans.map(describeCopy).join("; ")}`);
     if (fallbackUndetectedAudioPlans.length > 0) args.jobLog(`GPU normalize fallback to undetected audio streams: ${fallbackUndetectedAudioPlans.map((plan) => `${plan.sourceIdx}:${plan.language}`).join(",")}`);
     if (removedAudioPlans.length > 0) args.jobLog(`GPU normalize removed audio streams: ${removedAudioPlans.map((plan) => `${plan.sourceIdx}:${plan.language}`).join(",")}`);

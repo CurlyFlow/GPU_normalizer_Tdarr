@@ -13,7 +13,6 @@ const {
 function createCpuLoudnormCoordinator({
   args,
   debugLogging,
-  useGpuSourcePort,
   gpuFirstPassMeasure,
   gpuFirstPassOriginalOnly,
   gpuFirstPassAudit,
@@ -22,12 +21,10 @@ function createCpuLoudnormCoordinator({
   buildGpuFirstPassInputMeasure,
   buildGpuFirstPassMeasure,
   buildCpuLoudnormMeasure,
-  buildPairedCpuLoudnormMeasure,
   processingSampleRateFor,
   statsCachePathFor,
   trackStatsCachePath,
   sourceChannelsFor,
-  pairedCpuLoudnormPartner,
   planLabelFor,
   loudnessSummary,
   cachedCpuLoudnormForPlan,
@@ -40,7 +37,6 @@ function createCpuLoudnormCoordinator({
   const cpuLoudnormMeasurementStore = createLoudnormMeasurementStore({ keyForPlan: cpuLoudnormKey });
   const {
     startGpuFirstPassTask,
-    startPairedCpuLoudnormTask,
     startSingleCpuLoudnormTask,
   } = createCpuLoudnormTaskRunners({
     args,
@@ -49,8 +45,6 @@ function createCpuLoudnormCoordinator({
     buildCpuLoudnormMeasure,
     buildGpuFirstPassInputMeasure,
     buildGpuFirstPassMeasure,
-    buildPairedCpuLoudnormMeasure,
-    cpuLoudnormKey,
     cpuLoudnormMeasurementStore,
     gpuFirstPassAudit,
     loudnessSummary,
@@ -78,13 +72,10 @@ function createCpuLoudnormCoordinator({
     cpuLoudnormMeasurementStore,
     gpuFirstPassMeasure,
     gpuFirstPassOriginalOnly,
-    pairedCpuLoudnormPartner,
     planLabelFor,
     processingPlans,
     startGpuFirstPassTask,
-    startPairedCpuLoudnormTask,
     startSingleCpuLoudnormTask,
-    useGpuSourcePort,
   });
 
   return {

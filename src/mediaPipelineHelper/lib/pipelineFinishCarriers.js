@@ -1,7 +1,6 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
 const { inspectMedia } = require("./mediaSourceProbe");
 const { framehash } = require("./mediaFrameEvidence");
 const { copiedVideoShift } = require("./mediaClockEvidence");
@@ -9,18 +8,8 @@ const { movTextShiftOptions } = require("./mediaClockVerification");
 const { isMkvToMp4Promotion, verifyMetadataCarriers, verifyPreparedMediaCarriers, verifyStreamMetadata, verifyCopiedStreamProperties } = require("./mediaMetadataEvidence");
 const { verifyChapterCarrier } = require("./mediaChapterCarrier");
 const { verifySubtitleExtractions } = require("./pipelineSubtitleEvidence");
-
-function verifyPromotedSubtitle(sourceFile, candidateFile, source, candidate, tools) {
-  const readText = (file, index) => {
-    const run = spawnSync(tools.ffmpeg, ["-hide_banner", "-v", "error", "-nostdin", "-i", file,
-      "-map", `0:${index}`, "-c:s", "text", "-f", "srt", "pipe:1"],
-    { encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
-    if (run.error || run.status !== 0) throw Error("Promoted subtitle text could not be decoded");
-    return run.stdout;
-  };
-  assert.equal(readText(candidateFile, candidate.index), readText(sourceFile, source.index),
-    "Promoted subtitle cues or timestamps changed");
-}
+const { verifyPromotedSubtitle } = require("./pipelineSubtitleCues");
+const { isMovieContainer, outputAudioDispositions } = require("./outputAudioSpecs");
 
 function packetCopy(sourceFile, candidateFile, source, candidate, offset, tools, directory) {
   if (source.codec_type !== candidate.codec_type || source.codec_name !== candidate.codec_name) throw Error("Retained auxiliary stream codec changed");
@@ -35,7 +24,7 @@ function preparationCarriers(request, chain, tools, directory) {
   const offset = chain.preparation.clock.common_offset;
   const { metadata, pairs } = verifyPreparedMediaCarriers(source, candidate, chain.preparation.intent.mapping.streams, offset);
   const copies = pairs.map(({ map, before, after, promotedSubtitle }) => {
-    if (promotedSubtitle) verifyPromotedSubtitle(request.originalFile, request.preparedFile, before, after, tools);
+    if (promotedSubtitle) verifyPromotedSubtitle(request.originalFile, request.preparedFile, before, after, offset, tools);
     else if (!["video", "audio"].includes(map.type) && !verifyChapterCarrier(source, candidate, before, after, offset)) {
       packetCopy(request.originalFile, request.preparedFile, before, after, offset, tools, directory);
     }
@@ -65,7 +54,11 @@ function audioCarriers(request, chain, tools, directory) {
   const sourceAudio = source.streams.filter(stream => stream.codec_type === "audio"), candidateAudio = candidate.streams.filter(stream => stream.codec_type === "audio");
   const maps = chain.audio.values ? chain.audio.values.request.maps : chain.audio.handoff.selection.maps;
   if (candidateAudio.length !== maps.length) throw Error("Audio metadata coverage changed");
-  maps.forEach(map => verifyStreamMetadata(sourceAudio[map.sourceIndex], candidateAudio[map.candidateIndex], map.kind !== "copy"));
+  const outputSources = maps.map(map => sourceAudio[map.sourceIndex]);
+  const movie = String(candidate.format?.format_name || "").split(",").find(isMovieContainer);
+  const dispositions = outputAudioDispositions(outputSources, movie);
+  maps.forEach((map, index) => verifyStreamMetadata({ ...outputSources[index], disposition: dispositions[index] },
+    candidateAudio[map.candidateIndex], map.kind !== "copy"));
   return { metadata, copies: before.length, primaryAudio: maps.filter(map => !map.stereo).length, generatedStereo: maps.filter(map => map.stereo).length };
 }
 

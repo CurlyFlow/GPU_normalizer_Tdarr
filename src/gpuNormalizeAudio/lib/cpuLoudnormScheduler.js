@@ -69,25 +69,22 @@ function createCpuLoudnormScheduler({
   cpuLoudnormMeasurementStore,
   gpuFirstPassMeasure,
   gpuFirstPassOriginalOnly,
-  pairedCpuLoudnormPartner,
   planLabelFor,
   processingPlans,
   startGpuFirstPassTask,
-  startPairedCpuLoudnormTask,
   startSingleCpuLoudnormTask,
-  useGpuSourcePort,
 }) {
   const shouldWaitForFusedProducer = cpuMeasurementAvailability.shouldWaitForFusedProducer || (() => false);
   const useGpuFirstPassForPlan = (plan) => gpuFirstPassMeasure && !(gpuFirstPassOriginalOnly && plan.stereoFallback);
   const fusedFirstPassForPlan = (plan) => envFlag("LOUDNORM_GPU_FUSED_FIRST_PASS") && !plan.stereoFallback;
-  const fusionRaceEnabled = !gpuFirstPassMeasure && useGpuSourcePort && envFlag("LOUDNORM_GPU_CPU_LOUDNORM_FUSION_RACE");
+  const fusionRaceEnabled = !gpuFirstPassMeasure && envFlag("LOUDNORM_GPU_CPU_LOUDNORM_FUSION_RACE");
   const producers = createCpuLoudnormProducers({
     primaryStore: cpuLoudnormMeasurementStore,
     keyForPlan: cpuLoudnormKey,
   });
   const annotateFusionRaceResult = (result) => ({
     ...result,
-    source: result.source === "paired_prefetched" ? "paired_fusion_race_cpu" : "fusion_race_cpu",
+    source: "fusion_race_cpu",
     background: true,
     fusionRace: true,
   });
@@ -108,15 +105,6 @@ function createCpuLoudnormScheduler({
         opts,
       });
     }
-    const partner = gpuFirstPassOriginalOnly ? null : pairedCpuLoudnormPartner(plan);
-    if (partner) {
-      const partnerKey = cpuLoudnormKey(partner);
-      const partnerExistingResult = cpuLoudnormMeasurementStore.getRecord(partnerKey);
-      const partnerExistingTask = cpuLoudnormMeasurementStore.getTask(partnerKey);
-      if (!partnerExistingResult && !partnerExistingTask) {
-        return startPairedCpuLoudnormTask(plan, partner, { key, partnerKey, background, queuedAt, opts });
-      }
-    }
     return startSingleCpuLoudnormTask(plan, { key, background, queuedAt, opts });
   };
 
@@ -128,20 +116,6 @@ function createCpuLoudnormScheduler({
     if (existingTask) return existingTask.then(annotateFusionRaceResult);
     const queuedAt = Date.now();
     args.jobLog(`GPU normalize scheduling CPU loudnorm fusion race for ${planLabelFor(plan)} ${reason}`);
-    const partner = pairedCpuLoudnormPartner(plan);
-    if (partner) {
-      const { key: partnerKey, record: partnerExistingResult, task: partnerExistingTask } = producers.stateFor(CPU_LOUDNORM_PRODUCER.FUSION_RACE, partner);
-      if (!partnerExistingResult && !partnerExistingTask) {
-        return startPairedCpuLoudnormTask(plan, partner, {
-          key,
-          partnerKey,
-          background: true,
-          queuedAt,
-          measurementStore: store,
-          opts: {},
-        }).then(annotateFusionRaceResult);
-      }
-    }
     return startSingleCpuLoudnormTask(plan, {
       key,
       background: true,
@@ -202,7 +176,7 @@ function createCpuLoudnormScheduler({
   };
 
   const prefetchCpuLoudnormFrom = (afterPlanIdx, maxStarts = 1, reason = "while current GPU work runs") => {
-    if (backgroundCpuGroup.cancelled || !useGpuSourcePort || maxStarts <= 0) return 0;
+    if (backgroundCpuGroup.cancelled || maxStarts <= 0) return 0;
     let started = 0;
     for (let idx = afterPlanIdx; idx < processingPlans.length; idx += 1) {
       const nextPlan = processingPlans[idx];

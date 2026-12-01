@@ -1,8 +1,6 @@
 "use strict";
 
 const {
-  envFlag,
-  intNum,
   loudnormNumber,
   niceCommand,
   parseLoudnormJsonFromOutputOrFile,
@@ -22,7 +20,8 @@ function createSingleSplitStatsTaskStarter({
   canFuseOriginalCpuLoudnormWithSplitStats,
   cpuLoudnormMeasurementStore,
   splitStatsResults,
-  splitStatsTasks,
+  retainSplitStatsTask,
+  splitStatsConfig,
 }) {
   return ({
     plan,
@@ -37,8 +36,8 @@ function createSingleSplitStatsTaskStarter({
     measureMode = { fused: false, kind: "none" },
     measureKey,
   }) => {
-    const filterThreads = Math.max(0, Math.min(16, intNum(process.env.LOUDNORM_GPU_SPLIT_STATS_FILTER_THREADS, 0)));
-    const statsNiceWhileCpu = Math.max(0, Math.min(19, intNum(process.env.LOUDNORM_GPU_ORIGINAL_SPLIT_STATS_NICE_WHILE_CPU, 0)));
+    const filterThreads = splitStatsConfig.splitStatsFilterThreads;
+    const statsNiceWhileCpu = splitStatsConfig.originalSplitStatsNiceWhileCpu;
     const filterThreadArgs = filterThreads > 0 ? ["-filter_threads", String(filterThreads)] : [];
     if (fuseCpuMeasure && !measureMode.fused) throw new Error(`split stats fused CPU mode missing for ${planLabel}`);
     if (measureMode.fused && measureMode.kind === "original" && !canFuseOriginalCpuLoudnormWithSplitStats(plan)) {
@@ -64,7 +63,7 @@ function createSingleSplitStatsTaskStarter({
     const niceStatsForCpu = statsNiceWhileCpu > 0 && cpuLoudnormPending && !fuseCpuMeasure && !plan.stereoFallback;
     const runtimeCommand = niceCommand(wrapRuntimeProfile(statsPlan, plan, "stats"), niceStatsForCpu ? statsNiceWhileCpu : 0);
     args.jobLog(`GPU normalize split stats prepass enabled for ${planLabel} ${reason} rate=${statsSampleRate}${fuseCpuMeasure ? ` fused_cpu_loudnorm=${measureMode.kind}` : ""}`);
-    if (envFlag("LOUDNORM_GPU_LOG_SPLIT_STATS_COMMAND")) {
+    if (splitStatsConfig.logSplitStatsCommand) {
       args.jobLog(`GPU normalize split stats diagnostics ${planLabel}: stats_cache=${statsCache} stats_err=${statsErr} raw_format=${plan.rawInputFormat}->${plan.rawGpuFormat} source=${plan.sourceInput} command=${runtimeCommand}`);
     }
     const taskPromise = runShell(runtimeCommand, {
@@ -80,7 +79,7 @@ function createSingleSplitStatsTaskStarter({
         if (!cacheValidation.ok) throw new Error(`GPU streaming stats failed on ${planLabel}: ${cacheValidation.reason}`);
         args.jobLog(`GPU streaming stats ${planLabel} produced valid stats cache despite exit code ${res.code}${res.signal ? ` signal ${res.signal}` : ""}; continuing`);
       }
-      if (envFlag("LOUDNORM_GPU_LOG_SPLIT_STATS_COMMAND")) {
+      if (splitStatsConfig.logSplitStatsCommand) {
         const cacheValidation = validatePlanStatsCache(plan, statsSampleRate, statsCache);
         args.jobLog(`GPU normalize split stats diagnostics ${planLabel}: cache_ok=${cacheValidation.ok ? 1 : 0} cache_reason=${cacheValidation.reason || "ok"} cache_header=${cacheValidation.header ? JSON.stringify(cacheValidation.header) : ""}`);
       }
@@ -105,7 +104,7 @@ function createSingleSplitStatsTaskStarter({
     });
     if (fuseCpuMeasure) cpuLoudnormMeasurementStore.publishTask(measureKey, taskPromise.then((result) => result.cpuLoudnormRecord));
     const taskRecord = { promise: taskPromise, statsSampleRate, statsCache };
-    splitStatsTasks.set(key, taskRecord);
+    retainSplitStatsTask(key, taskRecord);
     return taskRecord;
   };
 }

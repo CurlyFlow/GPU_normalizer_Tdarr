@@ -127,7 +127,7 @@ extern "C" __device__ void true_peak_limiter_dev(
         }
     }
 
-    const int skip_peak_detection = !LOUDNORM_EXACT_GENERIC_LIMITER && (channels == 6U || channels == 2U) && limiter_state_work == 0 && limiter_maybe_above_ceiling <= 0;
+    const int skip_peak_detection = !LOUDNORM_EXACT_GENERIC_LIMITER && (channels == 2U || (channels >= 6U && channels <= 8U)) && limiter_state_work == 0 && limiter_maybe_above_ceiling <= 0;
     if (skip_peak_detection) {
         int scan_index = (int)limiter_buf_index + ((int)attack_length * (int)channels);
         while (scan_index >= (int)limiter_buf_size) scan_index -= (int)limiter_buf_size;
@@ -537,25 +537,7 @@ extern "C" __device__ void true_peak_limiter_dev(
             else if (out < neg_ceiling) out = neg_ceiling;
             output[((unsigned long long)(output_frame_offset + n) * channels) + c] = out;
             if (feedback_enabled) {
-                int slot = -1;
-                if (channels == 4) {
-                    if (c == 0) slot = 0;
-                    else if (c == 1) slot = 1;
-                    else if (c == 2) slot = 3;
-                    else if (c == 3) slot = 4;
-                } else if (channels == 5) {
-                    if (c == 0) slot = 0;
-                    else if (c == 1) slot = 1;
-                    else if (c == 2) slot = 2;
-                    else if (c == 3) slot = 3;
-                    else if (c == 4) slot = 4;
-                } else {
-                    if (c == 0) slot = 0;
-                    else if (c == 1) slot = 1;
-                    else if (c == 2) slot = 2;
-                    else if (c == 4) slot = 3;
-                    else if (c == 5) slot = 4;
-                }
+                const int slot = ebur_channel_slot_dev(channels, c);
                 if (slot >= 0) {
                     if (profile_counts) profile_counts[FB_D_COUNT_FEEDBACK_IIR] += 1.0;
                     const unsigned int base = (unsigned int)slot * 4U;
@@ -638,32 +620,4 @@ extern "C" __device__ void true_peak_limiter_dev(
     if (channels <= 16U) {
         for (unsigned int c = 0; c < channels; c++) prev_smp[c] = prev_smp_local[c];
     }
-}
-
-extern "C" __device__ int ebur_channel_slot_dev(unsigned int channels, unsigned int c) {
-    if (channels == 4) {
-        if (c == 0) return 0;
-        if (c == 1) return 1;
-        if (c == 2) return 3;
-        if (c == 3) return 4;
-        return -1;
-    }
-    if (channels == 5) {
-        if (c == 0) return 0;
-        if (c == 1) return 1;
-        if (c == 2) return 2;
-        if (c == 3) return 3;
-        if (c == 4) return 4;
-        return -1;
-    }
-    if (c == 0) return 0;
-    if (c == 1) return 1;
-    if (c == 2) return 2;
-    if (c == 4) return 3;
-    if (c == 5) return 4;
-    return -1;
-}
-
-extern "C" __device__ double ebur_slot_weight_dev(int slot) {
-    return slot >= 3 ? 1.41 : 1.0;
 }

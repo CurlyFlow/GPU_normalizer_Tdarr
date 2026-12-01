@@ -38,15 +38,15 @@ def validate_probe_diagnostics(diagnostics, streams):
         raise ValueError('Media scanner reported unverified diagnostics; evidence is incomplete')
 
 
-def evidence_chunks(file, command, timeout, *, diagnostics=None):
+def process_chunks(command, timeout, *, diagnostics=None, diagnostics_bound=65536, pass_fds=()):
+    """Stream bounded process evidence; the consumer owns exit-code admission."""
+    if type(diagnostics_bound) is not int or not 1 <= diagnostics_bound <= 2 * 1024 * 1024:
+        raise ValueError('Invalid media diagnostic bound')
     own_session = _outer_process_group is None
     if not own_session and os.getpgrp() != _outer_process_group:
         raise ValueError('Terminal process-group ownership changed')
-    before = os.stat(file, follow_symlinks=False)
-    identity = lambda value: (value.st_dev, value.st_ino, value.st_size,
-                              value.st_mtime_ns, value.st_ctime_ns)
     child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             start_new_session=own_session)
+                             start_new_session=own_session, pass_fds=pass_fds)
     deadline = time.monotonic() + timeout
     try:
         with selectors.DefaultSelector() as selector:
@@ -63,15 +63,12 @@ def evidence_chunks(file, command, timeout, *, diagnostics=None):
                     elif key.data == 'errors':
                         if diagnostics is None:
                             raise ValueError('Media scanner reported diagnostics; evidence is incomplete')
-                        diagnostics.extend(chunk)
-                        if len(diagnostics) > 65536:
+                        if len(diagnostics) + len(chunk) > diagnostics_bound:
                             raise ValueError('Media scan diagnostics exceed the evidence bound')
+                        diagnostics.extend(chunk)
                     else:
                         yield chunk
-        if child.wait(timeout=max(0.001, deadline - time.monotonic())) != 0:
-            raise ValueError('Media evidence process failed')
-        if identity(before) != identity(os.stat(file, follow_symlinks=False)):
-            raise ValueError('Media changed during evidence scan')
+        return child.wait(timeout=max(0.001, deadline - time.monotonic()))
     finally:
         if child.poll() is None:
             try:
@@ -84,3 +81,14 @@ def evidence_chunks(file, command, timeout, *, diagnostics=None):
         child.wait()
         child.stdout.close()
         child.stderr.close()
+
+
+def evidence_chunks(file, command, timeout, *, diagnostics=None):
+    before = os.stat(file, follow_symlinks=False)
+    identity = lambda value: (value.st_dev, value.st_ino, value.st_size,
+                              value.st_mtime_ns, value.st_ctime_ns)
+    code = yield from process_chunks(command, timeout, diagnostics=diagnostics)
+    if code != 0:
+        raise ValueError('Media evidence process failed')
+    if identity(before) != identity(os.stat(file, follow_symlinks=False)):
+        raise ValueError('Media changed during evidence scan')

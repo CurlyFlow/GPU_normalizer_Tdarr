@@ -1,6 +1,7 @@
 "use strict";
 
 const { renderShellCommand } = require("./commandRenderer");
+const { inputDefaults } = require("./audioInputDefaults");
 const {
   exactMovieTimescale,
   privateAacMovieArgs,
@@ -27,7 +28,7 @@ function buildCopyOriginalCommand({
   audioSpecs = null,
   audioStreams = [],
   audioPlansToCopy = null,
-  audioBitrate = "192k",
+  audioBitrate = inputDefaults.audioBitrate,
   tmpOutputFilePath,
 }) {
   const resolvedAudioSpecs = audioSpecs || buildCopyOriginalAudioSpecs(audioStreams, audioPlansToCopy);
@@ -37,7 +38,7 @@ function buildCopyOriginalCommand({
   pushBasePackageMaps(copyArgs, resolvedAudioSpecs, { container, inputStreams });
   pushContainerCopyCodecs(copyArgs);
   pushOutputAudioCodecs(copyArgs, resolvedAudioSpecs, { audioBitrate, container });
-  pushOutputAudioMetadata(copyArgs, resolvedAudioSpecs, inputStreams);
+  pushOutputAudioMetadata(copyArgs, resolvedAudioSpecs, inputStreams, container);
   pushMp4MetadataTagsArgs(copyArgs, container);
   pushPreservedVideoTimescaleArgs(copyArgs, container, inputStreams);
   copyArgs.push(tmpOutputFilePath);
@@ -53,7 +54,7 @@ function buildFinalMuxCommand({
   skippedAudioPlans = [],
   container,
   audioStreams = [],
-  audioBitrate = "192k",
+  audioBitrate = inputDefaults.audioBitrate,
   movieTimescale = null,
   normalizedInputOffsets = null,
   preserveInputTimestamps = false,
@@ -72,7 +73,7 @@ function buildFinalMuxCommand({
   pushBasePackageMaps(muxArgs, resolvedAudioSpecs, { container, inputStreams });
   pushContainerCopyCodecs(muxArgs);
   pushOutputAudioCodecs(muxArgs, resolvedAudioSpecs, { audioBitrate, container });
-  pushOutputAudioMetadata(muxArgs, resolvedAudioSpecs, inputStreams);
+  pushOutputAudioMetadata(muxArgs, resolvedAudioSpecs, inputStreams, container);
   pushMp4MetadataTagsArgs(muxArgs, container);
   pushPreservedVideoTimescaleArgs(muxArgs, container, inputStreams);
   if (movieTimescale !== null) muxArgs.push("-movie_timescale", String(exactMovieTimescale([movieTimescale])));
@@ -94,7 +95,7 @@ function buildDirectMuxCommand({
   threadQueueSize,
   container,
   audioStreams,
-  audioBitrate = "192k",
+  audioBitrate = inputDefaults.audioBitrate,
   tmpOutputFilePath,
   rawInputAudioArgs,
   rawInputPathFor = (plan) => plan.fifoOutput,
@@ -138,7 +139,7 @@ function buildDirectMuxCommand({
   });
   pushMp4MetadataTagsArgs(directMuxArgs, container);
   pushPreservedVideoTimescaleArgs(directMuxArgs, container, inputStreams);
-  pushOutputAudioMetadata(directMuxArgs, audioSpecs, inputStreams);
+  pushOutputAudioMetadata(directMuxArgs, audioSpecs, inputStreams, container);
   directMuxArgs.push(tmpOutputFilePath);
   return renderShellCommand(directMuxArgs);
 }
@@ -156,10 +157,10 @@ function buildDirectRawAudioEncodeCommand({
   outputPath = plan.normalizedAudio,
   encodeSampleRateArgsFor,
   encodeThreadArgs,
-  audioBitrate = "192k",
+  audioBitrate = inputDefaults.audioBitrate,
 }) {
   if (!enabled) return "";
-  const encodeRateArgs = encodeSampleRateArgsFor(plan, values);
+  const encodeRateArgs = encodeSampleRateArgsFor(plan);
   const codecThreadArgs = encodeThreadArgs(plan);
   const encodeArgs = [
     ffmpegPath, "-hide_banner", ...(noProgress || quietLog ? ["-loglevel", "error"] : []), "-nostats", "-nostdin",

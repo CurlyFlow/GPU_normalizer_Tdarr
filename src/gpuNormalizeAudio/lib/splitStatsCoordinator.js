@@ -9,12 +9,13 @@ const {
 const {
   createSplitStatsTaskStarters,
 } = require("./splitStatsTaskStarters");
+const {
+  cancelShellProcessGroup,
+} = require("./shell");
 
 function createSplitStatsCoordinator({
   args,
   debugLogging,
-  useGpuSourcePort,
-  useStreamingSourcePort,
   gpuFirstPassMeasure,
   fallbackPlans,
   audioPlans,
@@ -39,6 +40,13 @@ function createSplitStatsCoordinator({
 }) {
   const splitStatsTasks = new Map();
   const splitStatsResults = new Map();
+  const splitStatsGroup = { procs: new Set(), cancelled: false };
+  const retainSplitStatsTask = (key, taskRecord) => {
+    splitStatsTasks.set(key, taskRecord);
+    // Prefetch and paired partners may fail before their consumer is ready.
+    // Observe without replacing the promise or hiding its error from waiters.
+    taskRecord.promise.catch(() => {});
+  };
 
   const splitStatsConfig = providedSplitStatsConfig || createSplitStatsConfig({
     args,
@@ -60,8 +68,6 @@ function createSplitStatsCoordinator({
     splitStatsKey,
   } = providedSplitStatsPolicy || createSplitStatsPolicy({
     splitStatsConfig,
-    useGpuSourcePort,
-    useStreamingSourcePort,
     gpuFirstPassMeasure,
     fallbackPlans,
     audioPlans,
@@ -71,7 +77,7 @@ function createSplitStatsCoordinator({
     usesStereoFallbackSourcePath,
   });
 
-  const startSplitStatsTask = createSplitStatsTaskStarters({
+  const startTask = createSplitStatsTaskStarters({
     args,
     debugLogging,
     usesStereoFallbackSourcePath,
@@ -79,7 +85,7 @@ function createSplitStatsCoordinator({
     trackStatsPaths,
     buildStatsRuntimePlan,
     loudnormFilter,
-    runShell,
+    runShell: (command, options) => runShell(command, { ...options, processGroup: splitStatsGroup }),
     planLabelFor,
     knownCpuLoudnormValues,
     cpuLoudnormMeasurementStore,
@@ -87,6 +93,7 @@ function createSplitStatsCoordinator({
     splitStatsKey,
     splitStatsResults,
     splitStatsTasks,
+    retainSplitStatsTask,
     splitStatsConfig,
     decodeAudioArgs,
     wrapRuntimeProfile,
@@ -95,8 +102,12 @@ function createSplitStatsCoordinator({
     pairedSplitStatsPartner,
     pairStereoFallbackSplitStatsFuseMeasure,
   });
+  const startSplitStatsTask = (...params) => {
+    if (splitStatsGroup.cancelled) throw new Error("GPU normalize job work was cancelled");
+    return startTask(...params);
+  };
 
-  const prefetchNextSplitStats = createPrefetchNextSplitStats(startSplitStatsTask, {
+  const prefetchNext = createPrefetchNextSplitStats(startSplitStatsTask, {
     knownCpuLoudnormValues,
     startCpuLoudnormTask,
   });
@@ -106,7 +117,9 @@ function createSplitStatsCoordinator({
     canFuseCpuLoudnormWithSplitStats,
     canFuseOriginalCpuLoudnormWithSplitStats,
     canSplitStatsPlan,
-    prefetchNextSplitStats,
+    cancelSplitStats: () => cancelShellProcessGroup(splitStatsGroup),
+    prefetchNextSplitStats: (...params) => !splitStatsGroup.cancelled && prefetchNext(...params),
+    settleSplitStatsTasks: () => Promise.allSettled(Array.from(splitStatsTasks.values(), (task) => task.promise)),
     splitPrefetchNextStatsDuringStats,
     splitPrefetchNextStatsAtProgress,
     startSplitStatsTask,

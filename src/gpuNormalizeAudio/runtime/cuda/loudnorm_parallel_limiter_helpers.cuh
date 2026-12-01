@@ -248,6 +248,118 @@ extern "C" __device__ void detect_peak_masked_2_dev(
     }
 }
 
+extern "C" __device__ void detect_peak_masked_n_dev(
+    const double *buf,
+    const unsigned int *ring_exceed_mask,
+    unsigned int ring_frames,
+    unsigned int output_limiter_index,
+    int offset,
+    int nb_samples,
+    int channels,
+    int attack_length,
+    double ceiling,
+    double *prev_smp,
+    int *peak_delta,
+    double *peak_value,
+    int *peak_index
+) {
+    *peak_delta = -1;
+    if (nb_samples <= 0 || channels <= 0 || channels > 16) return;
+    const int ring_f = (int)ring_frames;
+    const int buf_size = ring_f * channels;
+    int start_frame = (int)output_limiter_index + offset + attack_length;
+    while (start_frame < 0) start_frame += ring_f;
+    while (start_frame >= ring_f) start_frame -= ring_f;
+
+    int last_checked_n = -1;
+    if (nb_samples > 1) {
+        const int search_count = nb_samples - 1;
+        int first_f = start_frame + 1;
+        if (first_f >= ring_f) first_f -= ring_f;
+        for (int seg = 0; seg < 2; seg++) {
+            int seg_lo;
+            int seg_len;
+            int seg_n_base;
+            if (seg == 0) {
+                seg_lo = first_f;
+                int avail = ring_f - first_f;
+                seg_len = search_count < avail ? search_count : avail;
+                seg_n_base = 1;
+            } else {
+                int seg0_len = ring_f - first_f;
+                if (search_count <= seg0_len) break;
+                seg_lo = 0;
+                seg_len = search_count - seg0_len;
+                seg_n_base = 1 + seg0_len;
+            }
+            const int seg_hi = seg_lo + seg_len;
+            const int w_first = seg_lo >> 5;
+            const int w_last = (seg_hi - 1) >> 5;
+            for (int w = w_first; w <= w_last; w++) {
+                unsigned int word = ring_exceed_mask[w];
+                if (w == w_first) word &= (~0U << (seg_lo & 31));
+                if (w == w_last && (seg_hi & 31)) word &= ((1U << (seg_hi & 31)) - 1U);
+                while (word) {
+                    const int bit = __ffs((int)word) - 1;
+                    word &= word - 1U;
+                    const int f = (w << 5) | bit;
+                    const int n = seg_n_base + (f - seg_lo);
+                    if (last_checked_n != n - 1) {
+                        int pf = f - 1;
+                        if (pf < 0) pf += ring_f;
+                        const int pbase = pf * channels;
+                        for (int c = 0; c < channels; c++) prev_smp[c] = fabs(buf[pbase + c]);
+                    }
+                    const int index = f * channels;
+                    int next_index = index + channels;
+                    if (next_index >= buf_size) next_index -= buf_size;
+                    double tvals[16];
+                    double nvals[16];
+                    for (int c = 0; c < channels; c++) {
+                        tvals[c] = fabs(buf[index + c]);
+                        nvals[c] = fabs(buf[next_index + c]);
+                    }
+                    for (int c = 0; c < channels; c++) {
+                        int skip_update = 0;
+                        if ((prev_smp[c] <= tvals[c]) && (nvals[c] <= tvals[c]) && (tvals[c] > ceiling)) {
+                            int detected = 1;
+                            for (int i = 2; i < 12; i++) {
+                                int lookahead_index = index + c + (i * channels);
+                                if (lookahead_index >= buf_size) lookahead_index -= buf_size;
+                                if (fabs(buf[lookahead_index]) > tvals[c]) {
+                                    detected = 0;
+                                    break;
+                                }
+                            }
+                            if (!detected) {
+                                skip_update = 1;
+                            } else {
+                                double max_peak = tvals[0];
+                                for (int mc = 1; mc < channels; mc++) {
+                                    if (tvals[mc] > max_peak) max_peak = tvals[mc];
+                                }
+                                for (int mc = 0; mc < channels; mc++) prev_smp[mc] = tvals[mc];
+                                *peak_delta = n;
+                                *peak_index = index;
+                                *peak_value = max_peak;
+                                return;
+                            }
+                        }
+                        if (!skip_update) prev_smp[c] = tvals[c];
+                    }
+                    last_checked_n = n;
+                }
+            }
+        }
+    }
+    if (last_checked_n != nb_samples - 1) {
+        int last_f = start_frame + nb_samples - 1;
+        while (last_f >= ring_f) last_f -= ring_f;
+        const int base = last_f * channels;
+        for (int c = 0; c < channels; c++) prev_smp[c] = fabs(buf[base + c]);
+    }
+}
+
 extern "C" __device__ void parallel_true_peak_limiter_block_dev(
     double *limiter_buf,
     unsigned int *ring_exceed_mask,
@@ -290,10 +402,18 @@ extern "C" __device__ void parallel_true_peak_limiter_block_dev(
                 exceed = (v0 > ceiling || v0 < -ceiling || v1 > ceiling || v1 < -ceiling ||
                           v2 > ceiling || v2 < -ceiling || v3 > ceiling || v3 < -ceiling ||
                           v4 > ceiling || v4 < -ceiling || v5 > ceiling || v5 < -ceiling) ? 1 : 0;
-            } else {
+            } else if (channels == 2U) {
                 const double v0 = limiter_buf[base + 0ULL];
                 const double v1 = limiter_buf[base + 1ULL];
                 exceed = (v0 > ceiling || v0 < -ceiling || v1 > ceiling || v1 < -ceiling) ? 1 : 0;
+            } else {
+                for (unsigned int c = 0U; c < channels; c++) {
+                    const double vc = limiter_buf[base + (unsigned long long)c];
+                    if (vc > ceiling || vc < -ceiling) {
+                        exceed = 1;
+                        break;
+                    }
+                }
             }
         }
         const unsigned int bits = __ballot_sync(0xffffffffU, exceed);
@@ -310,7 +430,7 @@ extern "C" __device__ void parallel_true_peak_limiter_block_dev(
     __shared__ double lim_g1_s;
 
     int smp_cnt = 0;
-    double prev_smp_local[6];
+    double prev_smp_local[16];
     int limiter_state_work = 0;
     int peak_index_work = 0;
     int env_index_work = 0;
@@ -344,10 +464,17 @@ extern "C" __device__ void parallel_true_peak_limiter_block_dev(
                             attack_state_work, ceiling, prev_smp_local,
                             &peak_delta, &peak_value, &peak_index_work
                         );
-                    } else {
+                    } else if (channels == 2U) {
                         detect_peak_masked_2_dev(
                             limiter_buf, ring_exceed_mask, limiter_lookahead_frames,
                             output_limiter_index, smp_cnt, (int)nb_samples - smp_cnt,
+                            attack_state_work, ceiling, prev_smp_local,
+                            &peak_delta, &peak_value, &peak_index_work
+                        );
+                    } else {
+                        detect_peak_masked_n_dev(
+                            limiter_buf, ring_exceed_mask, limiter_lookahead_frames,
+                            output_limiter_index, smp_cnt, (int)nb_samples - smp_cnt, (int)channels,
                             attack_state_work, ceiling, prev_smp_local,
                             &peak_delta, &peak_value, &peak_index_work
                         );
@@ -403,10 +530,17 @@ extern "C" __device__ void parallel_true_peak_limiter_block_dev(
                             attack_state_work, ceiling, prev_smp_local,
                             &peak_delta, &peak_value, &peak_index_work
                         );
-                    } else {
+                    } else if (channels == 2U) {
                         detect_peak_masked_2_dev(
                             limiter_buf, ring_exceed_mask, limiter_lookahead_frames,
                             output_limiter_index, smp_cnt, (int)nb_samples,
+                            attack_state_work, ceiling, prev_smp_local,
+                            &peak_delta, &peak_value, &peak_index_work
+                        );
+                    } else {
+                        detect_peak_masked_n_dev(
+                            limiter_buf, ring_exceed_mask, limiter_lookahead_frames,
+                            output_limiter_index, smp_cnt, (int)nb_samples, (int)channels,
                             attack_state_work, ceiling, prev_smp_local,
                             &peak_delta, &peak_value, &peak_index_work
                         );
@@ -502,9 +636,13 @@ extern "C" __device__ void parallel_true_peak_limiter_block_dev(
                 limiter_buf[pos + 3] = __dmul_rn(limiter_buf[pos + 3], env);
                 limiter_buf[pos + 4] = __dmul_rn(limiter_buf[pos + 4], env);
                 limiter_buf[pos + 5] = __dmul_rn(limiter_buf[pos + 5], env);
-            } else {
+            } else if (channels == 2U) {
                 limiter_buf[pos + 0] = __dmul_rn(limiter_buf[pos + 0], env);
                 limiter_buf[pos + 1] = __dmul_rn(limiter_buf[pos + 1], env);
+            } else {
+                for (unsigned int c = 0U; c < channels; c++) {
+                    limiter_buf[pos + (int)c] = __dmul_rn(limiter_buf[pos + (int)c], env);
+                }
             }
         }
         __syncthreads();

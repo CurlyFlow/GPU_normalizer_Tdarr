@@ -28,6 +28,7 @@ function createSplitStatsTaskStarters({
   splitStatsKey,
   splitStatsResults,
   splitStatsTasks,
+  retainSplitStatsTask,
   splitStatsConfig,
   canFuseAnyCpuLoudnormWithSplitStats,
   canFuseOriginalCpuLoudnormWithSplitStats,
@@ -50,6 +51,7 @@ function createSplitStatsTaskStarters({
     splitStatsKey,
     splitStatsResults,
     splitStatsTasks,
+    retainSplitStatsTask,
     splitStatsConfig,
   });
 
@@ -64,7 +66,8 @@ function createSplitStatsTaskStarters({
     canFuseOriginalCpuLoudnormWithSplitStats,
     cpuLoudnormMeasurementStore,
     splitStatsResults,
-    splitStatsTasks,
+    retainSplitStatsTask,
+    splitStatsConfig,
   });
 
   return (plan, reason, parseLine = () => {}, cpuLoudnormValuesForStats = null) => {

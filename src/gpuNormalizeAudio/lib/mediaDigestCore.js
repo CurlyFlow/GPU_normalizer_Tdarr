@@ -7,25 +7,57 @@ function fileStamp(stat) {
   return ["dev", "ino", "size", "mtimeNs", "ctimeNs"].map(key => String(stat[key])).join(":");
 }
 
-function fileDigest(file) {
-  const fd = fs.openSync(file, "r");
+function openEvidenceFile(file, { maxBytes = Infinity, privateFile = false } = {}) {
+  if (maxBytes !== Infinity && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) throw Error("Invalid evidence byte bound");
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const before = fs.fstatSync(fd, { bigint: true });
-    if (!before.isFile()) throw new Error("Evidence input is not a regular file");
+    if (!before.isFile()) throw Error("Evidence input is not a regular file");
+    if (maxBytes !== Infinity && before.size > BigInt(maxBytes)) throw Error("Evidence input exceeds its byte bound");
+    if (privateFile && (before.nlink !== 1n || before.uid !== BigInt(process.geteuid())
+        || (before.mode & 0o077n) !== 0n || fs.realpathSync(file) !== file)) {
+      throw Error("Private evidence ownership or canonical path is unsafe");
+    }
+    return { fd, before };
+  } catch (error) { fs.closeSync(fd); throw error; }
+}
+
+function assertStableEvidenceFile(file, fd, before, bytes = before.size) {
+  for (const after of [fs.fstatSync(fd, { bigint: true }), fs.lstatSync(file, { bigint: true })]) {
+    if (!after.isFile() || fileStamp(before) !== fileStamp(after)
+        || ["mode", "nlink", "uid", "gid"].some(key => before[key] !== after[key]) || BigInt(bytes) !== before.size) {
+      throw Error("Evidence input changed while reading");
+    }
+  }
+}
+
+function readEvidenceBuffer(file, options) {
+  if (!Number.isSafeInteger(options?.maxBytes) || options.maxBytes < 0) throw Error("A finite evidence byte bound is required");
+  const { fd, before } = openEvidenceFile(file, options);
+  try {
+    const buffer = Buffer.allocUnsafe(Number(before.size) + 1);
+    let bytes = 0, read;
+    while (bytes < buffer.length && (read = fs.readSync(fd, buffer, bytes, buffer.length - bytes, null)) > 0) bytes += read;
+    assertStableEvidenceFile(file, fd, before, bytes);
+    const data = buffer.subarray(0, bytes);
+    return { data, identity: { sha256: crypto.createHash("sha256").update(data).digest("hex"), bytes, stamp: fileStamp(before) } };
+  } finally { fs.closeSync(fd); }
+}
+
+function fileDigest(file, options) {
+  const { fd, before } = openEvidenceFile(file, options);
+  try {
     const hash = crypto.createHash("sha256"), buffer = Buffer.allocUnsafe(4 * 1024 * 1024);
     let bytes = 0, read;
     while ((read = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
       hash.update(buffer.subarray(0, read));
       bytes += read;
     }
-    if (fileStamp(before) !== fileStamp(fs.fstatSync(fd, { bigint: true }))
-        || fileStamp(before) !== fileStamp(fs.statSync(file, { bigint: true })) || BigInt(bytes) !== before.size) {
-      throw new Error("Evidence input changed during hashing");
-    }
+    assertStableEvidenceFile(file, fd, before, bytes);
     return { sha256: hash.digest("hex"), bytes, stamp: fileStamp(before) };
   } finally {
     fs.closeSync(fd);
   }
 }
 
-module.exports = { fileStamp, fileDigest };
+module.exports = { fileStamp, fileDigest, openEvidenceFile, assertStableEvidenceFile, readEvidenceBuffer };

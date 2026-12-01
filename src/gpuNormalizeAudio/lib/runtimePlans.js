@@ -140,24 +140,6 @@ function createRuntimePlanBuilders({
     buildStreamingGpuPlanArgv(plan, cpuLoudnormValues, decodeCommand, encodeCommand, statsCacheInput),
   );
 
-  const buildRawSourcePortGpuPlanArgv = (plan, cpuLoudnormValues, inputPath, outputPath) => {
-    const ratePlan = runtimeSpecPolicy.ratePlanFor(plan, cpuLoudnormValues);
-    return [
-      ...runtimeSpecPolicy.planEnvPrefix(plan),
-      ...gpuPlanCoreCommand(), inputPath, outputPath,
-      "--rate", String(ratePlan.processingRate), "--channels", String(plan.channels),
-      ...loudnormTargetArgs({ targetI, targetLra, targetTp, maxGain, chunkMiB: applyChunkMiBFor(plan) }),
-      ...measuredLoudnormArgs(cpuLoudnormValues),
-      ...rawFormatArgs(plan),
-      ...runtimeSpecPolicy.sourcePortArgsFor({ ratePlan, useIngress: false }),
-      ...(ratePlan.stereoFallbackSourceExact ? ["--stereo-fallback-source-exact"] : []),
-    ];
-  };
-
-  const buildRawSourcePortGpuPlan = (plan, cpuLoudnormValues, inputPath, outputPath) => renderShellCommand(
-    buildRawSourcePortGpuPlanArgv(plan, cpuLoudnormValues, inputPath, outputPath),
-  );
-
   const buildPairedStreamingGpuPlanArgv = (primaryPlan, primaryValues, primaryDecodeCommand, primaryEncodeCommand, primaryStatsCacheInput, partnerPlan, partnerValues, partnerDecodeCommand, partnerEncodeCommand, partnerStatsCacheInput) => {
     const partnerRatePlan = runtimeSpecPolicy.ratePlanFor(partnerPlan, partnerValues);
     return [
@@ -182,7 +164,6 @@ function createRuntimePlanBuilders({
   return {
     buildGpuFirstPassMeasure,
     buildGpuFirstPassInputMeasure,
-    buildRawSourcePortGpuPlan,
     buildStatsRuntimePlan,
     buildStreamingGpuPlan,
     buildPairedStreamingGpuPlan: renderPairedStreamingGpuPlan,

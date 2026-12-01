@@ -68,7 +68,10 @@ function verifyMetadataCarriers(before, after, offset, options = {}) {
   // Only muxer-owned provenance/brand fields may regenerate. All custom global tags
   // remain mandatory (preserved in MP4 via -movflags +use_metadata_tags).
   const containerPromotion = Boolean(options.containerPromotion);
-  const generated = ["encoder", "major_brand", "minor_version", "compatible_brands"];
+  const generated = [
+    "encoder", "major_brand", "minor_version", "compatible_brands",
+    "gpu_normalize_version", "media_pipeline_version",
+  ];
   const expectedGlobal = tags(before.format?.tags, generated);
   const actualGlobal = tags(after.format?.tags, generated);
   if (containerPromotion && typeof expectedGlobal.creation_time === "string") {

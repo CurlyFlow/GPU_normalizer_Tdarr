@@ -8,7 +8,8 @@ from pathlib import Path
 import stat
 from itertools import islice
 
-from media_package_transaction import move_exclusive, sync_directory, package_namespace
+from media_package_transaction import package_namespace, sync_directory
+from media_private_state import private_json, retain_private, replace_private
 from tdarr_media_names import VIDEO
 
 MEDIA_SUFFIXES = VIDEO | {'.mov', '.webm'}
@@ -135,22 +136,13 @@ class FlowAuthority:
             path = self._sibling_state_path(kind)
         except FileNotFoundError:
             return {}
-        value = self._read(path)
+        value = private_json(path, missing_ok=True)
         return value if isinstance(value, dict) else {}
 
     def _write_sibling_map(self, kind, mapping):
+        self.assert_owner()
         path = self._sibling_state_path(kind)
-        pending = path.with_suffix(path.suffix + '.pending')
-        data = json.dumps(mapping, sort_keys=True).encode()
-        if len(data) > 4 * 1024 * 1024:
-            raise ValueError('Private sibling state is oversized')
-        descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(descriptor, 'wb') as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(pending, path)
-        sync_directory(path.parent)
+        replace_private(path, mapping, before_commit=self.assert_owner)
 
     def _file_stamp(self, path):
         info = Path(path).lstat()
@@ -325,48 +317,15 @@ class FlowAuthority:
                 raise FlowOwnershipError('TDARR_COMPANION_PENDING')
         return [str(entry) for entry in companions]
 
-    def _read(self, path):
-        try:
-            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except FileNotFoundError:
-            return None
-        with os.fdopen(descriptor, 'rb') as stream:
-            info = os.fstat(stream.fileno())
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-                    or info.st_uid != os.geteuid() or info.st_mode & 0o077):
-                raise ValueError('Private rename state is unsafe')
-            data = stream.read(4 * 1024 * 1024 + 1)
-            if len(data) > 4 * 1024 * 1024:
-                raise ValueError('Private rename state is oversized')
-            return json.loads(data)
-
-    def _save(self, path, value):
-        self.assert_owner()
-        previous = self._read(path)
-        if previous is not None:
-            if previous != value:
-                raise ValueError('Durable rename state cannot be replaced')
-            return
-        pending = path.with_suffix(path.suffix + '.pending')
-        data = json.dumps(value, sort_keys=True).encode()
-        if len(data) > 4 * 1024 * 1024:
-            raise ValueError('Private rename state is oversized')
-        descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(descriptor, 'wb') as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        self.assert_owner()
-        move_exclusive(pending, path)
-        sync_directory(path.parent)
-
     def load_plan(self):
         self.assert_owner()
-        return self._read(self.plan_path)
+        return private_json(self.plan_path, missing_ok=True)
 
     def save_plan(self, plan):
         # JSON is also the retry contract (tuples become lists).
-        self._save(self.plan_path, json.loads(json.dumps(plan)))
+        self.assert_owner()
+        retain_private(self.plan_path, json.loads(json.dumps(plan)), before_commit=self.assert_owner)
 
     def commit(self, result):
-        self._save(self.result_path, result)
+        self.assert_owner()
+        retain_private(self.result_path, result, before_commit=self.assert_owner)

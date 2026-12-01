@@ -25,8 +25,8 @@ function combineMixedLoudnormValues(inputValues, outputValues) {
   };
 }
 
-function finalizeFirstPassValues(plan, values, parityPolicy, markers) {
-  parityPolicy.apply(plan, values);
+function finalizeFirstPassValues(plan, values, firstPassPolicy, markers) {
+  firstPassPolicy.apply(plan, values);
   validateLoudnormValues(values);
   return Object.assign(values, markers);
 }
@@ -37,7 +37,7 @@ function createGpuFirstPassExecutionBackends({
   backgroundCpuGroup,
   buildGpuFirstPassInputMeasure,
   buildGpuFirstPassMeasure,
-  parityPolicy,
+  firstPassPolicy,
   runChecked,
   wrapRuntimeProfile,
 }) {
@@ -69,7 +69,7 @@ function createGpuFirstPassExecutionBackends({
         capturePath: plan.measureErr,
       },
     );
-    const values = finalizeFirstPassValues(plan, parseLoudnormJson(measureRes.output), parityPolicy, markers);
+    const values = finalizeFirstPassValues(plan, parseLoudnormJson(measureRes.output), firstPassPolicy, markers);
     return {
       values,
       ...resultBase(firstPassPlan, task, measureRes.wallSec, source),
@@ -134,7 +134,7 @@ function createGpuFirstPassExecutionBackends({
     const values = finalizeFirstPassValues(
       plan,
       combineMixedLoudnormValues(parseLoudnormJson(inputRes.output), parseLoudnormJson(outputRes.output)),
-      parityPolicy,
+      firstPassPolicy,
       { _gpuFirstPass: true, _gpuFirstPassMixed: true },
     );
     return {

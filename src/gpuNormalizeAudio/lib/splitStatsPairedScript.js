@@ -3,7 +3,6 @@
 const path = require("path");
 
 const {
-  intNum,
   q,
 } = require("./common");
 const {
@@ -15,10 +14,6 @@ const {
 
 const PAIRED_STATS_PLAN_SCHEMA = "gpuNormalizeAudio.pairedStatsPlan.v1";
 const DEFAULT_RELAY_HELPER = path.join(__dirname, "..", "runtime", "bin", "paired_apply_relay.py");
-
-function bufferedRelayMiB() {
-  return Math.max(1, Math.min(2048, intNum(process.env.LOUDNORM_GPU_PAIR_FALLBACK_STATS_BUFFERED_DECODE_MIB, 256)));
-}
 
 function createPairedStatsPlan({ strategy }) {
   const topology = strategy.topology || createPairedSplitStatsTopology(strategy);
@@ -41,6 +36,7 @@ function buildPairedSplitStatsScript({
   fallbackFifo,
   originalFifo,
   strategy,
+  bufferedDecodeMiB,
   usesStereoFallbackSourcePath,
   buildStatsRuntimePlan,
   loudnormFilter,
@@ -51,7 +47,7 @@ function buildPairedSplitStatsScript({
   const originalRelayFifo = (topology.bufferedDecode || topology.rawTeeCpuMeasure) ? `${originalFifo}.relay` : originalFifo;
   const fallbackCpuFifo = topology.rawTeeCpuMeasure ? `${fallbackFifo}.cpu` : "";
   const originalCpuFifo = topology.rawTeeCpuMeasure ? `${originalFifo}.cpu` : "";
-  const relayBytes = String(bufferedRelayMiB() * 1024 * 1024);
+  const relayBytes = String(bufferedDecodeMiB * 1024 * 1024);
   const pythonPath = args.pythonPath || "python3";
   const fallbackDecodeCommand = topology.stdoutPrimary ? ["__loudnorm_stdin__"] : ["cat", fallbackFifo];
   const originalDecodeCommand = ["cat", originalFifo];

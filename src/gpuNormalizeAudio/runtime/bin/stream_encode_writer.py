@@ -1,6 +1,6 @@
 import ctypes
+from collections import deque
 import os
-import queue
 import threading
 import time
 
@@ -26,16 +26,16 @@ class AsyncEncodeWriter:
             except (AttributeError, OSError):
                 self.writev = False
         queue_items = max(1, int(max_items if self.growable_zero_copy else (pool_items if pool_items is not None else max_items)))
-        self.queue = queue.Queue(maxsize=queue_items)
-        self.free_buffers = queue.Queue(maxsize=queue_items) if self.zero_copy else None
+        self.condition = threading.Condition()
+        self.queue = deque()
+        self.free_buffers = deque()
         self.buffer_bytes = max(1, int(buffer_bytes)) if self.zero_copy else 0
         self.pool_limit = queue_items
         self.allocated_buffers = 0
-        self.pool_lock = threading.Lock()
         if self.zero_copy:
             if not self.growable_zero_copy:
                 for _ in range(queue_items):
-                    self.free_buffers.put(self._allocate_buffer(self.buffer_bytes))
+                    self.free_buffers.append(self._allocate_buffer(self.buffer_bytes))
         self.closed = False
         self.aborted = False
         self.error = None
@@ -46,8 +46,49 @@ class AsyncEncodeWriter:
         self.borrowed_bytes = 0
         self.cuda_event_writes = 0
         self.cuda_event_wait_time = 0.0
-        self.thread = threading.Thread(target=self._worker, name='async encode writer', daemon=True)
+        self.thread = threading.Thread(target=self._worker, name='async encode writer')
         self.thread.start()
+
+    def _require_open(self):
+        if self.error is not None:
+            raise self.error
+        if self.closed:
+            raise ValueError('async encode writer is closed')
+
+    def _fail(self, exc):
+        with self.condition:
+            if self.error is None:
+                self.error = exc
+            self.closed = True
+            self.condition.notify_all()
+
+    def _enqueue(self, item):
+        # Ownership transfers only after insertion; callers retain rejected items.
+        with self.condition:
+            self._require_open()
+            while len(self.queue) >= self.pool_limit:
+                self.condition.wait()
+                self._require_open()
+            self.queue.append(item)
+            self.peak_queue = max(self.peak_queue, len(self.queue))
+            self.condition.notify_all()
+
+    def _take_item(self):
+        with self.condition:
+            while not self.queue and not self.closed:
+                self.condition.wait()
+            if self.aborted or self.error is not None or not self.queue:
+                return None
+            item = self.queue.popleft()
+            self.condition.notify_all()
+            return item
+
+    def _release_items(self, items):
+        for item in items:
+            try:
+                self._release_item(item)
+            except BaseException as exc:
+                self._fail(exc)
 
     def _is_borrowed_item(self, item):
         return isinstance(item, tuple) and len(item) == 3 and item[0] == 'borrowed'
@@ -71,15 +112,15 @@ class AsyncEncodeWriter:
         elif self._is_borrowed_item(item):
             item[2]()
         elif self.zero_copy:
-            self.free_buffers.put(item[0])
+            self.release_buffer(item[0])
 
     def _item_payload(self, item):
         if self._is_borrowed_item(item):
-            return item[1], item[2]
+            return item[1]
         if self.zero_copy:
             buf_info, size = item
-            return memoryview(buf_info[0])[:size], buf_info
-        return memoryview(item), None
+            return memoryview(buf_info[0])[:size]
+        return memoryview(item)
 
     def _writev_all(self, payloads):
         views = [payload for payload in payloads if len(payload) > 0]
@@ -97,40 +138,25 @@ class AsyncEncodeWriter:
     def _writev_batch(self, first_item):
         batch = [first_item]
         batch_bytes, batch_items = self._item_size(first_item), 1
-        stop_after_batch = False
-        while batch_items < self.writev_max_items and batch_bytes < self.writev_max_bytes:
-            try:
-                item = self.queue.get_nowait()
-            except queue.Empty:
-                break
-            if item is None:
-                stop_after_batch = True
-                break
-            if self.aborted:
-                self._release_item(item)
-                continue
-            batch.append(item)
-            batch_bytes += self._item_size(item)
-            batch_items += 1
-
-        payloads = []
-        release_callbacks = []
+        with self.condition:
+            while (self.queue and not self.aborted and batch_items < self.writev_max_items
+                   and batch_bytes < self.writev_max_bytes):
+                if self._is_cuda_event_item(self.queue[0]):
+                    break
+                item = self.queue.popleft()
+                batch.append(item)
+                batch_bytes += self._item_size(item)
+                batch_items += 1
+            self.condition.notify_all()
         try:
-            for item in batch:
-                payload, release_item = self._item_payload(item)
-                payloads.append(payload)
-                if release_item is not None:
-                    release_callbacks.append(release_item)
             t0 = time.perf_counter()
-            self._writev_all(payloads)
+            self._writev_all([self._item_payload(item) for item in batch])
             self.worker_write_time += time.perf_counter() - t0
+        except BaseException as exc:
+            self._fail(exc)
+            raise
         finally:
-            for release_item in release_callbacks:
-                if callable(release_item):
-                    release_item()
-                else:
-                    self.free_buffers.put(release_item)
-        return stop_after_batch
+            self._release_items(batch)
 
     def _item_size(self, item):
         if self._is_cuda_event_item(item):
@@ -163,8 +189,13 @@ class AsyncEncodeWriter:
         pushed = False
         try:
             pushed = self._push_cuda_context(cuda, context)
-            cuda.cuEventDestroy_v2(event)
-            event.value = None
+            try:
+                rc = cuda.cuEventSynchronize(event)
+                if rc != 0:
+                    raise RuntimeError(f'cuEventSynchronize(event discard) failed: CUDA error {rc}')
+            finally:
+                cuda.cuEventDestroy_v2(event)
+                event.value = None
         finally:
             if pushed:
                 self._pop_cuda_context(cuda)
@@ -183,120 +214,101 @@ class AsyncEncodeWriter:
             self.handle.write(payload)
             self.worker_write_time += time.perf_counter() - t0
             self.cuda_event_writes += 1
+        except BaseException as exc:
+            self._fail(exc)
+            raise
         finally:
             try:
                 if event is not None and getattr(event, 'value', None):
                     cuda.cuEventDestroy_v2(event)
                     event.value = None
             finally:
-                if pushed:
-                    self._pop_cuda_context(cuda)
-                release()
+                try:
+                    if pushed:
+                        self._pop_cuda_context(cuda)
+                finally:
+                    release()
+
+    def _write_item(self, item):
+        if self._is_cuda_event_item(item):
+            self._write_cuda_event_item(item)
+            return
+        try:
+            t0 = time.perf_counter()
+            self.handle.write(self._item_payload(item))
+            self.worker_write_time += time.perf_counter() - t0
+        except BaseException as exc:
+            self._fail(exc)
+            raise
+        finally:
+            self._release_items([item])
 
     def _worker(self):
         try:
             while True:
-                item = self.queue.get()
+                item = self._take_item()
                 if item is None:
                     return
-                if self.aborted:
-                    self._release_item(item)
-                    continue
-                if self._is_cuda_event_item(item):
-                    self._write_cuda_event_item(item)
-                    continue
-                if self.writev:
-                    if self._writev_batch(item):
-                        return
-                    continue
-                borrowed_release = None
-                if self._is_borrowed_item(item):
-                    payload = item[1]
-                    borrowed_release = item[2]
-                elif self.zero_copy:
-                    buf_info, size = item
-                    payload = memoryview(buf_info[0])[:size]
+                if self.writev and not self._is_cuda_event_item(item):
+                    self._writev_batch(item)
                 else:
-                    payload = item
-                try:
-                    t0 = time.perf_counter()
-                    self.handle.write(payload)
-                    self.worker_write_time += time.perf_counter() - t0
-                finally:
-                    if borrowed_release is not None:
-                        borrowed_release()
-                    elif self.zero_copy:
-                        self.free_buffers.put(buf_info)
+                    self._write_item(item)
         except BaseException as exc:
-            self.error = exc
+            self._fail(exc)
+        finally:
+            with self.condition:
+                pending = list(self.queue)
+                self.queue.clear()
+                self.closed = True
+                self.condition.notify_all()
+            self._release_items(pending)
 
     def acquire_buffer(self, size):
         if not self.zero_copy:
             raise RuntimeError('async encode writer is not in zero-copy mode')
-        if self.closed:
-            raise ValueError('async encode writer is closed')
-        if self.growable_zero_copy:
-            try:
-                buf_info = self.free_buffers.get_nowait()
-            except queue.Empty:
-                with self.pool_lock:
-                    if self.allocated_buffers < self.pool_limit:
-                        return self._allocate_buffer(size)
-                buf_info = self.free_buffers.get()
-        else:
-            buf_info = self.free_buffers.get()
+        with self.condition:
+            self._require_open()
+            while not self.free_buffers:
+                if self.growable_zero_copy and self.allocated_buffers < self.pool_limit:
+                    return self._allocate_buffer(size)
+                self.condition.wait()
+                self._require_open()
+            buf_info = self.free_buffers.popleft()
         if len(buf_info[0]) < size:
-            self.free_buffers.put(buf_info)
+            self.release_buffer(buf_info)
             raise RuntimeError(f'zero-copy encode buffer too small: have={len(buf_info[0])} need={size}')
         return buf_info
 
     def release_buffer(self, buf_info):
         if self.zero_copy and buf_info is not None:
-            self.free_buffers.put(buf_info)
+            with self.condition:
+                self.free_buffers.append(buf_info)
+                self.condition.notify_all()
 
     def write_acquired(self, buf_info, size):
-        if self.closed:
-            self.release_buffer(buf_info)
-            raise ValueError('async encode writer is closed')
-        self.queue.put((buf_info, size))
-        self.peak_queue = max(self.peak_queue, self.queue.qsize())
+        self._enqueue((buf_info, size))
 
     def write_borrowed(self, data, release):
-        if self.closed:
-            release()
-            raise ValueError('async encode writer is closed')
         view = memoryview(data)
-        self.queue.put(('borrowed', view, release))
+        self._enqueue(('borrowed', view, release))
         self.borrowed_writes += 1
         self.borrowed_bytes += len(view)
-        self.peak_queue = max(self.peak_queue, self.queue.qsize())
 
     def write_cuda_event_borrowed(self, cuda, context, event, data, release):
-        if self.closed:
-            try:
-                self._destroy_cuda_event(cuda, context, event)
-            finally:
-                release()
-            raise ValueError('async encode writer is closed')
         view = memoryview(data)
-        self.queue.put(('cuda_event_borrowed', cuda, context, event, view, release))
+        self._enqueue(('cuda_event_borrowed', cuda, context, event, view, release))
         self.borrowed_writes += 1
         self.borrowed_bytes += len(view)
-        self.peak_queue = max(self.peak_queue, self.queue.qsize())
 
     def write(self, data):
-        if self.closed:
-            raise ValueError('async encode writer is closed')
         payload = bytes(data)
-        self.queue.put(payload)
-        self.peak_queue = max(self.peak_queue, self.queue.qsize())
+        self._enqueue(payload)
 
     def close(self):
-        if self.closed:
-            return
-        self.closed = True
+        with self.condition:
+            self.closed = True
+            self.condition.notify_all()
         t0 = time.perf_counter()
-        self.queue.put(None)
         self.thread.join()
         self.close_wait_time += time.perf_counter() - t0
         try:
@@ -307,16 +319,15 @@ class AsyncEncodeWriter:
             raise self.error
 
     def abort(self):
-        self.aborted = True
-        if self.closed:
-            return
-        self.closed = True
+        with self.condition:
+            self.aborted = True
+            self.closed = True
+            self.condition.notify_all()
         try:
             self.handle.close()
         except BrokenPipeError:
             pass
-        try:
-            self.queue.put_nowait(None)
-        except queue.Full:
-            pass
-        self.thread.join(timeout=5.0)
+        finally:
+            # The stream owner stops the encoder first. Never free borrowed CUDA
+            # storage while this writer can still access it.
+            self.thread.join()

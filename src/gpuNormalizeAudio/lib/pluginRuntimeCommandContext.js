@@ -33,9 +33,7 @@ function createRuntimeCommandContextInput(model) {
     targetI: audioConfig.targetI,
     targetLra: audioConfig.targetLra,
     targetTp: audioConfig.targetTp,
-    useGpuSourcePort: runtimePathConfig.useGpuSourcePort,
     usesStereoFallbackSourcePath: planSetup.usesStereoFallbackSourcePath,
-    useStreamingSourcePort: audioConfig.useStreamingSourcePort,
     workDir: outputPathConfig.workDir,
   };
 }
@@ -59,7 +57,6 @@ function createPluginRuntimeCommandContext(model) {
     gpuFirstPassAudit,
     gpuFirstPassMeasure,
     gpuFirstPassOriginalOnly,
-    pairCpuLoudnormMeasure,
   } = context.featureConfig;
   const {
     loudnormFilter,
@@ -76,10 +73,8 @@ function createPluginRuntimeCommandContext(model) {
     usesGpuSwrUpsample48k,
     applyChunkMiBFor,
     buildCpuLoudnormMeasure,
-    buildPairedCpuLoudnormMeasure,
     buildGpuFirstPassInputMeasure,
     buildGpuFirstPassMeasure,
-    buildRawSourcePortGpuPlan,
     buildStatsRuntimePlan,
     buildStreamingGpuPlan,
     buildPairedStreamingGpuPlan,
@@ -109,9 +104,7 @@ function createPluginRuntimeCommandContext(model) {
     buildCpuLoudnormMeasure,
     buildGpuFirstPassInputMeasure,
     buildGpuFirstPassMeasure,
-    buildPairedCpuLoudnormMeasure,
     buildPairedStreamingGpuPlan,
-    buildRawSourcePortGpuPlan,
     buildStatsRuntimePlan,
     buildStreamingGpuPlan,
     canSkipOriginalAformat,
@@ -123,7 +116,6 @@ function createPluginRuntimeCommandContext(model) {
     loudnessSummary,
     loudnormFilter,
     ingressSampleRateFor,
-    pairCpuLoudnormMeasure,
     processingSampleRateFor,
     rawInputAudioArgs,
     streamingRawInputAudioArgs,

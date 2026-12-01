@@ -33,27 +33,9 @@ extern "C" __global__ void kweight_window_sums_f64_channel_offset_kernel(
 ) {
     const unsigned int c = blockIdx.x;
     if (c >= channels || channel_offset + c >= input_channels || threadIdx.x != 0) return;
-    int slot = -1;
-    if (channels == 4) {
-        if (c == 0) slot = 0;
-        else if (c == 1) slot = 1;
-        else if (c == 2) slot = 3;
-        else if (c == 3) slot = 4;
-    } else if (channels == 5) {
-        if (c == 0) slot = 0;
-        else if (c == 1) slot = 1;
-        else if (c == 2) slot = 2;
-        else if (c == 3) slot = 3;
-        else if (c == 4) slot = 4;
-    } else {
-        if (c == 0) slot = 0;
-        else if (c == 1) slot = 1;
-        else if (c == 2) slot = 2;
-        else if (c == 4) slot = 3;
-        else if (c == 5) slot = 4;
-    }
+    const int slot = ebur_channel_slot_dev(channels, c);
     if (slot < 0) return;
-    const double weight = slot >= 3 ? 1.41 : 1.0;
+    const double weight = ebur_slot_weight_dev(slot);
     const double a1 = a[1];
     const double a2 = a[2];
     const double a3 = a[3];
@@ -67,7 +49,7 @@ extern "C" __global__ void kweight_window_sums_f64_channel_offset_kernel(
     double v2 = states[c * 4 + 1];
     double v3 = states[c * 4 + 2];
     double v4 = states[c * 4 + 3];
-    if (!LOUDNORM_EXACT_GENERIC_LIMITER && (channels == 6U || channels == 2U) && (global_frame_offset % frames_per_window) == 0U) {
+    if (!LOUDNORM_EXACT_GENERIC_LIMITER && (channels == 2U || (channels >= 6U && channels <= 8U)) && (global_frame_offset % frames_per_window) == 0U) {
         const unsigned int first_w = global_frame_offset / frames_per_window;
         const unsigned int local_windows = (frames + frames_per_window - 1U) / frames_per_window;
         for (unsigned int local_w = 0; local_w < local_windows; local_w++) {
@@ -157,30 +139,6 @@ extern "C" __global__ void kweight_window_sums_f64_channel_offset_kernel(
     states[c * 4 + 3] = v4;
 }
 
-static __device__ __forceinline__ int loudnorm_channel_slot_for_stats(unsigned int channels, unsigned int c) {
-    if (channels == 4U) {
-        if (c == 0U) return 0;
-        if (c == 1U) return 1;
-        if (c == 2U) return 3;
-        if (c == 3U) return 4;
-        return -1;
-    }
-    if (channels == 5U) {
-        if (c == 0U) return 0;
-        if (c == 1U) return 1;
-        if (c == 2U) return 2;
-        if (c == 3U) return 3;
-        if (c == 4U) return 4;
-        return -1;
-    }
-    if (c == 0U) return 0;
-    if (c == 1U) return 1;
-    if (c == 2U) return 2;
-    if (c == 4U) return 3;
-    if (c == 5U) return 4;
-    return -1;
-}
-
 extern "C" __global__ void kweight_window_sums_f64_paired_combined_kernel(
     const double *input,
     double *primary_channel_sums,
@@ -216,7 +174,7 @@ extern "C" __global__ void kweight_window_sums_f64_paired_combined_kernel(
     double *source_start_states = is_partner ? partner_source_start_states : primary_source_start_states;
     if (!channel_sums || !states) return;
 
-    const int slot = loudnorm_channel_slot_for_stats(channels, c);
+    const int slot = ebur_channel_slot_dev(channels, c);
     if (slot < 0) {
         if (!peak_bits) return;
         unsigned int current_w = global_frame_offset / frames_per_window;
@@ -251,7 +209,7 @@ extern "C" __global__ void kweight_window_sums_f64_paired_combined_kernel(
     double v3 = states[c * 4 + 2];
     double v4 = states[c * 4 + 3];
 
-    if (!LOUDNORM_EXACT_GENERIC_LIMITER && (channels == 6U || channels == 2U) && (global_frame_offset % frames_per_window) == 0U) {
+    if (!LOUDNORM_EXACT_GENERIC_LIMITER && (channels == 2U || (channels >= 6U && channels <= 8U)) && (global_frame_offset % frames_per_window) == 0U) {
         const unsigned int first_w = global_frame_offset / frames_per_window;
         const unsigned int local_windows = (frames + frames_per_window - 1U) / frames_per_window;
         for (unsigned int local_w = 0; local_w < local_windows; local_w++) {
@@ -416,25 +374,7 @@ extern "C" __global__ void combine_channel_sums_kernel(
     for (unsigned int w = blockIdx.x * blockDim.x + threadIdx.x; w < windows; w += stride) {
         double s = 0.0;
         for (unsigned int c = 0; c < channels; c++) {
-            int slot = -1;
-            if (channels == 4) {
-                if (c == 0) slot = 0;
-                else if (c == 1) slot = 1;
-                else if (c == 2) slot = 3;
-                else if (c == 3) slot = 4;
-            } else if (channels == 5) {
-                if (c == 0) slot = 0;
-                else if (c == 1) slot = 1;
-                else if (c == 2) slot = 2;
-                else if (c == 3) slot = 3;
-                else if (c == 4) slot = 4;
-            } else {
-                if (c == 0) slot = 0;
-                else if (c == 1) slot = 1;
-                else if (c == 2) slot = 2;
-                else if (c == 4) slot = 3;
-                else if (c == 5) slot = 4;
-            }
+            const int slot = ebur_channel_slot_dev(channels, c);
             if (slot >= 0) s += channel_sums[((unsigned long long)w * channels) + c];
         }
         sums[w] = s;

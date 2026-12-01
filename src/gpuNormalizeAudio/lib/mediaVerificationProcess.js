@@ -1,6 +1,7 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
+const { ownProcessLifetime } = require("./ownedProcessLifetime");
 const MAX_BYTES = 4 * 1024 * 1024;
 
 // Media workers share one process-group, progress and cancellation owner.
@@ -10,7 +11,7 @@ async function runVerificationProcess(worker, request, validate, { signal, onPro
 }
 
 async function runOwnedJsonProcess(executable, argv, request, validate, {
-  signal, onProgress = () => {}, timeoutMs = 14430000,
+  signal, onProgress = () => {}, timeoutMs = 14430000, maxBytes = MAX_BYTES,
   failure = (_output, reason) => Error(reason
     ? `Media verification incomplete (${reason}); original retained`
     : "Media verification incomplete; original retained"),
@@ -18,56 +19,47 @@ async function runOwnedJsonProcess(executable, argv, request, validate, {
   invalidError = "Media verification worker returned an invalid result",
 } = {}) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 14430000) throw Error("Invalid media verification deadline");
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_BYTES) throw Error("Invalid media verification output bound");
   if (signal?.aborted) throw Error("Media verification cancelled");
   const input = JSON.stringify(request);
   if (!input || Buffer.byteLength(input) > MAX_BYTES) throw Error("Media verification request is oversized or empty");
   return await new Promise((resolve, reject) => {
     const child = spawn(executable, argv,
       { detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
-    let output = "", stderrSample = "", failed = false, failReason = "", escalation;
-    const kill = signalName => {
-      try {
-        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signalName);
-        else child.kill(signalName);
-      } catch { /* The owned group may already have exited. */ }
-    };
+    const lifetime = ownProcessLifetime(child, { group: true });
+    let output = "", stderrSample = "", failed = false, failReason = "", spawnFailed = false;
     const stop = (reason = "stopped") => {
       if (!failReason && reason) failReason = reason;
       if (failed) return;
       failed = true;
-      kill("SIGTERM");
-      escalation = setTimeout(() => kill("SIGKILL"), 5000);
+      lifetime.stop();
     };
-    const exit = () => kill("SIGTERM");
-    process.once("exit", exit);
     const onAbort = () => stop("aborted");
     signal?.addEventListener("abort", onAbort, { once: true });
     if (signal?.aborted) stop("aborted");
     const deadline = setTimeout(() => stop("timeout"), timeoutMs);
     const progress = setInterval(() => { try { onProgress(); } catch { stop("progress_error"); } }, 60000);
     const cleanup = () => {
-      clearTimeout(deadline); clearTimeout(escalation); clearInterval(progress);
-      process.removeListener("exit", exit); signal?.removeEventListener("abort", onAbort);
+      clearTimeout(deadline); clearInterval(progress);
+      signal?.removeEventListener("abort", onAbort);
     };
     child.stdout.on("data", chunk => {
       if (failed) return;
       output += chunk.toString();
-      if (Buffer.byteLength(output) > MAX_BYTES) { output = ""; stop("stdout_overflow"); }
+      if (Buffer.byteLength(output) > maxBytes) { output = ""; stop("stdout_overflow"); }
     });
     child.stderr.on("data", chunk => {
       if (stderrSample.length < 300) stderrSample += chunk.toString("utf8").replace(/[\r\n]+/g, " ").slice(0, 300 - stderrSample.length);
       stop("stderr");
     });
     child.stdin.on("error", () => stop("stdin_error"));
-    child.on("error", () => { cleanup(); reject(Error(startError)); });
-    child.on("close", (code, closeSignal) => {
-      // Root exit is not process-tree settlement. A reference subprocess can
-      // close inherited pipes and survive the worker, including after SIGTERM.
-      if (process.platform !== "win32" && child.pid) {
-        try { process.kill(-child.pid, 0); failed = true; failReason ||= "live_descendant"; kill("SIGKILL"); }
-        catch (error) { if (error.code !== "ESRCH") { failed = true; failReason ||= "live_descendant"; kill("SIGKILL"); } }
-      }
+    child.on("error", () => { spawnFailed = true; stop("start_error"); });
+    child.on("close", async (code, closeSignal) => {
+      try {
+        if ((await lifetime.closed).liveDescendant) { failed = true; failReason ||= "live_descendant"; }
+      } catch { failed = true; failReason ||= "unsettled_descendant"; }
       cleanup();
+      if (spawnFailed) return reject(Error(startError));
       if (failed || code !== 0) {
         let detail = failReason;
         if (detail === "stderr" && stderrSample.trim()) detail = `stderr: ${stderrSample.trim()}`;
@@ -86,7 +78,7 @@ async function runOwnedJsonProcess(executable, argv, request, validate, {
         return resolve(value);
       } catch { return reject(Error(invalidError)); }
     });
-    child.stdin.end(input);
+    try { child.stdin.end(input); } catch { stop("stdin_error"); }
   });
 }
 

@@ -1,20 +1,12 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const { fileDigest, sameFileGeneration } = require("./mediaEvidenceFiles");
 const { inspectStreams } = require("./mediaSourceProbe");
 const { framehash } = require("./mediaFrameEvidence");
 const { copiedVideoShift } = require("./mediaClockEvidence");
-
-function canonicalSubtitleSrt(file, selector, tools) {
-  const run = spawnSync(tools.ffmpeg, ["-hide_banner", "-v", "error", "-nostdin", "-i", file,
-    "-map", selector, "-c:s", "text", "-f", "srt", "pipe:1"],
-  { encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
-  if (run.error || run.status !== 0 || !run.stdout) return null;
-  return run.stdout;
-}
+const { canonicalSubtitleSrt } = require("./pipelineSubtitleCues");
 
 function subtitleIdentity(file) {
   const stat = fs.lstatSync(file);

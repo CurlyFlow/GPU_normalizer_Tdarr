@@ -4,7 +4,7 @@ from pathlib import Path
 from media_decision_audit import (decision_evidence, retain_decision, assert_decision_source,
                                  retain_decision_result, content_identity)
 from media_flow_authority import FlowAuthority
-from tdarr_media_names import path_metadata
+from media_file_observation import path_metadata
 
 
 def record_input_recovery(request, read_staged, *, min_file_size_bytes=0):

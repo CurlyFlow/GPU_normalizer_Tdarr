@@ -31,6 +31,7 @@ function createPairedSplitStatsTaskStarter({
   splitStatsKey,
   splitStatsResults,
   splitStatsTasks,
+  retainSplitStatsTask,
   splitStatsConfig,
 }) {
   return (plan, partner, statsSampleRate, statsCache, statsErr, key, reason, parseLine, opts = {}) => {
@@ -61,6 +62,7 @@ function createPairedSplitStatsTaskStarter({
       fallbackFifo,
       originalFifo,
       strategy,
+      bufferedDecodeMiB: splitStatsConfig.pairedStatsBufferedDecodeMiB,
       usesStereoFallbackSourcePath,
       buildStatsRuntimePlan,
       loudnormFilter,
@@ -120,8 +122,8 @@ function createPairedSplitStatsTaskStarter({
     const partnerTaskPromise = pairTaskPromise.then(({ partnerResult }) => partnerResult);
     const taskRecord = { promise: taskPromise, statsSampleRate, statsCache };
     const partnerTaskRecord = { promise: partnerTaskPromise, statsSampleRate: partnerStatsSampleRate, statsCache: partnerStatsCache };
-    splitStatsTasks.set(key, taskRecord);
-    splitStatsTasks.set(partnerKey, partnerTaskRecord);
+    retainSplitStatsTask(key, taskRecord);
+    retainSplitStatsTask(partnerKey, partnerTaskRecord);
     if (fusePairedCpuMeasure) {
       cpuLoudnormMeasurementStore.publishTask(plan, taskPromise.then((result) => result.cpuLoudnormRecord));
       cpuLoudnormMeasurementStore.publishTask(partner, partnerTaskPromise.then((result) => result.cpuLoudnormRecord));

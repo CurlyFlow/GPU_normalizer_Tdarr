@@ -5,6 +5,8 @@ const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { readEvidenceLines } = require("./mediaEvidenceFiles");
 const { unexpectedMediaDiagnostics } = require("./mediaSourceProbe");
+const { ownProcessLifetime } = require("./ownedProcessLifetime");
+const { observationValue, observeSync } = require("./mediaEvidenceObservation");
 
 function framehashArgs(file, selector, codec, evidence, nativeVideo = null) {
   const video = nativeVideo ? ["-threads", "1", "-fps_mode", "passthrough", "-pix_fmt", nativeVideo.pix_fmt,
@@ -22,12 +24,12 @@ function framehashToFileAsync(file, selector, codec, ffmpegPath, evidence, nativ
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, framehashArgs(file, selector, codec, evidence, nativeVideo),
       { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "", settled = false, escalation = null;
+    const lifetime = ownProcessLifetime(child);
+    let stderr = "", settled = false, failure = null;
     const finish = error => {
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
-      if (escalation) clearTimeout(escalation);
       if (error) {
         try { fs.rmSync(evidence, { force: true }); } catch {}
         return reject(error);
@@ -35,15 +37,20 @@ function framehashToFileAsync(file, selector, codec, ffmpegPath, evidence, nativ
       return resolve(evidence);
     };
     const deadline = setTimeout(() => {
-      child.kill("SIGTERM");
-      escalation = setTimeout(() => child.kill("SIGKILL"), 5000);
-      finish(new Error("Complete packet/frame evidence failed: timeout"));
+      failure ??= new Error("Complete packet/frame evidence failed: timeout");
+      lifetime.stop();
     }, 900000);
     child.stderr.on("data", chunk => {
       if (stderr.length < 16384) stderr += chunk.toString("utf8");
     });
-    child.on("error", err => finish(new Error(`Complete packet/frame evidence failed: ${String(err).slice(-1000)}`)));
-    child.on("close", (code, signal) => {
+    child.on("error", err => {
+      failure ??= new Error(`Complete packet/frame evidence failed: ${String(err).slice(-1000)}`);
+      lifetime.kill();
+    });
+    child.on("close", async (code, signal) => {
+      try { await lifetime.closed; }
+      catch (error) { return finish(error); }
+      if (failure) return finish(failure);
       const unexpected = unexpectedMediaDiagnostics(stderr);
       if (signal || code !== 0 || unexpected) {
         return finish(new Error(`Complete packet/frame evidence failed: ${String(unexpected || signal || "missing exit").slice(-1000)}`));
@@ -57,21 +64,22 @@ function framehashToFileAsync(file, selector, codec, ffmpegPath, evidence, nativ
 function* framehash(file, selector, codec, ffmpegPath, directory, nativeVideo = null, evidenceCache = null) {
   if (evidenceCache?.framehashes && nativeVideo === null) {
     const key = framehashCacheKey(file, selector, codec);
-    const cached = evidenceCache.framehashes.get(key);
-    if (cached) {
-      yield* readEvidenceLines(cached);
+    if (evidenceCache.framehashes.has(key)) {
+      yield* readEvidenceLines(observationValue(evidenceCache.framehashes.get(key)));
       return;
     }
     if (evidenceCache.directory) {
-      const evidence = path.join(evidenceCache.directory, `packets-${++evidenceCache.nextId}.framehash`);
-      const result = spawnSync(ffmpegPath, framehashArgs(file, selector, codec, evidence, null),
-        { encoding: "utf8", timeout: 900000, maxBuffer: 1024 * 1024 });
-      const unexpected = unexpectedMediaDiagnostics(result.stderr);
-      if (result.error || result.status !== 0 || unexpected) {
-        try { fs.rmSync(evidence, { force: true }); } catch {}
-        throw new Error(`Complete packet/frame evidence failed: ${String(unexpected || result.error || "missing exit").slice(-1000)}`);
-      }
-      evidenceCache.framehashes.set(key, evidence);
+      const evidence = observeSync(evidenceCache.framehashes, key, () => {
+        const output = path.join(evidenceCache.directory, `packets-${++evidenceCache.nextId}.framehash`);
+        const result = spawnSync(ffmpegPath, framehashArgs(file, selector, codec, output, null),
+          { encoding: "utf8", timeout: 900000, maxBuffer: 1024 * 1024 });
+        const unexpected = unexpectedMediaDiagnostics(result.stderr);
+        if (result.error || result.status !== 0 || unexpected) {
+          try { fs.rmSync(output, { force: true }); } catch {}
+          throw new Error(`Complete packet/frame evidence failed: ${String(unexpected || result.error || "missing exit").slice(-1000)}`);
+        }
+        return output;
+      });
       yield* readEvidenceLines(evidence);
       return;
     }

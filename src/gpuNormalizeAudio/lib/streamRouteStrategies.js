@@ -1,5 +1,7 @@
 "use strict";
 
+const { runStreamingApply } = require("./streamApply");
+
 const {
   runLimitedParallel,
 } = require("./runtimeExecution");
@@ -7,15 +9,12 @@ const {
   prepareMeasuredSourcePortPlan,
 } = require("./streamPlanPreparation");
 const {
-  envFlag,
   gpuProgressFraction,
-  intNum,
   logProfileStage,
-  num,
 } = require("./common");
 const {
   sleep,
-  terminateShellProcess,
+  cancelShellProcessGroup,
 } = require("./shell");
 const {
   logCpuLoudnormMeasurement,
@@ -23,31 +22,6 @@ const {
 const {
   finishCompletedStream,
 } = require("./streamCompletionTelemetry");
-
-function boundedDelayMs(name, fallback) {
-  return Math.max(0, Math.min(60000, intNum(process.env[name], fallback)));
-}
-
-function boundedFraction(name, fallback) {
-  return Math.max(0, Math.min(1, num(process.env[name], fallback)));
-}
-
-function parallelSerialFallbackStartDelayMs() {
-  return boundedDelayMs("LOUDNORM_GPU_PARALLEL_SERIAL_FALLBACK_START_DELAY_MS", 0);
-}
-
-function parallelSerialFallbackStartOriginalProgress() {
-  return boundedFraction("LOUDNORM_GPU_PARALLEL_SERIAL_FALLBACK_START_ORIGINAL_PROGRESS", 0);
-}
-
-function parallelSerialFallbackApplyDelayMs() {
-  return boundedDelayMs("LOUDNORM_GPU_PARALLEL_SERIAL_FALLBACK_APPLY_DELAY_MS", 0);
-}
-
-function prefetchDelayedFallbackMeasure(gpuFirstPassOriginalOnly) {
-  return envFlag("LOUDNORM_GPU_PARALLEL_SERIAL_PREFETCH_DELAYED_FALLBACK_MEASURE", true)
-    && gpuFirstPassOriginalOnly;
-}
 
 function createOriginalProgressGate(threshold) {
   let originalProgress = 0;
@@ -81,8 +55,7 @@ function createOriginalProgressGate(threshold) {
   };
 }
 
-function createSerialApplyDelayHook() {
-  const applyDelayMs = parallelSerialFallbackApplyDelayMs();
+function createSerialApplyDelayHook(applyDelayMs) {
   return async ({ streamCtx, plan }) => {
     if (!plan.stereoFallback || applyDelayMs <= 0) return;
     streamCtx.execution.args.jobLog(`GPU normalize delaying parallel serial stereo fallback apply by ${applyDelayMs}ms`);
@@ -177,10 +150,7 @@ async function runStreamParallelProcessing(streamCtx) {
   });
 
   const parallelProcessGroup = { procs: new Set(), cancelled: false };
-  const cancelParallelWork = () => {
-    parallelProcessGroup.cancelled = true;
-    for (const proc of Array.from(parallelProcessGroup.procs)) terminateShellProcess(proc);
-  };
+  const cancelParallelWork = () => cancelShellProcessGroup(parallelProcessGroup);
   await runLimitedParallel(processingPlans, streamParallelism, async (plan) => {
     const measured = measuredPlans.get(plan.idx);
     if (measured.skipNormalization) return;
@@ -213,55 +183,49 @@ async function runSerialApplyRoute({
   const { commands, execution, output, plans, progress, stats } = streamCtx;
   const { completedWork, plan, planLabel, spans } = planState;
   const splitStatsForPlan = stats.canSplitStatsPlan(plan);
-  const measurement = {
-    cpuLoudnormValues: null,
-    firstPassStatsCacheInput: null,
-    splitStatsCacheInput: null,
-  };
-  if (execution.useGpuSourcePort) {
-    const measuredPlan = await prepareMeasuredSourcePortPlan({
-      args: execution.args,
-      debugLogging: execution.debugLogging,
-      plan,
-      planLabel,
-      completedWork,
-      measureSpan: spans.measure,
-      normalizeSpan: spans.normalize,
-      durationSeconds: execution.durationSeconds,
-      splitStatsForPlan,
-      canFuseAnyCpuLoudnormWithSplitStats: stats.canFuseAnyCpuLoudnormWithSplitStats,
-      startCpuLoudnormTask: stats.startCpuLoudnormTask,
-      startSplitStatsTask: stats.startSplitStatsTask,
-      getCpuLoudnormRecord: stats.getCpuLoudnormRecord,
-      splitPrefetchNextStatsAtProgress: stats.splitPrefetchNextStatsAtProgress,
-      splitPrefetchNextStatsDuringStats: stats.splitPrefetchNextStatsDuringStats,
-      prefetchNextSplitStats: stats.prefetchNextSplitStats,
-      prefetchNextCpuLoudnorm: stats.prefetchNextCpuLoudnorm,
-      processingOrder: plans.processingOrder,
-      processingSampleRateFor: commands.processingSampleRateFor,
-      targetI: execution.targetI,
-      maxGain: execution.maxGain,
-      updateProgress: progress.updateProgress,
-    });
-    if (measuredPlan.skipReason) {
-      await output.skipNormalization(plan, measuredPlan.skipReason);
-      progress.updateProgress(completedWork + plan.work, true);
-      return { completedWork: completedWork + plan.work };
-    }
-    measurement.cpuLoudnormValues = measuredPlan.cpuLoudnormValues;
-    measurement.firstPassStatsCacheInput = measuredPlan.firstPassStatsCacheInput;
-    measurement.splitStatsCacheInput = measuredPlan.splitStatsCacheInput;
+  const measuredPlan = await prepareMeasuredSourcePortPlan({
+    args: execution.args,
+    debugLogging: execution.debugLogging,
+    plan,
+    planLabel,
+    completedWork,
+    measureSpan: spans.measure,
+    normalizeSpan: spans.normalize,
+    durationSeconds: execution.durationSeconds,
+    splitStatsForPlan,
+    canFuseAnyCpuLoudnormWithSplitStats: stats.canFuseAnyCpuLoudnormWithSplitStats,
+    startCpuLoudnormTask: stats.startCpuLoudnormTask,
+    startSplitStatsTask: stats.startSplitStatsTask,
+    getCpuLoudnormRecord: stats.getCpuLoudnormRecord,
+    splitPrefetchNextStatsAtProgress: stats.splitPrefetchNextStatsAtProgress,
+    splitPrefetchNextStatsDuringStats: stats.splitPrefetchNextStatsDuringStats,
+    prefetchNextSplitStats: stats.prefetchNextSplitStats,
+    prefetchNextCpuLoudnorm: stats.prefetchNextCpuLoudnorm,
+    processingOrder: plans.processingOrder,
+    processingSampleRateFor: commands.processingSampleRateFor,
+    targetI: execution.targetI,
+    maxGain: execution.maxGain,
+    updateProgress: progress.updateProgress,
+  });
+  if (measuredPlan.skipReason) {
+    await output.skipNormalization(plan, measuredPlan.skipReason);
+    progress.updateProgress(completedWork + plan.work, true);
+    return { completedWork: completedWork + plan.work };
   }
+  const measurement = {
+    cpuLoudnormValues: measuredPlan.cpuLoudnormValues,
+    firstPassStatsCacheInput: measuredPlan.firstPassStatsCacheInput,
+    splitStatsCacheInput: measuredPlan.splitStatsCacheInput,
+  };
 
   if (streamCtx.route && typeof streamCtx.route.beforeSerialApply === "function") {
     await streamCtx.route.beforeSerialApply({ streamCtx, plan });
   }
-  const applyResult = await streamCtx.backend.run({
+  await runStreamingApply(streamCtx, {
     planState,
     splitStatsForPlan,
     measurement,
   });
-  if (applyResult.outputResult) return applyResult;
   const nextCompletedWork = completedWork + plan.work;
   progress.updateProgress(nextCompletedWork, true);
   return { completedWork: nextCompletedWork };
@@ -283,8 +247,8 @@ async function runSerialStreamPlan({
     spans: {
       decode: plan.work * 0.08,
       encode: plan.work * 0.2,
-      measure: execution.useGpuSourcePort ? plan.work * 0.18 : 0,
-      normalize: plan.work * (execution.useGpuSourcePort ? 0.54 : 0.72),
+      measure: plan.work * 0.18,
+      normalize: plan.work * 0.54,
     },
     streamStartedAt: Date.now(),
   };
@@ -308,10 +272,10 @@ async function runSerialStreamPlan({
   });
 }
 
-function createSerialStreamStrategy() {
+function createSerialStreamStrategy(policy) {
   return {
     kind: "serial",
-    beforeSerialApply: createSerialApplyDelayHook(),
+    beforeSerialApply: createSerialApplyDelayHook(policy.fallbackApplyDelayMs),
     async run(streamCtx) {
       const { processingPlans } = streamCtx.plans;
       let completedWork = 0;
@@ -329,22 +293,20 @@ function createSerialStreamStrategy() {
   };
 }
 
-function createParallelStreamStrategy() {
+function createParallelStreamStrategy(policy) {
   return {
     kind: "parallel",
-    beforeSerialApply: createSerialApplyDelayHook(),
+    beforeSerialApply: createSerialApplyDelayHook(policy.fallbackApplyDelayMs),
     run: runStreamParallelProcessing,
   };
 }
 
-function createParallelSerialPairStrategy({ gpuFirstPassOriginalOnly }) {
-  const fallbackStartDelayMs = parallelSerialFallbackStartDelayMs();
-  const fallbackStartOriginalProgress = parallelSerialFallbackStartOriginalProgress();
+function createParallelSerialPairStrategy(policy) {
+  const { fallbackStartDelayMs, fallbackStartOriginalProgress, prefetchFallbackMeasure } = policy;
   const originalProgressGate = createOriginalProgressGate(fallbackStartOriginalProgress);
-  const prefetchFallbackMeasure = prefetchDelayedFallbackMeasure(gpuFirstPassOriginalOnly);
   return {
     kind: "parallelSerialPair",
-    beforeSerialApply: createSerialApplyDelayHook(),
+    beforeSerialApply: createSerialApplyDelayHook(policy.fallbackApplyDelayMs),
     async beforePlanStart({ streamCtx, plan }) {
       if (!plan.stereoFallback) return;
       const { execution, stats } = streamCtx;
@@ -390,10 +352,10 @@ function createParallelSerialPairStrategy({ gpuFirstPassOriginalOnly }) {
   };
 }
 
-function createStreamRouteStrategy(kind, options = {}) {
-  if (kind === "parallelSerialPair") return createParallelSerialPairStrategy(options);
-  if (kind === "parallel") return createParallelStreamStrategy();
-  return createSerialStreamStrategy();
+function createStreamRouteStrategy(policy) {
+  if (policy.streamRouteKind === "parallelSerialPair") return createParallelSerialPairStrategy(policy);
+  if (policy.streamRouteKind === "parallel") return createParallelStreamStrategy(policy);
+  return createSerialStreamStrategy(policy);
 }
 
 module.exports = {

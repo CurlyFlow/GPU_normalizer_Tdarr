@@ -18,7 +18,7 @@ def build_start_states(q_states, windows, channels, frames_per_window, total_fra
                 initial_states[initial_base + 2],
                 initial_states[initial_base + 3],
             ]
-        mapped_unused = channels == 6 and c == 3
+        mapped_unused = channels >= 6 and (c == 3 or c >= 6)
         for w in range(windows):
             base = (w * channels + c) * 4
             start_states[base + 0] = state[0]

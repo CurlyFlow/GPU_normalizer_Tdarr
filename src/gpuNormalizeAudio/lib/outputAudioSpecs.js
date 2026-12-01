@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const { installedArtifactVersion } = require("./common");
 const { isMp4Container, isRegeneratedChapterCarrier, shouldEncodeCopiedAudioForMp4 } = require("./audioChannelHelpers");
 
 const MOVIE_CONTAINERS = new Set(["mp4", "m4v", "mov", "m4a", "ipod"]);
@@ -161,7 +162,7 @@ function pushOutputAudioCodecs(args, audioSpecs, {
       return;
     }
     if (normalizedEncodeSpec(spec)) {
-      const encodeRateArgs = encodeSampleRateArgsFor ? encodeSampleRateArgsFor(spec.plan, spec.values) : [];
+      const encodeRateArgs = encodeSampleRateArgsFor ? encodeSampleRateArgsFor(spec.plan) : [];
       const codecThreadArgs = encodeThreadArgs ? encodeThreadArgs(spec.plan) : [];
       pushAacEncodeArgs(args, audioIdx, audioBitrate);
       if (encodeRateArgs[0] === "-ar" && encodeRateArgs[1]) args.push(`-ar:a:${audioIdx}`, encodeRateArgs[1]);
@@ -176,11 +177,29 @@ function pushOutputAudioCodecs(args, audioSpecs, {
   });
 }
 
-function pushOutputAudioMetadata(args, audioSpecs, inputStreams) {
-  const originalAudio = inputStreams.filter(stream => stream.codec_type === "audio");
-  audioSpecs.forEach((spec, audioIdx) => {
-    const source = spec.kind === "source" ? spec.stream : originalAudio[spec.plan.sourceAudioIdx];
+function outputAudioDispositions(sources, container) {
+  const dispositions = sources.map(source => {
     if (!source) throw new Error("Output audio metadata lacks its original stream");
+    const flags = Object.entries(source.disposition || {});
+    if (flags.some(([key, value]) => !/^[a-z0-9_]+$/.test(key) || ![0, 1].includes(value))) {
+      throw new Error("Invalid original audio disposition");
+    }
+    return Object.fromEntries(flags);
+  });
+  // movenc.c enable_tracks requires an enabled audio track. When selection
+  // removes every default, it enables the first output, not an arbitrary copy.
+  if (isMovieContainer(container) && dispositions.length && dispositions.every(flags => flags.default === 0)) {
+    dispositions[0].default = 1;
+  }
+  return dispositions;
+}
+
+function pushOutputAudioMetadata(args, audioSpecs, inputStreams, container) {
+  const originalAudio = inputStreams.filter(stream => stream.codec_type === "audio");
+  const sources = audioSpecs.map(spec => spec.kind === "source" ? spec.stream : originalAudio[spec.plan.sourceAudioIdx]);
+  const dispositions = outputAudioDispositions(sources, container);
+  audioSpecs.forEach((spec, audioIdx) => {
+    const source = sources[audioIdx];
     // Explicit tag assignments keep FFmpeg's automatic metadata copy for video,
     // subtitles and attachments. A per-stream -map_metadata disables it globally.
     for (const [key, value] of Object.entries(source.tags || {})) {
@@ -191,12 +210,13 @@ function pushOutputAudioMetadata(args, audioSpecs, inputStreams) {
       args.push(`-metadata:s:a:${audioIdx}`, `${key}=${value}`);
     }
     if (spec.language) args.push(`-metadata:s:a:${audioIdx}`, `language=${spec.language}`);
-    const flags = Object.entries(source.disposition || {});
-    if (flags.some(([key, value]) => !/^[a-z0-9_]+$/.test(key) || ![0, 1].includes(value))) {
-      throw new Error("Invalid original audio disposition");
-    }
+    const flags = Object.entries(dispositions[audioIdx]);
     args.push(`-disposition:a:${audioIdx}`, flags.filter(([, value]) => value === 1).map(([key]) => key).join("+") || "0");
   });
+}
+
+function installedNormalizerVersion() {
+  return installedArtifactVersion(path.resolve(__dirname, ".."));
 }
 
 function pushMp4MetadataTagsArgs(args, container) {
@@ -204,6 +224,7 @@ function pushMp4MetadataTagsArgs(args, container) {
   if (isMovieContainer(normalized)) {
     args.push("-movflags", "+use_metadata_tags");
   }
+  args.push("-metadata", `gpu_normalize_version=${installedNormalizerVersion()}`);
   // FFmpeg movenc.c requires strict_std_compliance <= FF_COMPLIANCE_UNOFFICIAL (-1)
   // for Dolby Vision (dvcC/dvvC/dvwC), Stereo3D and Spherical boxes in MP4,
   // and <= FF_COMPLIANCE_EXPERIMENTAL (-2) for TrueHD in MP4.
@@ -253,9 +274,11 @@ module.exports = {
   pushContainerCopyCodecs,
   pushMp4ConvertibleSubtitleArgs,
   pushMp4MetadataTagsArgs,
+  installedNormalizerVersion,
   pushPreservedVideoTimescaleArgs,
   pushOutputAudioCodecs,
   pushOutputAudioMetadata,
+  outputAudioDispositions,
   sourceAudioSpec,
   sourceStreamSpec,
 };

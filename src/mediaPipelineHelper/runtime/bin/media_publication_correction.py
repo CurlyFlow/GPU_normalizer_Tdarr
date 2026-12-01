@@ -12,7 +12,8 @@ from pathlib import Path
 import re
 import sys
 
-from media_history_store import private_json, retain_private, verify_committed, publication_record_digest
+from media_history_store import verify_committed, retain_committed, publication_record_digest
+from media_private_state import private_json, retain_private
 from media_package_transaction import publish_package, package_namespace
 from media_publication import retarget_file_objects
 from tdarr_media_names import package_identity, process
@@ -117,7 +118,7 @@ def correct_publication(path, scope, assert_owner, ffprobe='ffprobe', ffmpeg='ff
                   'moveDestination': revised['target'], 'notifyPath': revised['target'],
                   'publishedStorage': revised['destination'], 'publishedName': Path(revised['destination']).name}
         retain_private(revised_path.with_suffix('.result'), result)
-        if not verify_committed(revised_path, revised):
+        if not retain_committed(revised_path, revised):
             raise ValueError('Corrected publication lacks full byte proof')
         retain_private(revised_path.with_suffix('.history-registration'), registration)
         retain_private(revised_path.with_suffix('.publication-correction'), {

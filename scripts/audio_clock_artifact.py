@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from native_build_inputs import identity, compiler_inputs, read_record, write_record, admit_build_root
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'work/ffmpeg-loudnorm-cuda-filter/jellyfin-ffmpeg-v7.1.2-2'
@@ -24,17 +25,6 @@ CONFIGURE = (
     '--disable-avdevice', '--disable-swscale', '--disable-swresample', '--enable-pic',
     '--enable-demuxer=mov', '--enable-muxer=mp4,mov', '--enable-protocol=file',
 )
-
-
-def identity(file: Path) -> dict:
-    before = file.stat()
-    if file.is_symlink() or not file.is_file():
-        raise ValueError(f'Non-regular clock build input: {file}')
-    digest = hashlib.sha256(file.read_bytes()).hexdigest()
-    stamp = lambda info: [str(value) for value in (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)]
-    if stamp(file.stat()) != stamp(before):
-        raise ValueError('Clock build input changed while hashing')
-    return {'file': str(file), 'stamp': stamp(before), 'sha256': digest}
 
 
 def source_names() -> list[str]:
@@ -56,14 +46,6 @@ def source_inputs() -> list[dict]:
     return [identity(SOURCE / name) for name in source_names()]
 
 
-def compiler_inputs(compiler: list[str]) -> list[dict]:
-    files = {Path(shutil.which(compiler[0])).resolve(strict=True)}
-    for name in ('cc1', 'collect2', 'as', 'ld', 'ar', 'ranlib'):
-        value = subprocess.check_output([*compiler, '-print-prog-name=' + name], text=True, timeout=10, env=BUILD_ENV).strip()
-        files.add(Path(value if '/' in value else shutil.which(value, path=BUILD_ENV['PATH'])).resolve(strict=True))
-    return [identity(file) for file in sorted(files)]
-
-
 def run_build(command: list[str], directory: Path, log: Path) -> None:
     with log.open('ab') as output:
         result = subprocess.run(command, cwd=directory, stdout=output, stderr=subprocess.STDOUT, timeout=1800, env=BUILD_ENV)
@@ -75,16 +57,17 @@ def run_build(command: list[str], directory: Path, log: Path) -> None:
 
 
 def sdk(compiler: list[str]) -> tuple[Path, Path]:
+    admit_build_root(BUILDS)
     inputs = source_inputs()
     version = subprocess.check_output([*compiler, '--version'], text=True, timeout=10)
     spec = {'schema': 'audio-clock-source-sdk.v1', 'source': inputs, 'configure': CONFIGURE,
-            'compiler': compiler, 'compilerVersion': version, 'tools': compiler_inputs(compiler),
-            'environment': BUILD_ENV, 'owner': identity(Path(__file__).resolve())}
+            'compiler': compiler, 'compilerVersion': version, 'tools': compiler_inputs(compiler, BUILD_ENV),
+            'environment': BUILD_ENV, 'owner': identity(Path(__file__).resolve()),
+            'identity_owner': identity(ROOT / 'scripts/native_build_inputs.py')}
     digest = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
-    BUILDS.mkdir(parents=True, exist_ok=True)
     record = BUILDS / f'{digest}.json'
-    if record.exists():
-        saved = json.loads(record.read_text())
+    if record.exists() or record.is_symlink():
+        saved = read_record(record)
         directory = Path(saved['directory'])
         if (saved['spec'] != json.loads(json.dumps(spec)) or directory.parent != BUILDS
                 or directory.is_symlink() or not directory.is_dir()
@@ -99,16 +82,13 @@ def sdk(compiler: list[str]) -> tuple[Path, Path]:
     run_build(['src/configure', *CONFIGURE, '--cc=' + shlex.join(compiler)], directory, log)
     jobs = min(8, len(os.sched_getaffinity(0)))
     run_build(['make', '-j', str(jobs), *ARCHIVES], directory, log)
-    if (inputs != source_inputs() or spec['tools'] != compiler_inputs(compiler)
-            or spec['owner'] != identity(Path(__file__).resolve())):
+    if (inputs != source_inputs() or spec['tools'] != compiler_inputs(compiler, BUILD_ENV)
+            or spec['owner'] != identity(Path(__file__).resolve())
+            or spec['identity_owner'] != identity(ROOT / 'scripts/native_build_inputs.py')):
         raise ValueError('Original FFmpeg source changed during SDK compilation')
     saved = {'spec': spec, 'directory': str(directory),
              'outputs': [identity(directory / name) for name in SDK_OUTPUTS]}
-    with record.open('x') as output:
-        os.chmod(record, 0o600)
-        json.dump(saved, output, sort_keys=True)
-        output.flush()
-        os.fsync(output.fileno())
+    write_record(record, saved)
     return directory, record
 
 
@@ -125,12 +105,12 @@ def build_audio_clock(plugin_root: Path, output: Path, compiler: list[str]) -> d
         text = subprocess.check_output([*compiler, *flags, '-M', str(file)], text=True, timeout=30, env=BUILD_ENV)
         headers.update(Path(name).resolve(strict=True) for name in shlex.split(text.replace('\\\n', ' ').split(':', 1)[1]))
     inputs = sorted(headers | {directory / name for name in SDK_OUTPUTS})
-    before, tools = [identity(file) for file in inputs], compiler_inputs(compiler)
+    before, tools = [identity(file) for file in inputs], compiler_inputs(compiler, BUILD_ENV)
     command = [*compiler, *flags, *map(str, files[:4]),
                '-Wl,--start-group', *[str(directory / name) for name in ARCHIVES], '-Wl,--end-group',
                '-lm', '-latomic', '-pthread', '-o', str(output)]
     subprocess.run(command, check=True, timeout=120, env=BUILD_ENV)
-    if [identity(file) for file in inputs] != before or tools != compiler_inputs(compiler):
+    if [identity(file) for file in inputs] != before or tools != compiler_inputs(compiler, BUILD_ENV):
         raise ValueError('Clock carrier source changed while compiling')
     output.chmod(0o755)
     version = subprocess.check_output([str(output), '-version'], text=True, timeout=10).strip()
@@ -139,15 +119,11 @@ def build_audio_clock(plugin_root: Path, output: Path, compiler: list[str]) -> d
     print(f'OK: source-built {version}')
     return {'schema': 'audio-clock-carrier-build.v1', 'scope': 'packet-copy-proof-only', 'version': version,
             'sdk': identity(record), 'inputs': before + tools + [identity(Path(__file__).resolve()),
-            identity(ROOT / 'scripts/runtime_artifacts.py')]}
+             identity(ROOT / 'scripts/runtime_artifacts.py'), identity(ROOT / 'scripts/native_build_inputs.py')]}
 
 
 def publish_build_manifest(proof: dict, artifact: Path) -> Path:
     directory = Path(tempfile.mkdtemp(prefix='carrier-', dir=BUILDS))
     manifest = directory / 'manifest.json'
-    with manifest.open('x') as output:
-        os.chmod(manifest, 0o600)
-        json.dump({**proof, 'artifact': identity(artifact)}, output, sort_keys=True)
-        output.flush()
-        os.fsync(output.fileno())
+    write_record(manifest, {**proof, 'artifact': identity(artifact)})
     return manifest

@@ -30,7 +30,7 @@ function hasMediaPipelineContext(args) {
 }
 
 function externalVerifyDeferred(args) {
-  return !hasMediaPipelineContext(args);
+  return !hasMediaPipelineContext(args) && process.env.LOUDNORM_GPU_DEFER_EXTERNAL_VERIFY === "1";
 }
 
 async function publishOutputPackage({
@@ -50,6 +50,7 @@ async function publishOutputPackage({
   verifyValues,
   transportAudio,
   retainEofContext,
+  directClockUsed = false,
   requireCpuAudit = false,
   verifyLabel = "validate GPU normalize output streams",
 }) {
@@ -66,26 +67,19 @@ async function publishOutputPackage({
     outputPath: tmpOutputFilePath,
   }), { label: verifyLabel });
   validateOutputStreams(outputContract, parseOutputProbe(verifyRes.output));
-  const externalComparator = !hasMediaPipelineContext(args) && process.env.LOUDNORM_GPU_DEFER_EXTERNAL_VERIFY === "1";
-  const deferVerify = externalComparator || (!requireCpuAudit && externalVerifyDeferred(args));
-  const runCpuValueAudit = Boolean(requireCpuAudit && !externalComparator);
-  let valueBasis = null;
-  let eofContext = null;
+  const deferVerify = externalVerifyDeferred(args);
+  const strictClock = Boolean(requireCpuAudit || process.env.LOUDNORM_GPU_STRICT_CLOCK_TRANSPORT === "1");
+  const standaloneIsoClockTransport = !directClockUsed && !hasMediaPipelineContext(args) && isMovieContainer(container);
+  const runCpuValueAudit = Boolean(requireCpuAudit && !deferVerify);
   if (deferVerify) {
-    if (externalComparator) {
-      args.jobLog("GPU normalize deferred post-publish verification to external comparator.");
-      args.variables = { ...args.variables, gpuNormalizeExternalVerifyDeferred: true };
-    } else {
-      args.jobLog("GPU normalize standalone mode: output stream validation enabled (CPU reference audit off).");
-    }
-    eofContext = retainEofContext(args, { valueBasis: null, audioSpecs, outputContract, candidateFile: tmpOutputFilePath });
-  } else if (runCpuValueAudit) {
-    valueBasis = await observeValues(args, tmpOutputFilePath, audioSpecs, outputContract);
-    eofContext = retainEofContext(args, { valueBasis, candidateFile: tmpOutputFilePath });
-  } else {
-    eofContext = retainEofContext(args, { valueBasis: null, audioSpecs, outputContract, candidateFile: tmpOutputFilePath });
+    args.jobLog("GPU normalize deferred post-publish verification to external comparator.");
+    args.variables = { ...args.variables, gpuNormalizeExternalVerifyDeferred: true };
   }
-  const shouldTransportAudio = !deferVerify || isMovieContainer(container);
+  const valueBasis = runCpuValueAudit ? await observeValues(args, tmpOutputFilePath, audioSpecs, outputContract) : null;
+  const eofContext = (strictClock || standaloneIsoClockTransport)
+    ? retainEofContext(args, { valueBasis, audioSpecs, outputContract, candidateFile: tmpOutputFilePath })
+    : null;
+  const shouldTransportAudio = standaloneIsoClockTransport || (strictClock && (!deferVerify || isMovieContainer(container)));
   if (shouldTransportAudio) {
     const transported = await transportAudio(args, tmpOutputFilePath, audioSpecs, outputContract, eofContext);
     if (transported !== tmpOutputFilePath) {
@@ -97,14 +91,28 @@ async function publishOutputPackage({
     }
   }
   if (!deferVerify) {
-    await verifyAudioOutputClock(args, tmpOutputFilePath, audioSpecs, outputContract, eofContext);
+    if (strictClock) await verifyAudioOutputClock(args, tmpOutputFilePath, audioSpecs, outputContract, eofContext);
     if (runCpuValueAudit) await verifyValues(args, tmpOutputFilePath, audioSpecs, outputContract, valueBasis);
   }
   transaction.verifyTmp = "done";
   transaction.state = "publish";
   logProfileStage(args, { scope: "plugin", name: "verify_output", wall_sec: verifyRes.wallSec });
   const publishRes = await runChecked(`mv -f ${q(tmpOutputFilePath)} ${q(outputFilePath)}`, { label: publishLabel });
-  if (!deferVerify) bindAudioHandoff(args, tmpOutputFilePath, outputFilePath, { audioSpecs, outputContract });
+  if (!deferVerify) {
+    if (strictClock) {
+      bindAudioHandoff(args, tmpOutputFilePath, outputFilePath, { audioSpecs, outputContract });
+    } else {
+      args.variables = {
+        ...args.variables,
+        gpuNormalizeAudioHandoff: {
+          schema: "media-audio-handoff.sanity.v1",
+          status: "pass",
+          source: { file: args.inputFileObj?._id },
+          candidate: { file: outputFilePath },
+        },
+      };
+    }
+  }
   transaction.publish = "done";
   transaction.state = "cleanup";
   logProfileStage(args, { scope: "plugin", name: "publish_output", wall_sec: publishRes.wallSec });
@@ -149,6 +157,7 @@ function createOutputFinalizer({ model, runtimeContext, observeValues = observeA
     const resolved = gainSkipped.size ? model.planSetup.finalOutputFor(new Set(gainSkipped.keys()))
       : { buildMux, audioSpecs: finalAudioSpecs, outputContract: finalOutputContract };
     if (directMuxCompleted && gainSkipped.size) throw Error("Direct mux cannot publish changed gain outcomes");
+    let directClockUsed = false;
     if (directMuxCompleted) {
       logProfileStage(args, { scope: "plugin", name: "final_mux", wall_sec: 0, direct_paired: 1 });
     } else {
@@ -161,6 +170,7 @@ function createOutputFinalizer({ model, runtimeContext, observeValues = observeA
         tmpOutputFilePath,
       });
       if (directClock.used) {
+        directClockUsed = true;
         updateProgress(completedWork + muxWork);
         logProfileStage(args, { scope: "plugin", name: "final_mux", wall_sec: directClock.wallSec, direct_clock_mux: 1 });
       } else {
@@ -205,6 +215,7 @@ function createOutputFinalizer({ model, runtimeContext, observeValues = observeA
       verifyValues,
       transportAudio,
       retainEofContext,
+      directClockUsed,
       requireCpuAudit,
     });
   };

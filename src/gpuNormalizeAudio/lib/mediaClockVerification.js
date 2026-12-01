@@ -6,11 +6,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { fileDigest } = require("./mediaEvidenceFiles");
 const { framehash, framehashCacheKey, framehashToFileAsync } = require("./mediaFrameEvidence");
-const { copiedVideoShift, compareAudioTimelines, comparePacketPayloads } = require("./mediaClockEvidence");
+const { copiedVideoShift, compareAudioTimelines } = require("./mediaClockEvidence");
 const { probeAudioTimeline, probeAudioTimelineAsync, audioTimelineCacheKey } = require("./mediaNativeAudioClock");
 const { resolveVideoMap } = require("./mediaClockProtocol");
 const { audioPresentation } = require("./mediaAudioWindow");
+const { promotedVideoPackets } = require("./mediaVideoPresentation");
 const { usesNormalizedEof, resolveNormalizedEofCounts, verifyNormalizedAacWindow } = require("./mediaAudioEofContext");
+const { observeAsync } = require("./mediaEvidenceObservation");
 
 function createEvidenceCache(directory) {
   const cacheDir = fs.mkdtempSync(path.join(directory, ".evidence-cache-"));
@@ -30,6 +32,8 @@ async function runTasksWithConcurrency(tasks, limit = 6) {
   const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
     while (cursor < tasks.length) {
       const task = tasks[cursor++];
+      // Each producer retains its failure. Strict readers report it per stream;
+      // independent observations still settle before verification continues.
       try { await task(); } catch {}
     }
   });
@@ -46,14 +50,19 @@ async function prewarmClockEvidence(spec, evidenceCache, extraFramehashes = []) 
   const enqueueFramehash = (file, selector, codec = "copy", aliases = []) => {
     if (!evidenceCache.directory || !file || !selector) return;
     const key = framehashCacheKey(file, selector, codec);
-    if (evidenceCache.framehashes.has(key) || queuedFramehash.has(key)) return;
+    if (queuedFramehash.has(key)) return;
     queuedFramehash.add(key);
     for (const alias of aliases) queuedFramehash.add(framehashCacheKey(file, alias, codec));
     tasks.push(async () => {
-      const evidence = path.join(evidenceCache.directory, `packets-${++evidenceCache.nextId}.framehash`);
-      await framehashToFileAsync(file, selector, codec, ffmpegPath, evidence);
-      evidenceCache.framehashes.set(key, evidence);
-      for (const alias of aliases) evidenceCache.framehashes.set(framehashCacheKey(file, alias, codec), evidence);
+      try {
+        await observeAsync(evidenceCache.framehashes, key, () => {
+          const evidence = path.join(evidenceCache.directory, `packets-${++evidenceCache.nextId}.framehash`);
+          return framehashToFileAsync(file, selector, codec, ffmpegPath, evidence);
+        });
+      } finally {
+        const record = evidenceCache.framehashes.get(key);
+        for (const alias of aliases) evidenceCache.framehashes.set(framehashCacheKey(file, alias, codec), record);
+      }
     });
   };
   const enqueueTimeline = (file, index, stream, tick = null) => {
@@ -185,7 +194,7 @@ function equivalentHevcExtradata(sourceFile, sourceIndex, candidateFile, candida
   return Boolean(before && after && Buffer.compare(before, after) === 0);
 }
 
-function verifyMappedAudioClocks({ sourceFile, candidateFile, sourceStreams, candidateStreams, audioMap, ffmpegPath, ffprobePath, directory, eofContext = null, sourceClockTick = null, evidenceCache = null }, offset) {
+function verifyMappedAudioClocks({ sourceFile, candidateFile, sourceStreams, candidateStreams, audioMap, ffprobePath, directory, eofContext = null, sourceClockTick = null, evidenceCache = null }, offset) {
   const sourceAudio = sourceStreams.filter(stream => stream.type === "audio");
   const candidateAudio = candidateStreams.filter(stream => stream.type === "audio");
   const errors = [], audio = [];
@@ -203,30 +212,13 @@ function verifyMappedAudioClocks({ sourceFile, candidateFile, sourceStreams, can
       if (!Number.isSafeInteger(map.rate) || map.rate <= 0 || map.rate !== Number(candidate.sample_rate)
           || map.channels !== Number(candidate.channels)) throw new Error("Native audio specification differs or is unknown");
       if (![4, 8].includes(map.sampleBytes)) throw new Error("Unsupported clock evidence sample width");
-      let sourceTimeline;
-      try {
-        sourceTimeline = probeAudioTimeline(sourceFile, map.sourceIndex, source, ffprobePath, directory, sourceTick, evidenceCache);
-      } catch (sourceError) {
-        if (map.compareSamples && source.codec_name === candidate.codec_name && ffmpegPath
-            && /Complete native audio frame inspection failed/.test(sourceError.message)) {
-          const copied = comparePacketPayloads(
-            framehash(sourceFile, `0:a:${map.sourceIndex}`, "copy", ffmpegPath, directory, null, evidenceCache),
-            framehash(candidateFile, `0:a:${map.candidateIndex}`, "copy", ffmpegPath, directory, null, evidenceCache));
-          audio.push({ map_id: map.id, status: "pass", packetCopyFallback: true, packets: copied.packets });
-          continue;
-        }
-        throw sourceError;
-      }
+      // Encoded payload identity cannot authorize unavailable native clocks.
+      const sourceTimeline = probeAudioTimeline(sourceFile, map.sourceIndex, source, ffprobePath, directory, sourceTick, evidenceCache);
       const candidateTick = map.compareSamples && sourceTimeline.coarseTick ? sourceTimeline.coarseTick : null;
       const candidateTimeline = probeAudioTimeline(candidateFile, map.candidateIndex, candidate, ffprobePath, directory, candidateTick, evidenceCache);
       const eofEntry = eofContext?.streams?.[map.candidateIndex];
       let timeline;
-      if (eofEntry?.mode === "normalized-mkv-aac") {
-        assert.equal(eofEntry.id, map.id, "Normalized MKV EOF entry ID differs");
-        assert.equal(eofEntry.sourceIndex, map.sourceIndex, "Normalized MKV EOF source ordinal differs");
-        assert.equal(candidateTimeline.rate, eofEntry.encodedRate, "Normalized MKV AAC rate differs from EOF context");
-        timeline = compareAudioTimelines(sourceTimeline, candidateTimeline, offset, BigInt(eofEntry.cpuDecodedSamples));
-      } else if (usesNormalizedEof(eofEntry, sourceTimeline)) {
+      if (usesNormalizedEof(eofEntry, sourceTimeline)) {
         assert.equal(eofEntry.id, map.id, "Normalized EOF entry ID differs");
         assert.equal(eofEntry.sourceIndex, map.sourceIndex, "Normalized EOF source ordinal differs");
         assert.equal(candidateTimeline.rate, eofEntry.encodedRate, "Normalized AAC rate differs from EOF context");
@@ -258,9 +250,10 @@ function verifyVideoClocks({ sourceFile, candidateFile, sourceStreams, candidate
     try {
       const srcStream = sourceVideos[map.sourceIndex], candStream = candidateVideos[index];
       const hevc = srcStream?.codec_name === "hevc" && candStream?.codec_name === "hevc";
-      const shift = copiedVideoShift(
+      const packets = promotedVideoPackets(sourceFile, candidateFile, map.sourceIndex, index,
         framehash(sourceFile, `0:v:${map.sourceIndex}`, "copy", ffmpegPath, directory, null, evidenceCache),
-        framehash(candidateFile, `0:v:${index}`, "copy", ffmpegPath, directory, null, evidenceCache),
+        framehash(candidateFile, `0:v:${index}`, "copy", ffmpegPath, directory, null, evidenceCache));
+      const shift = copiedVideoShift(packets.source, packets.output,
         hevc ? { allowEquivalentExtradata: () => equivalentHevcExtradata(sourceFile, map.sourceIndex, candidateFile, index, ffprobePath) } : {});
       if (index > 0 && shift.numerator * offset.denominator !== offset.numerator * shift.denominator) {
         throw new Error("Video streams do not share one timeline translation");

@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+from native_build_inputs import identity, assert_inputs, tree_inputs, compiler_inputs, read_record, write_record, admit_build_root
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'work/ffmpeg-loudnorm-cuda-filter/jellyfin-ffmpeg-v7.1.2-2'
@@ -45,10 +46,6 @@ def _build_env() -> dict[str, str]:
     }
 
 
-def _sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 def _run_build(command: list[str], cwd: Path, log: Path, env: dict[str, str]) -> None:
     with log.open('ab') as out:
         result = subprocess.run(command, cwd=cwd, stdout=out, stderr=subprocess.STDOUT, timeout=1800, env=env)
@@ -59,31 +56,46 @@ def _run_build(command: list[str], cwd: Path, log: Path, env: dict[str, str]) ->
         raise RuntimeError(f'AAC encoder SDK build failed ({result.returncode}): {detail}')
 
 
-def _sdk(plugin_root: Path, compiler: list[str]) -> tuple[Path, Path]:
+def _sdk_spec(plugin_root: Path, compiler: list[str]) -> dict:
     env = _build_env()
     header = plugin_root / 'runtime/bin/aacenc_mt.h'
     head_rev = subprocess.check_output(['git', '-C', str(SOURCE), 'rev-parse', 'HEAD'], text=True, timeout=10).strip()
     version = subprocess.check_output([*compiler, '--version'], text=True, timeout=10)
-    spec = {
-        'schema': 'aac-encode-mt-sdk.v1',
+    return {
+        'schema': 'aac-encode-mt-sdk.v2',
         'head': head_rev,
-        'patch_sha256': _sha256_file(PATCH),
-        'header_sha256': _sha256_file(header),
-        'owner_sha256': _sha256_file(Path(__file__).resolve()),
+        'inputs': [identity(PATCH), identity(header), identity(Path(__file__).resolve()),
+                   identity(ROOT / 'scripts/native_build_inputs.py')],
         'configure': list(CONFIGURE),
         'compiler': list(compiler),
         'compilerVersion': version,
+        'environment': env,
+        'tools': compiler_inputs(compiler, env, extra=('nasm', 'make', 'git', 'tar', 'patch', 'strip')),
     }
+
+
+def _sdk(plugin_root: Path, compiler: list[str]) -> tuple[Path, Path, dict]:
+    spec = _sdk_spec(plugin_root, compiler)
     digest = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
-    BUILDS.mkdir(parents=True, exist_ok=True)
+    admit_build_root(BUILDS)
     record = BUILDS / f'sdk-{digest}.json'
-    if record.is_file():
-        saved = json.loads(record.read_text())
+    if record.exists() or record.is_symlink():
+        saved = read_record(record)
         src_dir = Path(saved['src_dir'])
         build_dir = Path(saved['build_dir'])
-        if (saved.get('spec') == spec and src_dir.is_dir() and build_dir.is_dir()
-                and all((build_dir / rel).is_file() for rel in SDK_OUTPUTS)):
-            return src_dir, build_dir
+        if (saved.get('spec') != spec or src_dir.name != 'src' or build_dir.name != 'build'
+                or src_dir.parent != build_dir.parent or src_dir.parent.parent != BUILDS
+                or not src_dir.parent.name.startswith('aac-sdk-')
+                or src_dir.resolve(strict=True) != src_dir or build_dir.resolve(strict=True) != build_dir
+                or tree_inputs(src_dir) != saved.get('source')
+                or [identity(build_dir / rel) for rel in SDK_OUTPUTS] != saved.get('outputs')):
+            raise ValueError('Previously source-built AAC SDK changed')
+        return src_dir, build_dir, saved
+    return _build_sdk(plugin_root, compiler, spec, record, digest)
+
+
+def _build_sdk(plugin_root, compiler, spec, record, digest):
+    env = spec['environment']
 
     root_dir = Path(tempfile.mkdtemp(prefix=f'aac-sdk-{digest[:12]}-', dir=BUILDS))
     src_dir = root_dir / 'src'
@@ -92,25 +104,35 @@ def _sdk(plugin_root: Path, compiler: list[str]) -> tuple[Path, Path]:
     build_dir.mkdir()
     log = root_dir / 'build.log'
 
-    archive = subprocess.Popen(['git', '-C', str(SOURCE), 'archive', 'HEAD'], stdout=subprocess.PIPE)
-    subprocess.run(['tar', '-x', '-C', str(src_dir)], stdin=archive.stdout, check=True, timeout=120)
-    if archive.wait(timeout=30) != 0:
-        raise RuntimeError('git archive of Jellyfin FFmpeg HEAD failed')
+    with subprocess.Popen(['git', '-C', str(SOURCE), 'archive', spec['head']], stdout=subprocess.PIPE) as archive:
+        try:
+            subprocess.run(['tar', '-x', '-C', str(src_dir)], stdin=archive.stdout, check=True, timeout=120)
+            if archive.wait(timeout=30) != 0:
+                raise RuntimeError('git archive of pinned Jellyfin FFmpeg source failed')
+        finally:
+            if archive.poll() is None:
+                archive.kill()
+                archive.wait(timeout=5)
 
-    shutil.copy2(header, src_dir / 'libavcodec/aacenc_mt.h')
+    shutil.copy2(plugin_root / 'runtime/bin/aacenc_mt.h', src_dir / 'libavcodec/aacenc_mt.h')
     subprocess.run(['patch', '-p1', '-i', str(PATCH)], cwd=src_dir, check=True, stdout=subprocess.DEVNULL, timeout=30)
     (build_dir / 'src').symlink_to(src_dir, target_is_directory=True)
+    applied_source = tree_inputs(src_dir)
     _run_build(['src/configure', *CONFIGURE, '--cc=' + shlex.join(compiler)], build_dir, log, env)
     jobs = min(12, len(os.sched_getaffinity(0)))
     _run_build(['make', '-j', str(jobs), *ARCHIVES], build_dir, log, env)
-    record.write_text(json.dumps({'spec': spec, 'src_dir': str(src_dir), 'build_dir': str(build_dir)}, sort_keys=True))
-    return src_dir, build_dir
+    if _sdk_spec(plugin_root, compiler) != spec or tree_inputs(src_dir) != applied_source:
+        raise ValueError('AAC SDK source or tool changed while compiling')
+    saved = {'spec': spec, 'src_dir': str(src_dir), 'build_dir': str(build_dir),
+             'source': applied_source, 'outputs': [identity(build_dir / rel) for rel in SDK_OUTPUTS]}
+    write_record(record, saved)
+    return src_dir, build_dir, saved
 
 
 def build_aac_encode_mt(plugin_root: Path, output: Path, compiler: list[str]) -> None:
     compiler = [str(Path(shutil.which(compiler[0])).resolve(strict=True)), *compiler[1:]]
     env = _build_env()
-    src_dir, build_dir = _sdk(plugin_root, compiler)
+    src_dir, build_dir, sdk = _sdk(plugin_root, compiler)
     driver = plugin_root / 'runtime/bin/aac_encode_mt.c'
     command = [
         *compiler, '-std=c11', '-O3', '-Wall', '-Wextra', '-Werror', '-D_FILE_OFFSET_BITS=64',
@@ -119,10 +141,13 @@ def build_aac_encode_mt(plugin_root: Path, output: Path, compiler: list[str]) ->
         '-Wl,--start-group', *[str(build_dir / name) for name in ARCHIVES], '-Wl,--end-group',
         '-lm', '-latomic', '-pthread', '-o', str(output),
     ]
+    inputs = sdk['source'] + sdk['outputs'] + sdk['spec']['inputs'] + sdk['spec']['tools'] + [identity(driver)]
+    assert_inputs(inputs)
     subprocess.run(command, check=True, timeout=120, env=env)
     strip = shutil.which('strip', path=env['PATH'])
     if strip:
         subprocess.run([strip, '--strip-unneeded', str(output)], check=True, timeout=30, env=env)
+    assert_inputs(inputs)
     output.chmod(0o755)
     version = subprocess.check_output([str(output), '-version'], text=True, timeout=10).strip()
     if not version.startswith('aac-encode-mt.v1 '):

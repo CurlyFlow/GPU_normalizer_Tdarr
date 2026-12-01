@@ -231,3 +231,31 @@ extern "C" __device__ double ring_sum30_dev(const double *ring, int count, int n
     }
     return sum;
 }
+
+extern "C" __device__ int ebur_channel_slot_dev(unsigned int channels, unsigned int c) {
+    if (channels == 4U) {
+        if (c == 0U) return 0;
+        if (c == 1U) return 1;
+        if (c == 2U) return 3;
+        if (c == 3U) return 4;
+        return -1;
+    }
+    if (channels == 5U) {
+        if (c == 0U) return 0;
+        if (c == 1U) return 1;
+        if (c == 2U) return 2;
+        if (c == 3U) return 3;
+        if (c == 4U) return 4;
+        return -1;
+    }
+    if (c == 0U) return 0;
+    if (c == 1U) return 1;
+    if (c == 2U) return 2;
+    if (c == 4U) return 3;
+    if (c == 5U) return 4;
+    return -1;
+}
+
+extern "C" __device__ double ebur_slot_weight_dev(int slot) {
+    return slot >= 3 ? 1.41 : 1.0;
+}

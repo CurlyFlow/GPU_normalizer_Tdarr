@@ -5,6 +5,7 @@ const { nativePcmFormat, PcmFingerprint } = require("./mediaPcmEvidence");
 const { framehash } = require("./mediaFrameEvidence");
 const { comparePacketPayloads } = require("./mediaClockEvidence");
 const { unexpectedMediaDiagnostics } = require("./mediaSourceProbe");
+const { ownProcessLifetime } = require("./ownedProcessLifetime");
 
 function decodedFingerprint(executable, file, index, format, channels) {
   return new Promise((resolve, reject) => {
@@ -15,30 +16,34 @@ function decodedFingerprint(executable, file, index, format, channels) {
       // Raw PCM sink proves decoded sample values without muxer timestamp state
       // so mid-stream broadcast channel switches cannot reset filtergraph PTS.
       "-c:a", `pcm_${format}`, "-f", format, "pipe:1"], { stdio: ["ignore", "pipe", "pipe"] });
-    let failure = null, escalation, stderr = "";
-    const stop = message => {
-      if (failure) return;
-      failure = Error(message);
-      child.kill("SIGTERM");
-      escalation = setTimeout(() => child.kill("SIGKILL"), 5000);
-    };
-    const deadline = setTimeout(() => stop("Copied audio decode deadline exceeded"), 900000);
+    // Keep decoder children inside the enclosing verification worker's group.
+    const lifetime = ownProcessLifetime(child);
+    let failure = null, stderr = "", diagnosticBytes = 0;
+    const stop = error => { failure ??= error; lifetime.stop(); };
+    const deadline = setTimeout(() => stop(Error("Copied audio decode deadline exceeded")), 900000);
     child.stdout.on("data", chunk => {
       if (failure) return;
-      try { fingerprint.update(chunk); } catch (error) { stop(error.message); }
+      try { fingerprint.update(chunk); } catch (error) { stop(error); }
     });
     child.stderr.on("data", chunk => {
-      if (stderr.length < 16384) stderr += chunk.toString("utf8");
-      if (stderr.includes("\n") && unexpectedMediaDiagnostics(stderr)) stop("Copied audio decoder emitted diagnostics");
+      diagnosticBytes += chunk.length;
+      if (diagnosticBytes > 16384) return stop(Error("Copied audio decoder diagnostics exceed16KiB"));
+      stderr += chunk.toString("utf8");
+      if (stderr.includes("\n") && unexpectedMediaDiagnostics(stderr)) stop(Error("Copied audio decoder emitted diagnostics"));
     });
-    child.on("error", () => stop("Copied audio decoder could not start"));
-    child.on("close", (code, signal) => {
-      clearTimeout(deadline); clearTimeout(escalation);
-      if (!failure && unexpectedMediaDiagnostics(stderr)) failure = Error("Copied audio decoder emitted diagnostics");
-      if (failure || signal || code !== 0) return reject(failure || Error("Copied audio decode incomplete"));
-      const result = fingerprint.finish();
-      if (!result.aligned || !result.finite || result.samples === 0) return reject(Error("Copied audio samples are empty, non-finite or unaligned"));
-      return resolve(result);
+    child.stdout.on("error", stop);
+    child.stderr.on("error", stop);
+    child.on("error", () => { failure ??= Error("Copied audio decoder could not start"); lifetime.kill(); });
+    child.once("close", async (code, signal) => {
+      try {
+        await lifetime.closed;
+        if (!failure && unexpectedMediaDiagnostics(stderr)) failure = Error("Copied audio decoder emitted diagnostics");
+        if (failure || signal || code !== 0) throw failure || Error("Copied audio decode incomplete");
+        const result = fingerprint.finish();
+        if (!result.aligned || !result.finite || result.samples === 0) throw Error("Copied audio samples are empty, non-finite or unaligned");
+        resolve(result);
+      } catch (error) { reject(error); }
+      finally { clearTimeout(deadline); }
     });
   });
 }

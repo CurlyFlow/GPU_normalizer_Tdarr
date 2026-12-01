@@ -48,7 +48,7 @@ def source_safe_feedback_args(ctx, *, frame_specialized=False, skip_lookahead_sc
         source_flag_value |= SAFE_FEEDBACK_CUDA_FLAG_FRAME_SPECIALIZED
     if getattr(ctx.cfg.exact, 'exact_skip_apply_rolling_ring_6ch', False) and ctx.args.channels == 6:
         source_flag_value |= SAFE_FEEDBACK_CUDA_FLAG_ROLLING_RING_6CH
-    if skip_lookahead_scan_6ch and ctx.args.channels == 6 and env_flag('LOUDNORM_GPU_SAFE_SKIP_6CH_SKIP_LOOKAHEAD_SCAN', True):
+    if skip_lookahead_scan_6ch and ctx.args.channels in (6, 7, 8) and env_flag('LOUDNORM_GPU_SAFE_SKIP_6CH_SKIP_LOOKAHEAD_SCAN', True):
         source_flag_value |= SAFE_FEEDBACK_CUDA_FLAG_SKIP_LOOKAHEAD_SCAN_6CH
     if (
         getattr(ctx.cfg.exact, 'exact_safe_skip_6ch_single_wrap', False)

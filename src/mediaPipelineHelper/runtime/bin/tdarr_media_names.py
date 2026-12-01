@@ -9,17 +9,16 @@ from contextlib import closing, contextmanager
 import errno
 import fcntl
 import json
-import hashlib
 import os
 from pathlib import Path
 import re
-import stat
 
 from media_frame_scan import scan_frames
 from media_dynamic_range import dynamic_range
 from media_nal_evidence import scan_hevc
 from media_scan_process import evidence_chunks, validate_probe_diagnostics
 from media_package_transaction import identity
+from media_file_observation import path_identity
 
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts"}
 SIDECAR = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".nfo", ".jpg", ".png"}
@@ -180,38 +179,6 @@ def package_lock(parent):
         yield
     finally:
         os.close(descriptor)
-
-
-FILE_IDENTITY_FIELDS = ('st_dev', 'st_ino', 'st_mode', 'st_nlink', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
-
-
-def path_metadata(path):
-    info = path.lstat()
-    return tuple(getattr(info, field) for field in FILE_IDENTITY_FIELDS)
-
-
-def path_identity(path):
-    fields = FILE_IDENTITY_FIELDS
-    item = path.lstat()
-    metadata = tuple(getattr(item, field) for field in fields)
-    digest = None
-    if stat.S_ISREG(item.st_mode):
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, 'rb') as handle:
-            before = os.fstat(handle.fileno())
-            if before.st_nlink != 1 or tuple(getattr(before, field) for field in fields) != metadata:
-                raise ValueError('Package file changed before content fingerprinting')
-            content = hashlib.sha256()
-            for chunk in iter(lambda: handle.read(1024 * 1024), b''):
-                content.update(chunk)
-            after = os.fstat(handle.fileno())
-            if tuple(getattr(after, field) for field in fields) != metadata:
-                raise ValueError('Package file changed during content fingerprinting')
-            digest = content.hexdigest()
-        current = path.lstat()
-        if tuple(getattr(current, field) for field in fields) != metadata:
-            raise ValueError('Package file identity changed after content fingerprinting')
-    return (*metadata, digest)
 
 
 def package_identity(parent):

@@ -3,8 +3,7 @@
 const { runTerminalWorker } = require("./pipelineTerminalWorker");
 const { mediaTools } = require("./mediaTools");
 
-async function publishPackage(args, { resumeOnly = false, prepareRejection = false } = {}) {
-  const rejection = args.variables?.gpuNormalizeAudioRejection;
+function publicationRequest(args, rejection, resumeOnly, prepareRejection) {
   const beforeEvidence = args.variables?.mediaPipelineAudit?.beforeEvidence;
   const boundRejection = rejection && beforeEvidence ? { ...rejection,
     evidence: { ...rejection.evidence, processingBefore: beforeEvidence } } : rejection;
@@ -13,7 +12,7 @@ async function publishPackage(args, { resumeOnly = false, prepareRejection = fal
   if (rejection && args.variables.removeFromTdarr !== false) {
     throw Error("Download rejection requires deferred Tdarr removal");
   }
-  const request = {
+  return {
     fileObjects: { inputFileObj: args.inputFileObj, originalLibraryFile: args.originalLibraryFile },
     stagingRoot: args.librarySettings.folder, completedRoot: args.inputs.outputDirectory,
     stateRoot: args.inputs.namingStateDirectory,
@@ -26,6 +25,11 @@ async function publishPackage(args, { resumeOnly = false, prepareRejection = fal
     ...(resumeOnly ? { resumeOnly: true } : {}),
     ...(prepareRejection ? { prepareRejection: true } : {}),
   };
+}
+
+async function publishPackage(args, { resumeOnly = false, prepareRejection = false } = {}) {
+  const rejection = args.variables?.gpuNormalizeAudioRejection;
+  const request = publicationRequest(args, rejection, resumeOnly, prepareRejection);
   args.jobLog(prepareRejection ? "Recording full input fingerprint and rejection evidence before downloader handoff."
     : rejection ? "Reporting rejected download before package and Tdarr removal."
       : "Verifying finished media and package ownership before rename and Move.");

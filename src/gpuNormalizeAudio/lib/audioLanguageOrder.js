@@ -99,9 +99,13 @@ const COMMON_LANGUAGE_CODES = [
   "Galician: glg, gl",
 ].join("; ");
 const STEREO_LANGUAGE_ORDER_TOOLTIP = `Default: ${DEFAULT_STEREO_LANGUAGE_ORDER}. Controls output order and generated 2-channel fallback priority. This does not choose which languages are normalized; use Normalize ONLY Languages for that. Language order uses source metadata and cannot fix missing or wrong tags. Copy presets: ${TRACK_ORDER_COPY_PRESETS}. Common codes: ${COMMON_LANGUAGE_CODES}.`;
-const NORMALIZE_ONLY_LANGUAGES_TOOLTIP = `Default: ${DEFAULT_NORMALIZE_ONLY_LANGUAGES}. Comma-separated language codes to normalize, for example eng,en or deu,ger,de. Use all, *, or blank to normalize every audio stream. With Remove Other Languages off (default), other audio is copied unchanged. With it on, audio outside this list is deleted; if no listed language exists, Fallback To Undetected Audio can keep missing/unknown language tracks, otherwise Output 2 is used without deleting media. Common codes: ${COMMON_LANGUAGE_CODES}.`;
-const REMOVE_OTHER_LANGUAGES_TOOLTIP = "Default: off. Applies when Normalize ONLY Languages is a real language list. Off copies audio streams outside that list unchanged. On deletes audio streams outside that list. No effect when Normalize ONLY Languages is all, *, or blank.";
-const FALLBACK_TO_UNDETECTED_AUDIO_TOOLTIP = "Default: on. When no selected language is found, keep audio streams with missing or unknown language tags instead of routing to Output 2. Tagged non-selected languages are still removed when Remove Other Languages is on.";
+function languageInputTooltips(inputDefaults) {
+  return {
+    NORMALIZE_ONLY_LANGUAGES_TOOLTIP: `Default: ${DEFAULT_NORMALIZE_ONLY_LANGUAGES}. Comma-separated language codes to normalize, for example eng,en or deu,ger,de. Use all, *, or blank to normalize every audio stream. With Remove Other Languages off${inputDefaults.removeOtherLanguages ? "" : " (default)"}, other audio is copied unchanged. With it on${inputDefaults.removeOtherLanguages ? " (default)" : ""}, audio outside this list is deleted; if no listed language exists, Fallback To Undetected Audio can keep missing/unknown language tracks, otherwise Output 2 is used without deleting media. Common codes: ${COMMON_LANGUAGE_CODES}.`,
+    REMOVE_OTHER_LANGUAGES_TOOLTIP: `Default: ${inputDefaults.removeOtherLanguages ? "on" : "off"}. Applies when Normalize ONLY Languages is a real language list. Off copies audio streams outside that list unchanged. On deletes audio streams outside that list. No effect when Normalize ONLY Languages is all, *, or blank.`,
+    FALLBACK_TO_UNDETECTED_AUDIO_TOOLTIP: `Default: ${inputDefaults.fallbackToUndetectedAudio ? "on" : "off"}. When no selected language is found, keep audio streams with missing or unknown language tags instead of routing to Output 2. Tagged non-selected languages are still removed when Remove Other Languages is on.`,
+  };
+}
 
 function isUndetectedLanguage(value) {
   const raw = String(value || "").trim().toLowerCase().split(/[-_]/)[0].replace(/[^a-z0-9]/g, "");
@@ -154,9 +158,7 @@ function stereoFallbackLanguageKey(plan) {
 module.exports = {
   DEFAULT_NORMALIZE_ONLY_LANGUAGES,
   DEFAULT_STEREO_LANGUAGE_ORDER,
-  FALLBACK_TO_UNDETECTED_AUDIO_TOOLTIP,
-  NORMALIZE_ONLY_LANGUAGES_TOOLTIP,
-  REMOVE_OTHER_LANGUAGES_TOOLTIP,
+  languageInputTooltips,
   STEREO_LANGUAGE_ORDER_TOOLTIP,
   isUndetectedLanguage,
   normalizeOnlyLanguageOrder,

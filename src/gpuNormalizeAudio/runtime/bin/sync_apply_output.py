@@ -212,9 +212,15 @@ class ExactAsyncOutput:
             try:
                 fo.write_cuda_event_borrowed(cuda, self.cuda_context, event, pinned_view[:this_output_bytes], release)
             except BaseException:
-                release()
-                if event is not None and event.value:
-                    cuda.cuEventDestroy_v2(event)
+                try:
+                    if event is not None and event.value:
+                        chk(cuda.cuEventSynchronize(event), 'cuEventSynchronize(rejected output)')
+                finally:
+                    try:
+                        if event is not None and event.value:
+                            cuda.cuEventDestroy_v2(event)
+                    finally:
+                        release()
                 raise
             self.borrowed_writes += 1
             self.borrowed_bytes += this_output_bytes

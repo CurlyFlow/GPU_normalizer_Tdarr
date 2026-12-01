@@ -17,7 +17,8 @@ function inspectStoredAacWindows(file) {
       one(boxes(stsd.start + 8, stsd.end), 'mp4a');
       const stts = one(track.table, 'stts'), entries = Number(read(stts, stts.start + 4, 4));
       assert.deepEqual(full(stts), { version: 0, flags: 0 });
-      assert.ok(entries > 0 && entries <= 100000 && stts.start + 8 + 8 * entries === stts.end, 'Invalid audio duration table');
+      assert.ok(entries > 0 && entries <= 100000 && stts.start + 8 + 8 * entries === stts.end,
+        `Invalid audio duration table (track=${track.id}, entries=${entries}, bytes=${stts.end - stts.start})`);
       let samples = 0n, decode = 0n, firstDuration, lastDuration;
       const durationRuns = [];
       for (let index = 0; index < entries; index++) {

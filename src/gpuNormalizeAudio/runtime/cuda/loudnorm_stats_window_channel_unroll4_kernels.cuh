@@ -13,25 +13,7 @@ extern "C" __global__ void kweight_window_sums_f64_channel_unroll4_kernel(
 ) {
     const unsigned int c = blockIdx.x;
     if (c >= channels || threadIdx.x != 0) return;
-    int slot = -1;
-    if (channels == 4) {
-        if (c == 0) slot = 0;
-        else if (c == 1) slot = 1;
-        else if (c == 2) slot = 3;
-        else if (c == 3) slot = 4;
-    } else if (channels == 5) {
-        if (c == 0) slot = 0;
-        else if (c == 1) slot = 1;
-        else if (c == 2) slot = 2;
-        else if (c == 3) slot = 3;
-        else if (c == 4) slot = 4;
-    } else {
-        if (c == 0) slot = 0;
-        else if (c == 1) slot = 1;
-        else if (c == 2) slot = 2;
-        else if (c == 4) slot = 3;
-        else if (c == 5) slot = 4;
-    }
+    const int slot = ebur_channel_slot_dev(channels, c);
     if (slot < 0) {
         if (!peak_bits || frames_per_window == 0U) return;
         if (!LOUDNORM_EXACT_GENERIC_LIMITER && (global_frame_offset % frames_per_window) == 0U) {
@@ -121,7 +103,7 @@ extern "C" __global__ void kweight_window_sums_f64_channel_unroll4_kernel(
         sample_ptr += channels; \
     } while (0)
 
-    if (!LOUDNORM_EXACT_GENERIC_LIMITER && (channels == 6U || channels == 2U) && (global_frame_offset % frames_per_window) == 0U) {
+    if (!LOUDNORM_EXACT_GENERIC_LIMITER && (channels == 2U || (channels >= 6U && channels <= 8U)) && (global_frame_offset % frames_per_window) == 0U) {
         const unsigned int first_w = global_frame_offset / frames_per_window;
         const unsigned int local_windows = (frames + frames_per_window - 1U) / frames_per_window;
         for (unsigned int local_w = 0; local_w < local_windows; local_w++) {

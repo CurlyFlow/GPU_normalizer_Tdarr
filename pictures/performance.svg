@@ -1,38 +1,38 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="980" height="360" viewBox="0 0 980 360" role="img" aria-label="GPU Normalize Audio Performance vs Tdarr CPU Reference">
   <style>text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }</style>
   <rect width="980" height="360" rx="14" fill="#0b1120" stroke="#1e293b" stroke-width="1.5"/>
-  <text x="28" y="36" fill="#f8fafc" font-size="18" font-weight="700">GPU Normalize Audio v1.2.11 vs. Tdarr CPU Normalize Audio</text>
+  <text x="28" y="36" fill="#f8fafc" font-size="18" font-weight="700">GPU Normalize Audio v1.2.12 vs. Tdarr CPU Normalize Audio</text>
   <text x="28" y="56" fill="#94a3b8" font-size="12">Combined 5.1 + generated 2ch wall time (lower is faster) · i9-9900K @ 5 GHz CPU vs. GTX 1050 Ti GPU · 100% exact decoded parity</text>
   <rect x="28" y="68" width="12" height="10" rx="2" fill="#475569"/>
   <text x="46" y="77" fill="#94a3b8" font-size="11">Tdarr CPU Reference</text>
   <rect x="180" y="68" width="12" height="10" rx="2" fill="#10b981"/>
-  <text x="198" y="77" fill="#6ee7b7" font-size="11">GPU Normalize Audio v1.2.11</text>
+  <text x="198" y="77" fill="#6ee7b7" font-size="11">GPU Normalize Audio v1.2.12</text>
   <rect x="20" y="92" width="940" height="64" rx="8" fill="#111827" stroke="#1e293b"/>
   <text x="38" y="129" fill="#f8fafc" font-size="15" font-weight="700">60 min</text>
   <rect x="115" y="104" width="555" height="16" rx="4" fill="#475569"/>
-  <text x="678" y="116" fill="#94a3b8" font-size="11.5">CPU 1426.0s</text>
-  <rect x="115" y="126" width="114" height="18" rx="4" fill="#10b981"/>
-  <text x="237" y="139" fill="#6ee7b7" font-size="12" font-weight="700">GPU 292.4s</text>
+  <text x="678" y="116" fill="#94a3b8" font-size="11.5">CPU 1728.7s</text>
+  <rect x="115" y="126" width="140" height="18" rx="4" fill="#10b981"/>
+  <text x="263" y="139" fill="#6ee7b7" font-size="12" font-weight="700">GPU 436.6s</text>
   <rect x="802" y="105" width="144" height="38" rx="8" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
-  <text x="874" y="122" text-anchor="middle" fill="#a7f3d0" font-size="13.5" font-weight="700">4.876x vs CPU</text>
-  <text x="874" y="137" text-anchor="middle" fill="#6ee7b7" font-size="10.5">-26.8% vs prev · 100% parity</text>
+  <text x="874" y="122" text-anchor="middle" fill="#a7f3d0" font-size="13.5" font-weight="700">3.959x vs CPU</text>
+  <text x="874" y="137" text-anchor="middle" fill="#6ee7b7" font-size="10.5">9.3% vs prev · 100% parity</text>
   <rect x="20" y="166" width="940" height="64" rx="8" fill="#111827" stroke="#1e293b"/>
   <text x="38" y="203" fill="#f8fafc" font-size="15" font-weight="700">30 min</text>
-  <rect x="115" y="178" width="288" height="16" rx="4" fill="#475569"/>
-  <text x="411" y="190" fill="#94a3b8" font-size="11.5">CPU 738.9s</text>
-  <rect x="115" y="200" width="57" height="18" rx="4" fill="#10b981"/>
-  <text x="180" y="213" fill="#6ee7b7" font-size="12" font-weight="700">GPU 146.5s</text>
+  <rect x="115" y="178" width="265" height="16" rx="4" fill="#475569"/>
+  <text x="388" y="190" fill="#94a3b8" font-size="11.5">CPU 824.8s</text>
+  <rect x="115" y="200" width="53" height="18" rx="4" fill="#10b981"/>
+  <text x="176" y="213" fill="#6ee7b7" font-size="12" font-weight="700">GPU 165.6s</text>
   <rect x="802" y="179" width="144" height="38" rx="8" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
-  <text x="874" y="196" text-anchor="middle" fill="#a7f3d0" font-size="13.5" font-weight="700">5.045x vs CPU</text>
-  <text x="874" y="211" text-anchor="middle" fill="#6ee7b7" font-size="10.5">-27.8% vs prev · 100% parity</text>
+  <text x="874" y="196" text-anchor="middle" fill="#a7f3d0" font-size="13.5" font-weight="700">4.982x vs CPU</text>
+  <text x="874" y="211" text-anchor="middle" fill="#6ee7b7" font-size="10.5">-18.3% vs prev · 100% parity</text>
   <rect x="20" y="240" width="940" height="64" rx="8" fill="#111827" stroke="#1e293b"/>
   <text x="38" y="277" fill="#f8fafc" font-size="15" font-weight="700">10 min</text>
-  <rect x="115" y="252" width="95" height="16" rx="4" fill="#475569"/>
-  <text x="218" y="264" fill="#94a3b8" font-size="11.5">CPU 244.4s</text>
-  <rect x="115" y="274" width="21" height="18" rx="4" fill="#10b981"/>
-  <text x="144" y="287" fill="#6ee7b7" font-size="12" font-weight="700">GPU 53.2s</text>
+  <rect x="115" y="252" width="84" height="16" rx="4" fill="#475569"/>
+  <text x="207" y="264" fill="#94a3b8" font-size="11.5">CPU 262.8s</text>
+  <rect x="115" y="274" width="16" height="18" rx="4" fill="#10b981"/>
+  <text x="139" y="287" fill="#6ee7b7" font-size="12" font-weight="700">GPU 50.2s</text>
   <rect x="802" y="253" width="144" height="38" rx="8" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
-  <text x="874" y="270" text-anchor="middle" fill="#a7f3d0" font-size="13.5" font-weight="700">4.598x vs CPU</text>
-  <text x="874" y="285" text-anchor="middle" fill="#6ee7b7" font-size="10.5">-25.2% vs prev · 100% parity</text>
+  <text x="874" y="270" text-anchor="middle" fill="#a7f3d0" font-size="13.5" font-weight="700">5.237x vs CPU</text>
+  <text x="874" y="285" text-anchor="middle" fill="#6ee7b7" font-size="10.5">-29.4% vs prev · 100% parity</text>
   <text x="28" y="344" fill="#64748b" font-size="11">Auto-generated from README.md benchmark table via scripts/generate_pictures.js</text>
 </svg>

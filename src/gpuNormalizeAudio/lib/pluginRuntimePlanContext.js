@@ -10,6 +10,7 @@ const {
 const {
   createRuntimePlanBuilders,
 } = require("./runtimePlans");
+const { buildStereoLoudnormMeasure } = require("./stereoMeasurementCommand");
 
 function createAudioCommandHelpers({
   args,
@@ -29,7 +30,7 @@ function createAudioCommandHelpers({
   const loudnormFilter = () => `loudnorm=I=${targetI}:LRA=${targetLra}:TP=${targetTp}:print_format=json`;
   const loudnessSummary = (values) => `input ${loudnormNumber(values, "input_i").toFixed(2)} LUFS, true peak ${loudnormNumber(values, "input_tp").toFixed(2)} dBTP, target offset ${loudnormNumber(values, "target_offset").toFixed(2)} dB`;
   const skipMatchingOriginalAformat = envFlag("LOUDNORM_GPU_ORIGINAL_SKIP_MATCHING_AFORMAT", false);
-  const firstPassForceDynamic = envFlag("LOUDNORM_GPU_FIRST_PASS_FORCE_DYNAMIC", true);
+  const firstPassForceDynamic = envFlag("LOUDNORM_GPU_FIRST_PASS_FORCE_DYNAMIC");
   const forceLinearMode = envFlag("LOUDNORM_GPU_FORCE_LINEAR_MODE");
   const stereoFallbackSampleRate = Math.max(0, intNum(process.env.LOUDNORM_GPU_STEREO_FALLBACK_SAMPLE_RATE, 0));
   const originalSampleRate = Math.max(0, intNum(process.env.LOUDNORM_GPU_ORIGINAL_SAMPLE_RATE, 0));
@@ -80,13 +81,13 @@ function createAudioCommandHelpers({
     if (plan.sourceSampleRate === processingSampleRate) return processingSampleRate;
     return plan.sourceSampleRate;
   };
-  const encodeSampleRateArgsFor = (plan, values) => {
+  const encodeSampleRateArgsFor = (plan) => {
     if (forcedEncodeSampleRate > 0) return ["-ar", String(forcedEncodeSampleRate)];
     if (!plan.stereoFallback && originalEncodeSampleRate > 0) return ["-ar", String(originalEncodeSampleRate)];
     if (!plan.stereoFallback && originalSampleRate > 0) return ["-ar", String(originalSampleRate)];
     if (!plan.stereoFallback && plan.sourceSampleRate > 0 && originalSourceProcessRateEncodeDefault && originalSourceProcessRateOnly) return ["-ar", String(Math.min(sampleRate, 96000))];
     if (!plan.stereoFallback && plan.sourceSampleRate > 0 && originalSourceSampleRate) return ["-ar", String(plan.sourceSampleRate)];
-    if (!plan.stereoFallback && plan.sourceSampleRate > 0 && ffmpegLinearMode(values)) return ["-ar", String(plan.sourceSampleRate)];
+    // Default AAC negotiation follows the processing rate, including its native cap.
     return [];
   };
   const decodeAudioArgs = (plan) => {
@@ -105,7 +106,7 @@ function createAudioCommandHelpers({
     if (!gpuSwrDownsample96kEnabled || !plan || !values) return false;
     if (plan.rawInputFormat !== "f64le" || plan.rawGpuFormat !== "f64le") return false;
     if (processingSampleRateFor(plan, values) !== 192000) return false;
-    const encodeRateArgs = encodeSampleRateArgsFor(plan, values);
+    const encodeRateArgs = encodeSampleRateArgsFor(plan);
     return encodeRateArgs.length === 0 || (encodeRateArgs[0] === "-ar" && encodeRateArgs[1] === "96000");
   };
   const floatDecodeCodecs = new Set(["aac", "ac3", "eac3", "mp3", "opus", "vorbis", "wmav2", "pcm_f32le", "pcm_f32be"]);
@@ -136,24 +137,16 @@ function createAudioCommandHelpers({
   };
   const cpuLoudnormProgressArgs = (background) => (background && cpuLoudnormBackgroundNoProgress ? [] : ["-progress", "pipe:2"]);
   const maybeNiceCpuLoudnorm = (command) => niceCommand(command, cpuLoudnormNice);
-  const buildCpuLoudnormMeasure = (plan, opts = {}) => maybeNiceCpuLoudnorm([
+  const buildCpuLoudnormMeasure = (plan, opts = {}) => plan.stereoFallback
+    ? buildStereoLoudnormMeasure({ args, plan, filter: loudnormFilter(),
+      progressArgs: cpuLoudnormProgressArgs(opts.background === true), niceLevel: cpuLoudnormNice })
+    : maybeNiceCpuLoudnorm([
     q(args.ffmpegPath), "-hide_banner", "-nostats", "-nostdin", ...cpuLoudnormProgressArgs(opts.background === true), "-y", "-i", q(plan.sourceInput),
     "-map", `0:a:${plan.sourceAudioIdx}`, "-vn", "-sn", "-dn",
     "-af", q(cpuLoudnormFilter(plan)),
     "-c:a", "pcm_f32le",
     "-f", "null", (args.platform === "win32" ? "NUL" : "/dev/null"),
   ].join(" "));
-  const buildPairedCpuLoudnormMeasure = (plan, partner, opts = {}) => {
-    const originalPlan = plan.stereoFallback ? partner : plan;
-    const stereoPlan = plan.stereoFallback ? plan : partner;
-    const filterGraph = `[0:a:${originalPlan.sourceAudioIdx}]asplit=2[orig_in][stereo_in];[orig_in]${loudnormFilter()}[orig_out];[stereo_in]aformat=channel_layouts=stereo,${loudnormFilter()}[stereo_out]`;
-    return maybeNiceCpuLoudnorm([
-      q(args.ffmpegPath), "-hide_banner", "-nostats", "-nostdin", ...cpuLoudnormProgressArgs(opts.background === true), "-y", "-i", q(originalPlan.sourceInput),
-      "-filter_complex", q(filterGraph),
-      "-map", "[orig_out]", "-c:a", "pcm_f32le", "-f", "null", (args.platform === "win32" ? "NUL" : "/dev/null"),
-      "-map", "[stereo_out]", "-c:a", "pcm_f32le", "-f", "null", (args.platform === "win32" ? "NUL" : "/dev/null"),
-    ].join(" "));
-  };
 
   return {
     loudnormFilter,
@@ -174,7 +167,6 @@ function createAudioCommandHelpers({
     applyChunkMiBFor,
     cpuLoudnormProgressArgs,
     buildCpuLoudnormMeasure,
-    buildPairedCpuLoudnormMeasure,
   };
 }
 
@@ -214,7 +206,6 @@ function createPluginRuntimePlanContext({
     chunkMiBFor,
     applyChunkMiBFor,
     buildCpuLoudnormMeasure,
-    buildPairedCpuLoudnormMeasure,
   } = createAudioCommandHelpers({
     args,
     sampleRate,
@@ -233,7 +224,6 @@ function createPluginRuntimePlanContext({
   const {
     buildGpuFirstPassInputMeasure,
     buildGpuFirstPassMeasure,
-    buildRawSourcePortGpuPlan,
     buildStatsRuntimePlan,
     buildStreamingGpuPlan,
     buildPairedStreamingGpuPlan,
@@ -261,9 +251,7 @@ function createPluginRuntimePlanContext({
     buildCpuLoudnormMeasure,
     buildGpuFirstPassInputMeasure,
     buildGpuFirstPassMeasure,
-    buildPairedCpuLoudnormMeasure,
     buildPairedStreamingGpuPlan,
-    buildRawSourcePortGpuPlan,
     buildStatsRuntimePlan,
     buildStreamingGpuPlan,
     canSkipOriginalAformat,

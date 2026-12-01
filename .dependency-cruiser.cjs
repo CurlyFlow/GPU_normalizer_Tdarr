@@ -1,7 +1,15 @@
 "use strict";
 
+const outputDataLayer = "^src/gpuNormalizeAudio/lib/(audioChannelHelpers|audioInputDefaults|outputAudioSpecs|outputMux|outputValidation|commandRenderer|common)\\.js$";
+
 module.exports = {
   forbidden: [
+    {
+      name: "normalizer-must-not-import-helper-policy",
+      severity: "error",
+      from: { path: "^src/gpuNormalizeAudio/" },
+      to: { path: "^src/mediaPipelineHelper/" },
+    },
     {
       name: "no-circular-js-dependencies",
       severity: "error",
@@ -17,10 +25,10 @@ module.exports = {
     {
       name: "output-data-and-command-policy-stay-below-orchestration",
       severity: "error",
-      from: { path: "^src/gpuNormalizeAudio/lib/(audioChannelHelpers|outputAudioSpecs|outputMux|outputValidation|commandRenderer|common)\\.js$" },
+      from: { path: outputDataLayer },
       to: {
         path: "^src/gpuNormalizeAudio/lib/",
-        pathNot: "^src/gpuNormalizeAudio/lib/(audioChannelHelpers|outputAudioSpecs|outputMux|outputValidation|commandRenderer|common)\\.js$",
+        pathNot: outputDataLayer,
       },
     },
     {
@@ -42,6 +50,6 @@ module.exports = {
   options: {
     doNotFollow: { path: "node_modules" },
     exclude: "(^|/)runtime/",
-    moduleSystems: ["cjs"],
+    moduleSystems: ["cjs", "es6"],
   },
 };

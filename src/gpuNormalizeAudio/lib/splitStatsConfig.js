@@ -2,6 +2,7 @@
 
 const {
   envFlag,
+  intNum,
   num,
 } = require("./common");
 
@@ -32,7 +33,11 @@ function createSplitStatsConfig({
   const pairStereoFallbackSplitStatsStereoPrimary = pairStereoFallbackSplitStatsSingleRuntime && !pairStereoFallbackSplitStatsSinglePipe && envFlag("LOUDNORM_GPU_PAIR_FALLBACK_STATS_STEREO_PRIMARY");
   const pairStereoFallbackSplitStatsStdoutPrimary = pairStereoFallbackStatsStdoutPrimary(pairStereoFallbackSplitStats, pairStereoFallbackSplitStatsSinglePipe);
 
-  return {
+  return Object.freeze({
+    splitStatsFilterThreads: Math.max(0, Math.min(16, intNum(process.env.LOUDNORM_GPU_SPLIT_STATS_FILTER_THREADS, 0))),
+    originalSplitStatsNiceWhileCpu: Math.max(0, Math.min(19, intNum(process.env.LOUDNORM_GPU_ORIGINAL_SPLIT_STATS_NICE_WHILE_CPU, 0))),
+    logSplitStatsCommand: envFlag("LOUDNORM_GPU_LOG_SPLIT_STATS_COMMAND"),
+    pairedStatsBufferedDecodeMiB: Math.max(1, Math.min(2048, intNum(process.env.LOUDNORM_GPU_PAIR_FALLBACK_STATS_BUFFERED_DECODE_MIB, 256))),
     fuseOriginalMeasureStats,
     fuseStereoFallbackMeasureStats,
     pairStereoFallbackSplitStats,
@@ -48,7 +53,7 @@ function createSplitStatsConfig({
     splitPrefetchNextStats,
     splitPrefetchNextStatsAtProgress,
     splitPrefetchNextStatsDuringStats,
-  };
+  });
 }
 
 module.exports = {

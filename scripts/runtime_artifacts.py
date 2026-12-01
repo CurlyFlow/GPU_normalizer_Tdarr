@@ -4,18 +4,21 @@ from __future__ import annotations
 import argparse
 import ast
 from contextlib import contextmanager
+import errno
 import fcntl
 import hashlib
 import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from audio_clock_artifact import ARTIFACT as CLOCK_ARTIFACT, build_audio_clock, publish_build_manifest
 from aac_encode_artifact import ARTIFACT as AAC_MT_ARTIFACT, build_aac_encode_mt
+from native_build_inputs import admit_build_root
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -94,12 +97,54 @@ def temp_path_for(target: Path) -> Path:
     return Path(raw_path)
 
 
+def _lock_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 @contextmanager
 def artifact_lock():
-    ARTIFACT_LOCK.parent.mkdir(parents=True, exist_ok=True)
-    with ARTIFACT_LOCK.open('a+', encoding='utf-8') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
+    parent = ARTIFACT_LOCK.parent
+    if parent.resolve() != parent:
+        raise ValueError('Runtime artifact lock parent is not canonical')
+    admit_build_root(parent)
+    directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        directory_info = os.fstat(directory)
+        if directory_info.st_uid != os.geteuid() or directory_info.st_mode & 0o022:
+            raise ValueError('Runtime artifact lock parent is not safely owned')
+        descriptor = os.open(ARTIFACT_LOCK.name, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             0o600, dir_fd=directory)
+        try:
+            before = os.fstat(descriptor)
+            if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                    or before.st_uid != os.geteuid() or before.st_mode & 0o022):
+                raise ValueError('Runtime artifact lock is not a safely owned regular file')
+
+            def assert_current():
+                current_parent = parent.lstat()
+                if (parent.resolve(strict=True) != parent
+                        or (current_parent.st_dev, current_parent.st_ino, current_parent.st_mode, current_parent.st_uid)
+                        != (directory_info.st_dev, directory_info.st_ino, directory_info.st_mode, directory_info.st_uid)
+                        or _lock_stamp(os.stat(ARTIFACT_LOCK.name, dir_fd=directory, follow_symlinks=False))
+                        != _lock_stamp(before) or _lock_stamp(os.fstat(descriptor)) != _lock_stamp(before)):
+                    raise ValueError('Runtime artifact lock generation changed')
+
+            assert_current()
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                if error.errno not in (errno.EAGAIN, errno.EACCES):
+                    raise
+                print('ERR: runtime artifact build lock is busy', file=sys.stderr)
+                raise SystemExit(75) from None
+            assert_current()
+            yield
+            assert_current()
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(directory)
 
 
 def clean_stale(plugin_root: Path) -> None:

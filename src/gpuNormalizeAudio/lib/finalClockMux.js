@@ -12,32 +12,40 @@ const { audioPresentation } = require("./mediaAudioWindow");
 const { planAacClock, encodeClockPlan } = require("./audioClockPlan");
 const { sourceClockTickForPreparation } = require("./pipelinePreparationMap");
 const { snapshotCarrier } = require("./mediaTransportCarrier");
+const { ownProcessLifetime } = require("./ownedProcessLifetime");
 
 function runProcessAsync(executable, argv, timeoutMs = 900000) {
   return new Promise((resolve, reject) => {
     const child = spawn(executable, argv, { stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "", stderr = "", settled = false;
+    const lifetime = ownProcessLifetime(child);
+    let stdout = "", stderr = "", failure = null;
+    const stop = error => { failure ??= error; lifetime.stop(); };
     const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      child.kill("SIGKILL");
-      reject(new Error(`${path.basename(executable)} timed out`));
+      stop(new Error(`${path.basename(executable)} timed out`));
     }, timeoutMs);
-    child.stdout.on("data", chunk => { if (stdout.length < 4096) stdout += chunk.toString("utf8"); });
-    child.stderr.on("data", chunk => { if (stderr.length < 4096) stderr += chunk.toString("utf8"); });
+    child.stdout.on("data", chunk => { stdout += chunk.toString("utf8", 0, 4096).slice(0, 4096 - stdout.length); });
+    child.stderr.on("data", chunk => { stderr += chunk.toString("utf8", 0, 4096).slice(0, 4096 - stderr.length); });
+    child.stdout.on("error", stop);
+    child.stderr.on("error", stop);
     child.on("error", err => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(err);
+      failure ??= err;
+      lifetime.kill();
     });
-    child.on("close", (code, signal) => {
-      if (settled) return;
-      settled = true;
+    child.on("close", async (code, signal) => {
+      try { await lifetime.closed; } catch (error) { failure ??= error; }
       clearTimeout(timer);
+      if (failure) return reject(failure);
       resolve({ code, signal, stdout, stderr });
     });
   });
+}
+
+// Every started probe owns this shared scratch until settlement, even on failure.
+async function awaitMuxObservations(tasks) {
+  const results = await Promise.allSettled(tasks);
+  const failure = results.find(result => result.status === "rejected");
+  if (failure) throw failure.reason;
+  return results.map(result => result.value);
 }
 
 function buildAudioBundleArgs(audioSpecs, inputStreams, bundlePath) {
@@ -45,7 +53,7 @@ function buildAudioBundleArgs(audioSpecs, inputStreams, bundlePath) {
   for (const spec of audioSpecs) args.push("-i", spec.plan.normalizedAudio);
   audioSpecs.forEach((_, idx) => args.push("-map", `${idx}:a:0`));
   args.push("-c:a", "copy");
-  pushOutputAudioMetadata(args, audioSpecs, inputStreams);
+  pushOutputAudioMetadata(args, audioSpecs, inputStreams, "mp4");
   args.push("-movie_timescale", String(AAC_MOVIE_TIMESCALE), bundlePath);
   return args;
 }
@@ -95,7 +103,7 @@ async function tryDirectClockFinalMux({
     if (uniqueSourceIndices.some(idx => !sourceAudio[idx])) return { used: false };
 
     const bundlePath = path.join(workDir, "audio-bundle.mp4");
-    const probeSourceTask = Promise.all(uniqueSourceIndices.map(async idx => {
+    const probeSourceTask = awaitMuxObservations(uniqueSourceIndices.map(async idx => {
       const timeline = await probeAudioTimelineAsync(inputFile, idx, sourceAudio[idx], ffprobeExec, workDir, sourceTick);
       return [idx, timeline];
     }));
@@ -113,12 +121,12 @@ async function tryDirectClockFinalMux({
       if (presentation.tracks.length !== bundleAudio.length) {
         throw new Error("Audio bundle presentation track count mismatch");
       }
-      const timelines = await Promise.all(bundleAudio.map((stream, idx) =>
-        probeAudioTimelineAsync(bundlePath, idx, stream, ffprobeExec, workDir, null)));
+      const timelines = await awaitMuxObservations(bundleAudio.map(async (stream, idx) =>
+        await probeAudioTimelineAsync(bundlePath, idx, stream, ffprobeExec, workDir, null)));
       return { presentation, timelines };
     })();
 
-    const [sourceEntries, bundle] = await Promise.all([probeSourceTask, buildAndProbeBundleTask]);
+    const [sourceEntries, bundle] = await awaitMuxObservations([probeSourceTask, buildAndProbeBundleTask]);
     const sourceTimelines = new Map(sourceEntries);
     if (![...sourceTimelines.values()].some(timelineNeedsClockMux)) {
       return { used: false };

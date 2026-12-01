@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
+const { productSourceRoots } = require("./source-inventory.cjs");
 
 const repoRoot = path.resolve(__dirname, "..");
 const sourceRoot = process.env.QUALITY_SKIP_LOCAL_SOURCE === "1"
@@ -101,6 +102,21 @@ test("source lint rejects unresolved context fields and permits real Node global
   }
 });
 
+test("maintained ESM lint rejects unresolved names and permits Node builtins", () => {
+  const eslint = path.join(repoRoot, "node_modules/eslint/bin/eslint.js");
+  for (const file of ["tools/lintFixture.mjs", "scripts/lintFixture.mjs", "work/tdarr.d/lintFixture.mjs"]) {
+    for (const [input, expected] of [
+      ["export const value = missingOperationContext;", 1],
+      ["export const value = new URL('file:///'); clearTimeout(setTimeout(() => {}, 1));", 0],
+    ]) {
+      const result = spawnSync(process.execPath, [eslint, "--stdin", "--stdin-filename", file],
+        { cwd: repoRoot, input, encoding: "utf8", timeout: 10000 });
+      assert.equal(result.status, expected, `${file}: ${result.stdout}${result.stderr}`);
+      if (expected) assert.match(result.stdout, /no-undef/);
+    }
+  }
+});
+
 function filesBelow(root, extension) {
   if (!fs.existsSync(root)) return [];
   return fs.readdirSync(root, { recursive: true, withFileTypes: true })
@@ -126,7 +142,9 @@ test("every checked JavaScript tree is acyclic", () => {
       .map((entry) => ({ version: entry.name, dir: path.join(base, entry.name) }));
   }).sort((a, b) => a.version.localeCompare(b.version, undefined, { numeric: true }));
   const latestReleaseDir = candidates.at(-1)?.dir;
-  for (const root of [latestReleaseDir, sourceRoot].filter((dir) => dir && fs.existsSync(dir))) {
+  const currentRoots = process.env.QUALITY_SKIP_LOCAL_SOURCE === "1" ? []
+    : productSourceRoots.map(relative => path.join(repoRoot, relative));
+  for (const root of [latestReleaseDir, ...currentRoots].filter((dir) => dir && fs.existsSync(dir))) {
     const files = filesBelow(root, ".js");
     const graph = new Map(files.map((file) => [file, []]));
     for (const file of files) {
@@ -188,6 +206,8 @@ test("dependency owner rules reject reverse imports but allow shared policy", { 
   fs.mkdirSync(lib, { recursive: true });
   const cases = [
     ["outputMux", "pluginProcessingContext", "output-data-and-command-policy-stay-below-orchestration"],
+    ["outputMux", "audioInputDefaults", null],
+    ["audioInputDefaults", "pluginProcessingContext", "output-data-and-command-policy-stay-below-orchestration"],
     ["splitStatsCoordinator", "pairedApplyCoordinator", "stats-does-not-own-processing-or-publication"],
     ["pairedApplyCoordinator", "cpuLoudnormScheduler", "paired-apply-does-not-own-stats-scheduling"],
     ["pairedApplyMeasurement", "cpuLoudnormTelemetry", null],
@@ -210,6 +230,22 @@ test("dependency owner rules reject reverse imports but allow shared policy", { 
       fs.unlinkSync(ownerPath);
       fs.unlinkSync(dependencyPath);
     }
+    const helper = path.join(root, "src/mediaPipelineHelper/lib");
+    fs.mkdirSync(helper, { recursive: true });
+    fs.writeFileSync(path.join(lib, "sharedPolicy.js"), "module.exports = {};\n");
+    fs.writeFileSync(path.join(helper, "ordinaryPolicy.js"), "module.exports = require('../../gpuNormalizeAudio/lib/sharedPolicy');\n");
+    const owner = path.join(lib, "ordinaryConsumer.js");
+    fs.writeFileSync(owner, "module.exports = require('../../mediaPipelineHelper/lib/ordinaryPolicy');\n");
+    const inspect = () => spawnSync(process.execPath, [
+      path.join(repoRoot, "node_modules/dependency-cruiser/bin/dependency-cruise.mjs"),
+      "src", "--config", path.join(repoRoot, ".dependency-cruiser.cjs"), "--output-type", "err",
+    ], { cwd: root, encoding: "utf8", timeout: 15000 });
+    const rejected = inspect();
+    assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
+    assert.match(rejected.stdout + rejected.stderr, /normalizer-must-not-import-helper-policy/);
+    fs.unlinkSync(owner);
+    const accepted = inspect();
+    assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -232,6 +268,9 @@ test("source size gate checks explicit files and rejects missing inputs", { skip
     const oversized = run(file);
     assert.equal(oversized.status, 1);
     assert.match(oversized.stderr, /exceeds 1000/);
+    const launcher = path.join(root, "launcher");
+    fs.writeFileSync(launcher, "# fixture\n".repeat(1001));
+    assert.equal(run(launcher).status, 1, "Explicit extensionless launchers must obey the same size ceiling");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

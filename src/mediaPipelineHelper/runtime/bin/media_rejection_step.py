@@ -5,7 +5,7 @@ import time
 
 from media_download_rejection import failure_message, rejection_lease, request_key, source_identity
 from media_flow_authority import FlowAuthority, MEDIA_SUFFIXES
-from media_history_store import private_json, retain_private
+from media_private_state import private_json, retain_private
 from media_package_transaction import identity, sync_directory
 from media_decision_audit import (decision_evidence, retain_decision, assert_decision_source,
                                  retain_decision_result, read_decision)

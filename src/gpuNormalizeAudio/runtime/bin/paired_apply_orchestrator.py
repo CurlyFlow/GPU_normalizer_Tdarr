@@ -158,9 +158,10 @@ class PairedApplyOrchestrator:
             return self.topology_executor.run()
         finally:
             self.fd_plumbing.close_direct_mux_pipe_writes()
-            self.supervisor.terminate_all()
-            self.supervisor.close_all()
-            self.fifo_set.cleanup_pair()
+            try:
+                self.supervisor.close_all()
+            finally:
+                self.fifo_set.cleanup_pair()
 
 
 def main(argv=None):

@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const os = require('node:os');
-const { fileStamp } = require('./mediaEvidenceFiles');
+const { openEvidenceFile, assertStableEvidenceFile } = require('./mediaDigestCore');
 
 const IS_LITTLE_ENDIAN = os.endianness() === 'LE';
 
@@ -73,6 +73,9 @@ class PcmFingerprint {
     }
     this.samples += end / this.width;
     this.pending = Buffer.from(data.subarray(end));
+    // Optional diagnostic consumers may inspect these complete little-endian
+    // words now; this owner still controls alignment, counts, hash and finiteness.
+    return data.subarray(0, end);
   }
 
   finish() {
@@ -87,9 +90,12 @@ function compareRaw(srcCpuRaw, gpuRaw, opts = {}) {
   const started = Date.now(), format = opts.format || 'f32le', width = pcmBytes(format);
   const descriptors = [];
   try {
-    for (const file of [srcCpuRaw, gpuRaw]) descriptors.push(fs.openSync(file, 'r'));
-    const before = descriptors.map(fd => fs.fstatSync(fd, { bigint: true }));
-    if (before.some(stat => !stat.isFile() || stat.size > BigInt(Number.MAX_SAFE_INTEGER))) throw new Error('Invalid raw audio evidence');
+    const before = [];
+    for (const file of [srcCpuRaw, gpuRaw]) {
+      const admitted = openEvidenceFile(file, { maxBytes: Number.MAX_SAFE_INTEGER });
+      descriptors.push(admitted.fd);
+      before.push(admitted.before);
+    }
     const [bytesSrcCpu, bytesGpu] = before.map(stat => Number(stat.size));
     const totalBytes = Math.floor(Math.min(bytesSrcCpu, bytesGpu) / width) * width;
     const fingerprints = descriptors.map(() => new PcmFingerprint(format));
@@ -115,10 +121,7 @@ function compareRaw(srcCpuRaw, gpuRaw, opts = {}) {
       offset += want;
     }
     for (let index = 0; index < descriptors.length; index++) {
-      if (fileStamp(before[index]) !== fileStamp(fs.fstatSync(descriptors[index], { bigint: true }))
-          || fileStamp(before[index]) !== fileStamp(fs.statSync([srcCpuRaw, gpuRaw][index], { bigint: true }))) {
-        throw new Error('Raw audio changed during comparison');
-      }
+      assertStableEvidenceFile([srcCpuRaw, gpuRaw][index], descriptors[index], before[index]);
     }
     const evidence = fingerprints.map(value => value.finish());
     const actualHashes = evidence.map(value => value.sha256);

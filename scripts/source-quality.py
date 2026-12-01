@@ -9,7 +9,7 @@ import sys
 
 MAX_LINES = int(os.environ.get('SOURCE_QUALITY_MAX_LINES', '1000'))
 MAX_COMPLEXITY = int(os.environ.get('SOURCE_QUALITY_MAX_COMPLEXITY', '50'))
-TEXT_SUFFIXES = {'.c', '.cu', '.cuh', '.js', '.mjs', '.cjs', '.py', '.sh'}
+TEXT_SUFFIXES = {'.c', '.h', '.cu', '.cuh', '.js', '.mjs', '.cjs', '.py', '.sh'}
 
 
 def python_complexity(node: ast.AST) -> int:
@@ -55,7 +55,7 @@ def check_root(root: Path) -> list[str]:
     findings = []
     python_trees = {}
     candidates = [root] if root.is_file() else root.rglob('*')
-    for path in sorted(item for item in candidates if item.is_file() and item.suffix in TEXT_SUFFIXES):
+    for path in sorted(item for item in candidates if item.is_file() and (root.is_file() or item.suffix in TEXT_SUFFIXES)):
         try:
             text = path.read_text(encoding='utf-8')
         except UnicodeDecodeError:

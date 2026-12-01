@@ -5,6 +5,7 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const { intNum } = require("./common");
 const { sleep } = require("./shell");
+const { inputDefaults } = require("./audioInputDefaults");
 
 function tryAcquireSlot(args, base, slot, maxConcurrent, resource) {
   const file = `${base}.slot${slot}.flock`;
@@ -87,7 +88,8 @@ async function runResourceTask(args, resource, task) {
   if (!["cpu", "gpu"].includes(resource)) throw new Error("Unknown processing resource");
   const cpu = resource === "cpu";
   const base = cpu ? (args.inputs.cpuLockFile || "/tmp/opx_tdarr_cpu_processing.lock") : args.inputs.lockFile;
-  const limit = cpu ? args.inputs.maxConcurrentCpuJobs : args.inputs.maxConcurrentJobs;
+  const limit = cpu ? (args.inputs.maxConcurrentCpuJobs ?? inputDefaults.maxConcurrentCpuJobs)
+    : (args.inputs.maxConcurrentJobs ?? inputDefaults.maxConcurrentJobs);
   const release = await acquireConcurrencyLock(args, base, limit, cpu ? "CPU processing" : "GPU normalize");
   try { return await task(); } finally { release(); }
 }

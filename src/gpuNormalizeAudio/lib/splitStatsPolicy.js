@@ -12,8 +12,6 @@ function shouldDelayOriginalStatsForCpu(plan, canFuseAnyCpuLoudnormWithSplitStat
 
 function createSplitStatsPolicy({
   splitStatsConfig,
-  useGpuSourcePort,
-  useStreamingSourcePort,
   gpuFirstPassMeasure,
   fallbackPlans,
   audioPlans,
@@ -34,7 +32,6 @@ function createSplitStatsPolicy({
   const splitStatsKey = (plan, statsSampleRate) => `${plan.idx}:${plan.sourceIdx}:${plan.channels}:${statsSampleRate}`;
   const hasFallbackForPlan = (plan) => fallbackPlans.some((fallbackPlan) => fallbackPlan.sourceIdx === plan.sourceIdx);
   const canSplitStatsPlan = (plan) => {
-    if (!useGpuSourcePort || !useStreamingSourcePort) return false;
     if (plan.stereoFallback) return splitFallbackStatsEnabled && !gpuFirstPassMeasure;
     return !gpuFirstPassMeasure && splitOriginalStatsEnabled && hasFallbackForPlan(plan);
   };

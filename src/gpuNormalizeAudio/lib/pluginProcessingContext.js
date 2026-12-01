@@ -3,7 +3,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { intNum } = require("./common");
-const { renderShellCommand } = require("./commandRenderer");
 const { AAC_MOVIE_TIMESCALE, privateAacMovieArgs } = require("./outputAudioSpecs");
 const {
   createOutputFinalizer,
@@ -18,7 +17,6 @@ const {
 function logPluginDebugSummary({
   args,
   debugLogging,
-  useGpuSourcePort,
   workerType,
   requireGpuWorker,
   logDebugPlanSummary,
@@ -26,18 +24,15 @@ function logPluginDebugSummary({
   audioPlans,
   planLabelFor,
   stereoFallbackSourceExact,
-  useStreamingSourcePort,
 }) {
   if (!debugLogging) return;
-  args.jobLog(useGpuSourcePort
-    ? "Running GPU normalize: FFmpeg decode -> CUDA loudness/gain plan+apply -> FFmpeg encode/mux"
-    : "Running GPU normalize: FFmpeg decode -> source-core exact gains -> CUDA apply -> FFmpeg encode/mux");
+  args.jobLog("Running GPU normalize: FFmpeg decode -> CUDA loudness/gain plan+apply -> FFmpeg encode/mux");
   args.jobLog(`GPU normalize Tdarr worker: worker_type=${workerType || "unknown"} require_gpu_worker=${requireGpuWorker ? "true" : "false"}`);
   logDebugPlanSummary();
   if (processingPlans !== audioPlans) args.jobLog(`GPU normalize processing order: ${processingPlans.map(planLabelFor).join(" -> ")}`);
   if (stereoFallbackSourceExact) args.jobLog("GPU normalize stereo fallback source-exact path enabled");
   for (const plan of audioPlans) {
-    args.jobLog(`GPU normalize ${plan.sourceIdx}${plan.stereoFallback ? " stereo fallback" : ""}: estimated_raw_input_mib=${(plan.estimatedRawInputBytes / (1024 * 1024)).toFixed(1)} estimated_raw_output_mib=${(plan.estimatedRawOutputBytes / (1024 * 1024)).toFixed(1)} streaming_io=${useStreamingSourcePort ? "true" : "false"}`);
+    args.jobLog(`GPU normalize ${plan.sourceIdx}${plan.stereoFallback ? " stereo fallback" : ""}: estimated_raw_input_mib=${(plan.estimatedRawInputBytes / (1024 * 1024)).toFixed(1)} estimated_raw_output_mib=${(plan.estimatedRawOutputBytes / (1024 * 1024)).toFixed(1)} streaming_io=true`);
   }
 }
 
@@ -78,11 +73,15 @@ function createStreamingCommandBuilders({
     && fs.existsSync(aacEncodeMtBin);
   const aacEncodeMtThreadsOverride = intNum(process.env.LOUDNORM_GPU_AAC_ENCODE_MT_THREADS, 0);
   const aacEncodeMtSupportedRates = new Set([96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000]);
-  const aacEncodeMtSupportedLayouts = new Set(["", "stereo", "3.0", "4.0", "5.0", "5.0(side)", "5.1", "5.1(side)", "7.1", "7.1(wide)"]);
+  const aacEncodeMtSupportedLayouts = new Set([
+    "", "stereo", "3.0", "4.0", "5.0", "5.0(side)",
+    "5.1", "5.1(side)", "6.1", "6.1(back)", "6.1(front)",
+    "7.1", "7.1(wide)", "7.1(wide-side)",
+  ]);
   const buildStreamingEncodeCommand = (plan, values) => {
     const rawFmt = outputFormatFor(plan, values);
     const inArgs = inputAudioArgsFor(plan, values);
-    const outRateArgs = encodeSampleRateArgsFor(plan, values);
+    const outRateArgs = encodeSampleRateArgsFor(plan);
     if (aacEncodeMtAvailable && (rawFmt === "f32le" || rawFmt === "f64le")
         && /\.(?:m4a|mp4)$/i.test(String(plan.normalizedAudio || ""))
         && plan.channels >= 2 && plan.channels <= 16) {
@@ -121,62 +120,8 @@ function createStreamingCommandBuilders({
   };
 }
 
-function createCommandBuilders(model, runtimeContext) {
-  const { args } = model.core;
-  const { sourceCorePath, gpuApplyPath } = model.runtimeConfig.runtimePathConfig;
-  const { sampleRate, targetI, targetLra, targetTp, audioBitrate, encodeThreadArgs } = model.runtimeConfig.audioConfig;
-  const {
-    decodeAudioArgs, ingressSampleRateFor, processingSampleRateFor, rawInputAudioArgs,
-    streamingRawInputAudioArgs, streamingRawOutputFormatFor, usesGpuSwrUpsample48k,
-    encodeSampleRateArgsFor, applyChunkMiBFor,
-  } = runtimeContext;
-  const streamingBuilders = createStreamingCommandBuilders({
-    args,
-    audioBitrate,
-    decodeAudioArgs,
-    encodeSampleRateArgsFor,
-    encodeThreadArgs,
-    ingressSampleRateFor,
-    rawInputAudioArgs,
-    streamingRawInputAudioArgs,
-    streamingRawOutputFormatFor,
-    usesGpuSwrUpsample48k,
-  });
-
-  const buildRawDecodeCommand = (plan, values) => renderShellCommand([
-    args.ffmpegPath, "-hide_banner", "-nostats", "-nostdin", "-progress", "pipe:2", "-y", "-i", plan.sourceInput,
-    "-map", `0:a:${plan.sourceAudioIdx}`, "-vn", "-sn", "-dn", ...decodeAudioArgs(plan), "-ar", String(processingSampleRateFor(plan, values)), "-f", plan.rawInputFormat, plan.rawInput,
-  ]);
-
-  const buildSourceCoreGainsCommand = (plan) => renderShellCommand([
-    sourceCorePath, "--stream", plan.rawInput, "/dev/null", String(sampleRate), String(plan.channels), plan.gains, String(targetI), String(targetLra), String(targetTp),
-  ]);
-
-  const buildRawApplyCommand = (plan) => renderShellCommand([
-    gpuApplyPath, plan.rawInput, plan.gains, plan.rawGpu, "--chunk-mib", String(applyChunkMiBFor(plan)),
-  ]);
-
-  const buildRawEncodeCommand = (plan, values) => renderShellCommand([
-    args.ffmpegPath, "-hide_banner", "-nostats", "-nostdin", "-progress", "pipe:2", "-y", "-f", plan.rawGpuFormat, ...rawInputAudioArgs(plan, values),
-    "-i", plan.rawGpu, ...encodeSampleRateArgsFor(plan, values), ...encodeThreadArgs(plan), "-c:a", "aac", "-b:a", audioBitrate, ...privateAacMovieArgs(plan.normalizedAudio), plan.normalizedAudio,
-  ]);
-
-  return {
-    buildRawApplyCommand,
-    buildRawDecodeCommand,
-    buildRawEncodeCommand,
-    buildSourceCoreGainsCommand,
-    ...streamingBuilders,
-  };
-}
-
 function createStreamCommandInterface(model, runtimeContext, commandBuilders) {
   return {
-    buildRawApplyCommand: commandBuilders.buildRawApplyCommand,
-    buildRawDecodeCommand: commandBuilders.buildRawDecodeCommand,
-    buildRawEncodeCommand: commandBuilders.buildRawEncodeCommand,
-    buildRawSourcePortGpuPlan: runtimeContext.buildRawSourcePortGpuPlan,
-    buildSourceCoreGainsCommand: commandBuilders.buildSourceCoreGainsCommand,
     buildStreamingDecodeCommand: commandBuilders.buildStreamingDecodeCommand,
     buildStreamingEncodeCommand: commandBuilders.buildStreamingEncodeCommand,
     buildStreamingGpuPlan: runtimeContext.buildStreamingGpuPlan,
@@ -190,7 +135,7 @@ function createStreamCommandInterface(model, runtimeContext, commandBuilders) {
 
 function createStreamPipelineInterfaces({ model, runtimeContext, statsContext, commandBuilders }, pairedContext, outputContext) {
   const { core, preflight, planSetup, runtimeConfig } = model;
-  const { audioConfig, outputPathConfig, runtimePathConfig } = runtimeConfig;
+  const { audioConfig, outputPathConfig } = runtimeConfig;
   return {
     commands: createStreamCommandInterface(model, runtimeContext, commandBuilders),
     execution: {
@@ -201,8 +146,6 @@ function createStreamPipelineInterfaces({ model, runtimeContext, statsContext, c
       gpuFirstPassOriginalOnly: runtimeContext.gpuFirstPassOriginalOnly,
       maxGain: audioConfig.maxGain,
       targetI: audioConfig.targetI,
-      useGpuSourcePort: runtimePathConfig.useGpuSourcePort,
-      useStreamingSourcePort: audioConfig.useStreamingSourcePort,
     },
     output: {
       skipNormalization: outputContext.skipNormalization,
@@ -236,10 +179,18 @@ function createPluginProcessingContext(model, runtimeContext, statsContext) {
   const { args } = model.core;
   const { audioPlans, logDebugPlanSummary, muxWork, planLabelFor, stereoFallbackSourceExact } = model.planSetup;
   const { debugLogging, requireGpuWorker, workerType } = model.preflight;
-  const { useGpuSourcePort } = model.runtimeConfig.runtimePathConfig;
-  const { useStreamingSourcePort } = model.runtimeConfig.audioConfig;
+  const { audioBitrate, encodeThreadArgs } = model.runtimeConfig.audioConfig;
   const { processingPlans } = statsContext;
-  const commandBuilders = createCommandBuilders(model, runtimeContext);
+  const commandBuilders = createStreamingCommandBuilders({
+    args, audioBitrate, encodeThreadArgs,
+    decodeAudioArgs: runtimeContext.decodeAudioArgs,
+    encodeSampleRateArgsFor: runtimeContext.encodeSampleRateArgsFor,
+    ingressSampleRateFor: runtimeContext.ingressSampleRateFor,
+    rawInputAudioArgs: runtimeContext.rawInputAudioArgs,
+    streamingRawInputAudioArgs: runtimeContext.streamingRawInputAudioArgs,
+    streamingRawOutputFormatFor: runtimeContext.streamingRawOutputFormatFor,
+    usesGpuSwrUpsample48k: runtimeContext.usesGpuSwrUpsample48k,
+  });
   const processingContext = { model, runtimeContext, statsContext, commandBuilders };
   const pairedContext = createPairedApplyCoordinator(processingContext);
   const outputContext = createOutputFinalizer(processingContext);
@@ -250,7 +201,6 @@ function createPluginProcessingContext(model, runtimeContext, statsContext) {
   logPluginDebugSummary({
     args,
     debugLogging,
-    useGpuSourcePort,
     workerType,
     requireGpuWorker,
     logDebugPlanSummary,
@@ -258,7 +208,6 @@ function createPluginProcessingContext(model, runtimeContext, statsContext) {
     audioPlans,
     planLabelFor,
     stereoFallbackSourceExact,
-    useStreamingSourcePort,
   });
 
   return {
@@ -271,4 +220,5 @@ function createPluginProcessingContext(model, runtimeContext, statsContext) {
 
 module.exports = {
   createPluginProcessingContext,
+  createStreamingCommandBuilders,
 };

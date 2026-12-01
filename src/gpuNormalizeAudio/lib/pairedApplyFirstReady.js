@@ -3,6 +3,7 @@
 const {
   runFirstReadyApplyPlan,
 } = require("./pairedApplyFirstReadyPlan");
+const { runLimitedParallel } = require("./runtimeExecution");
 
 async function runFirstReadyPairedApply({
   args,
@@ -25,28 +26,27 @@ async function runFirstReadyPairedApply({
 }) {
   if (persistentStatsToApply) {
     args.jobLog("GPU normalize paired apply persistent-runtime scout enabled; waiting for both gain gates before per-stream stats+apply.");
-    const readyPlans = await Promise.all([
+    const prepTasks = [
       fallbackPrepPromise.then((prep) => ({ plan: fallbackPlan, prep })),
       originalPrepPromise.then((prep) => ({ plan: originalPlan, prep })),
-    ]);
-    const applyPromises = readyPlans.map((ready) => ready.prep.skipReason
+    ];
+    const readyPlans = await runLimitedParallel(prepTasks, prepTasks.length, task => task);
+    await runLimitedParallel(readyPlans, readyPlans.length, async (ready) => ready.prep.skipReason
       ? skipNormalization(ready.plan, ready.prep.skipReason) : runFirstReadyApplyPlan({
-      args,
-      debugLogging,
+        args,
+        debugLogging,
         plan: ready.plan,
         prep: ready.prep,
         niceLevel: ready.plan.stereoFallback ? stereoNice : originalNice,
         progressBase,
-      buildStreamingDecodeCommand,
-      buildStreamingEncodeCommand,
-      buildStreamingGpuPlan,
-      persistentStatsToApply,
-      wrapRuntimeProfile,
-      runShell,
-      updateProgress,
-    }));
-    for (const applyPromise of applyPromises) applyPromise.catch(() => {});
-    await Promise.all(applyPromises);
+        buildStreamingDecodeCommand,
+        buildStreamingEncodeCommand,
+        buildStreamingGpuPlan,
+        persistentStatsToApply,
+        wrapRuntimeProfile,
+        runShell,
+        updateProgress,
+      }));
     return { completed: true };
   }
 
@@ -73,8 +73,7 @@ async function runFirstReadyPairedApply({
     startWhenReady(fallbackPlan, fallbackPrepPromise),
     startWhenReady(originalPlan, originalPrepPromise),
   ];
-  for (const applyPromise of applyPromises) applyPromise.catch(() => {});
-  await Promise.all(applyPromises);
+  await runLimitedParallel(applyPromises, applyPromises.length, task => task);
   return { completed: true };
 }
 

@@ -28,7 +28,7 @@ def safe_skip_chunk_bytes(ctx, state):
         and not cfg.exact.exact_profile_counts
         and not cfg.exact.exact_use_prefilled_output
         and not cfg.source.source_exact_precompute
-        and ctx.args.channels == 6
+        and ctx.args.channels in (6, 7, 8)
         and ctx.args.output_format == 'f64le'
         and state.frame_offset > 0
         and state.frame_offset < state.exact_prefinal_frames

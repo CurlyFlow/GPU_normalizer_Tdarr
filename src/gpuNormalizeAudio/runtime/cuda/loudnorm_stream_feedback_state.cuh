@@ -225,7 +225,7 @@ extern "C" __device__ void add_feedback_output_dev(
     double *out_window_sum,
     unsigned int *out_window_count
 ) {
-    if (!LOUDNORM_EXACT_GENERIC_LIMITER && channels == 6U) {
+    if (!LOUDNORM_EXACT_GENERIC_LIMITER && channels >= 6U && channels <= 8U) {
         double out_window_sum_work = *out_window_sum;
         unsigned int out_window_count_work = *out_window_count;
         unsigned int output_window_index_work = feedback_output_window_index_dev(output_frame_offset, out_window_count_work, frames_per_window);
@@ -254,7 +254,7 @@ extern "C" __device__ void add_feedback_output_dev(
         double s43 = out_states[19];
         for (unsigned int n = 0; n < nb_samples; n++) {
             double frame_sum = 0.0;
-            const unsigned long long output_index = ((unsigned long long)(output_frame_offset + n) * 6ULL);
+            const unsigned long long output_index = ((unsigned long long)(output_frame_offset + n) * (unsigned long long)channels);
             double x = output[output_index + 0];
             double v0 = kweight_v0_rn_dev(x, a, s00, s01, s02, s03);
             double y = kweight_y_rn_dev(b, v0, s00, s01, s02, s03);

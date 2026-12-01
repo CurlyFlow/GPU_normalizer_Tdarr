@@ -9,9 +9,10 @@ import os
 from pathlib import Path
 import stat
 
-from media_history_store import canonical_root, private_json, retain_private
+from media_history_store import canonical_root
+from media_private_state import private_json, retain_private
 from media_package_transaction import component, move_exclusive, sync_directory
-from tdarr_media_names import path_identity
+from media_file_observation import path_identity
 
 
 def _path(value):

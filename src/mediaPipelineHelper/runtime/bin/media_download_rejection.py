@@ -7,7 +7,8 @@ from contextlib import contextmanager
 from pathlib import Path
 import stat
 
-from media_history_store import private_json, retain_private, publication_record_digest, verify_committed
+from media_history_store import publication_record_digest, verify_committed
+from media_private_state import private_json, retain_private
 
 
 IDENTITY = ('nzo_id', 'name', 'category', 'storage')

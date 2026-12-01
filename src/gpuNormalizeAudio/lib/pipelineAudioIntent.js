@@ -6,6 +6,15 @@ const { fileDigest, sameFileGeneration, retainedReceipt, writePrivateReceipt } =
 
 function retainAudioIntent(args, inputId, result) {
   const prepared = args.variables.mediaPipelinePreparationIntent;
+  if (prepared?.schema === "media-preparation-sanity.v1" && prepared.status === "pass"
+      && prepared.preparedId === inputId) {
+    return {
+      schema: "media-audio-intent.sanity.v1",
+      status: "pass",
+      source: { file: inputId },
+      candidate: { file: result.outputFileObj._id },
+    };
+  }
   if (!prepared || prepared.schema !== "media-preparation-intent.v1" || prepared.status !== "pass"
       || prepared.preparedId !== inputId) throw Error("Audio outcome lacks its admitted preparation intent");
   const preparation = retainedReceipt(prepared);

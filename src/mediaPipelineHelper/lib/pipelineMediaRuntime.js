@@ -4,11 +4,10 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const { randomUUID } = require("node:crypto");
 const { spawn } = require("node:child_process");
+const { ownProcessLifetime } = require("./ownedProcessLifetime");
 const { runTerminalWorker } = require("./pipelineTerminalWorker");
 const { mediaTools } = require("./mediaTools");
-const { verifyPreparationEvidence } = require("./pipelinePreparationEvidence");
-const { verifyVideoInWorker } = require("./pipelineVideoWorker");
-const { retainPreparationIntent } = require("./pipelinePreparationIntent");
+const { verifyMediaSanity } = require("./mediaSanityProbe");
 const { verifyFinish } = require("./pipelineFinish");
 const { retainedReceipt } = require("./mediaEvidenceFiles");
 const { inspectMedia } = require("./mediaSourceProbe");
@@ -43,15 +42,21 @@ async function readableInput(args) {
     const child = spawn(mediaTools(args).ffmpeg, ["-hide_banner", "-v", "error", "-nostdin", "-threads", "1",
       "-fflags", "+genpts", "-err_detect", "ignore_err", "-i", args.inputFileObj._id,
       "-map", "0:v:0?", "-map", "0:a:0?", "-t", "1", "-frames:v", "1", "-f", "null", "-"],
-    { stdio: ["ignore", "ignore", "pipe"] });
+    { detached: process.platform !== "win32", stdio: ["ignore", "ignore", "pipe"] });
+    const lifetime = ownProcessLifetime(child, { group: true });
     let diagnostic = "";
-    let expired = false;
-    const timer = setTimeout(() => { expired = true; child.kill("SIGKILL"); }, 60000);
-    child.stderr.on("data", data => { diagnostic = (diagnostic + data.toString()).slice(-16384); });
-    child.on("error", () => { clearTimeout(timer); reject(new Error("FFmpeg input reader could not start")); });
+    let expired = false, failed = false, startFailed = false;
+    const stop = () => { failed = true; lifetime.stop(); };
+    const timer = setTimeout(() => { expired = true; stop(); }, 60000);
+    child.stderr.on("data", data => { if (!failed) diagnostic = (diagnostic + data.toString()).slice(-16384); });
+    child.stderr.on("error", stop);
+    child.on("error", () => { startFailed = true; stop(); });
     child.on("close", async (code, signal) => {
+      try { if ((await lifetime.closed).liveDescendant) failed = true; }
+      catch { failed = true; }
       clearTimeout(timer);
-      if (expired || signal || code === null) return reject(new Error("FFmpeg input readability was not established"));
+      if (startFailed) return reject(new Error("FFmpeg input reader could not start"));
+      if (failed || expired || signal || code === null) return reject(new Error("FFmpeg input readability was not established"));
       try {
         const after = await fs.lstat(file, { bigint: true });
         if (fields.some((field, index) => String(after[field]) !== fileIdentity[index])) {
@@ -67,21 +72,29 @@ async function readableInput(args) {
 async function probeWorkingFile(file, previous, ffprobe = "ffprobe") {
   const metadata = await new Promise((resolve, reject) => {
     const child = spawn(ffprobe, ["-v", "error", "-show_streams", "-show_format", "-of", "json", file],
-      { stdio: ["ignore", "pipe", "pipe"] });
+      { detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+    const lifetime = ownProcessLifetime(child, { group: true });
     let output = "";
-    let failed = false;
-    const stop = () => { failed = true; child.kill("SIGKILL"); };
+    let failed = false, startFailed = false;
+    const stop = () => { failed = true; lifetime.stop(); };
     const timer = setTimeout(stop, 60000);
     child.stdout.on("data", (data) => {
-      output += data.toString();
-      if (Buffer.byteLength(output) > 4194304) stop();
+      if (failed) return;
+      const text = data.toString();
+      if (Buffer.byteLength(output) + Buffer.byteLength(text) > 4194304) { stop(); return; }
+      output += text;
     });
+    child.stdout.on("error", stop);
     // Warnings do not invalidate readable streams. Drain without retaining
     // unbounded diagnostics; exit status, JSON and the deadline own admission.
     child.stderr.resume();
-    child.on("error", () => { clearTimeout(timer); reject(new Error("Working media probe could not start")); });
-    child.on("close", (code) => {
+    child.stderr.on("error", stop);
+    child.on("error", () => { startFailed = true; stop(); });
+    child.on("close", async (code) => {
+      try { if ((await lifetime.closed).liveDescendant) failed = true; }
+      catch { failed = true; }
       clearTimeout(timer);
+      if (startFailed) return reject(new Error("Working media probe could not start"));
       if (failed || code !== 0) return reject(probeFailure(
         `Media could not be read by FFprobe (${failed ? "deadline/output bound" : `exit ${code}`}); original retained`,
         failed ? "MEDIA_PROBE_BOUND" : "MEDIA_PROBE_UNREADABLE",
@@ -118,10 +131,37 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
     probe: (file, previous) => probeWorkingFile(file, previous, tools.ffprobe),
     readableInput,
     verifyFinish: (args, settings) => verifyFinish(args, settings, getPluginWorkDir(args), tools),
-    async verifyPreparation(args, settings) {
+    async verifyPreparation(args) {
       try {
-        const proof = await verifyPreparationEvidence(args, getPluginWorkDir(args));
-        retainPreparationIntent(args, settings, getPluginWorkDir(args));
+        const originalId = args.originalLibraryFile._id;
+        const preparedId = args.inputFileObj._id;
+        const expectsAudio = Boolean(
+          args.variables?.mediaPipelinePreparation?.streams?.some(stream => stream.type === "audio"),
+        );
+        const sanity = verifyMediaSanity({
+          file: preparedId,
+          referenceFile: originalId,
+          ffprobePath: tools.ffprobe,
+          requireVideo: true,
+          requireAudio: expectsAudio,
+        });
+        const proof = {
+          schema: "media-preparation-sanity.v1",
+          status: "pass",
+          originalId,
+          preparedId,
+          sanity,
+        };
+        args.variables = {
+          ...args.variables,
+          mediaPipelinePreparationEvidence: proof,
+          mediaPipelinePreparationIntent: {
+            schema: "media-preparation-sanity.v1",
+            status: "pass",
+            originalId,
+            preparedId,
+          },
+        };
         return proof;
       } catch (error) {
         error.code = "MEDIA_PREPARATION_HELD";
@@ -129,16 +169,16 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
         throw error;
       }
     },
-    async verifyVideo(args, output, settings, sidecars, encoder) {
+    async verifyVideo(args, output) {
       try {
-        const receipt = await verifyVideoInWorker({ sourceFile: args.inputFileObj._id, candidateFile: output._id,
-          directory: getPluginWorkDir(args), settings: { videoPreset: settings.videoPreset, videoQuality: settings.videoQuality },
-          sidecars, encoder: encoder ? { encoder: encoder.encoder, outputArgs: encoder.outputArgs || [] } : null,
-          ffmpegPath: tools.ffmpeg, ffprobePath: tools.ffprobe },
-        { onProgress: () => args.jobLog("Final video verification is still running; original remains unchanged.") });
-        args.variables.mediaPipelineVideo = [...(args.variables.mediaPipelineVideo || []), receipt];
-        if (receipt.status !== "pass") throw Error(`Video stage held: ${receipt.errors.slice(0, 3).join("; ")}`);
-        return receipt.output.file === output._id ? output : await probeWorkingFile(receipt.output.file, output, tools.ffprobe);
+        verifyMediaSanity({
+          file: output._id,
+          referenceFile: args.inputFileObj._id,
+          ffprobePath: tools.ffprobe,
+          requireVideo: true,
+          requireAudio: true,
+        });
+        return output;
       } catch (error) {
         error.code = "MEDIA_VIDEO_HELD";
         error.preserveMediaEvidence = true;

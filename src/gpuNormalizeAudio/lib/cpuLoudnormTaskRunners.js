@@ -14,8 +14,6 @@ function createCpuLoudnormTaskRunners({
   buildCpuLoudnormMeasure,
   buildGpuFirstPassInputMeasure,
   buildGpuFirstPassMeasure,
-  buildPairedCpuLoudnormMeasure,
-  cpuLoudnormKey,
   cpuLoudnormMeasurementStore,
   gpuFirstPassAudit,
   loudnessSummary,
@@ -52,16 +50,13 @@ function createCpuLoudnormTaskRunners({
     return task;
   };
   const {
-    startPairedCpuLoudnormTask,
     startSingleCpuLoudnormTask,
   } = createCpuLoudnormMeasureTaskRunners({
     args,
     debugLogging,
     backgroundCpuGroup,
     buildCpuLoudnormMeasure,
-    buildPairedCpuLoudnormMeasure,
     compareGpuFirstPassValues,
-    cpuLoudnormKey,
     cpuLoudnormMeasurementStore,
     gpuFirstPassAudit,
     loudnessSummary,
@@ -72,7 +67,6 @@ function createCpuLoudnormTaskRunners({
 
   return {
     startGpuFirstPassTask,
-    startPairedCpuLoudnormTask,
     startSingleCpuLoudnormTask,
   };
 }

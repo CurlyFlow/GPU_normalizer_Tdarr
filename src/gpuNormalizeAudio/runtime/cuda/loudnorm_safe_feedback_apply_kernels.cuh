@@ -35,7 +35,7 @@ extern "C" __global__ void safe_feedback_apply6_f64_kernel(
     unsigned int source_faithful_stereo
 ) {
     const unsigned int c = threadIdx.x;
-    if (blockIdx.x != 0 || (channels != 6U && channels != 2U) || c >= channels) return;
+    if (blockIdx.x != 0 || (channels != 2U && (channels < 6U || channels > 8U)) || c >= channels) return;
     const int source_precomputed = (source_faithful_stereo >= 2U && channels == 2U && source_channel_sums);
     const double weights[21] = {
         0.0019290645132252328,
@@ -64,7 +64,7 @@ extern "C" __global__ void safe_feedback_apply6_f64_kernel(
     double *out_short_ring = state_d + FB_D_OUT_SHORT_RING;
     double *delta = state_d + FB_D_DELTA;
     double *out_states = state_d + FB_D_OUT_STATES;
-    const int parallel_r128_out_feedback = ((source_faithful_stereo & 2048U) != 0U) && output_window_sums && !output_metric_state_i && channels == 6U;
+    const int parallel_r128_out_feedback = ((source_faithful_stereo & 2048U) != 0U) && output_window_sums && !output_metric_state_i && channels >= 6U && channels <= 8U;
     const int slot = ebur_channel_slot_dev(channels, c);
     const double weight = slot >= 0 ? ebur_slot_weight_dev(slot) : 0.0;
     const unsigned int state_base = slot >= 0 ? (unsigned int)slot * 4U : 0U;

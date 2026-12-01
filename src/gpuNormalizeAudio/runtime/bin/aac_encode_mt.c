@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,22 +17,21 @@
 #include "libavutil/opt.h"
 #include "libavutil/samplefmt.h"
 
-static int64_t parse_bitrate(const char *raw) {
-    if (!raw || !*raw) return -1;
+static int64_t parse_number(const char *raw, int64_t minimum, int64_t maximum, int suffix) {
+    if (!raw || !isdigit((unsigned char)*raw)) return -1;
     char *end = NULL;
     errno = 0;
     int64_t val = strtoll(raw, &end, 10);
-    if (errno || end == raw || val <= 0) return -1;
-    if (*end == 'k' || *end == 'K') {
-        if (end[1] != '\0') return -1;
-        return val * 1000LL;
+    if (errno || end == raw || val < minimum) return -1;
+    int64_t multiplier = 1;
+    if (*end) {
+        if (!suffix || end[1] != '\0') return -1;
+        if (*end == 'k' || *end == 'K') multiplier = 1000;
+        else if (*end == 'm' || *end == 'M') multiplier = 1000000;
+        else return -1;
     }
-    if (*end == 'm' || *end == 'M') {
-        if (end[1] != '\0') return -1;
-        return val * 1000000LL;
-    }
-    if (*end != '\0') return -1;
-    return val;
+    if (val > maximum / multiplier) return -1;
+    return val * multiplier;
 }
 
 static int read_full(int fd, uint8_t *buf, size_t max_bytes, size_t *out_bytes) {
@@ -97,20 +97,21 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "-of") && i + 1 < argc) out_fmt_str = argv[++i];
         else if (!strcmp(argv[i], "-i") && i + 1 < argc) in_path = argv[++i];
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) out_path = argv[++i];
-        else if (!strcmp(argv[i], "-ar") && i + 1 < argc) in_rate = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "-out_ar") && i + 1 < argc) out_rate = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "-ac") && i + 1 < argc) channels = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-ar") && i + 1 < argc) in_rate = (int)parse_number(argv[++i], 1, INT_MAX, 0);
+        else if (!strcmp(argv[i], "-out_ar") && i + 1 < argc) out_rate = (int)parse_number(argv[++i], 1, INT_MAX, 0);
+        else if (!strcmp(argv[i], "-ac") && i + 1 < argc) channels = (int)parse_number(argv[++i], 1, 16, 0);
         else if (!strcmp(argv[i], "-channel_layout") && i + 1 < argc) ch_layout_str = argv[++i];
-        else if (!strcmp(argv[i], "-b") && i + 1 < argc) bitrate = parse_bitrate(argv[++i]);
-        else if (!strcmp(argv[i], "-movie_timescale") && i + 1 < argc) movie_timescale = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "-threads") && i + 1 < argc) threads = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-b") && i + 1 < argc) bitrate = parse_number(argv[++i], 1, INT64_MAX, 1);
+        else if (!strcmp(argv[i], "-movie_timescale") && i + 1 < argc) movie_timescale = (int)parse_number(argv[++i], 0, INT_MAX, 0);
+        else if (!strcmp(argv[i], "-threads") && i + 1 < argc) threads = (int)parse_number(argv[++i], 1, INT_MAX, 0);
         else if (!strcmp(argv[i], "-bitexact")) bitexact = 1;
         else {
             fprintf(stderr, "aac_encode_mt: unknown arg %s\n", argv[i]);
             return 2;
         }
     }
-    if (!out_path || in_rate <= 0 || channels <= 0 || channels > 16 || bitrate <= 0) {
+    if (!out_path || in_rate <= 0 || out_rate < 0 || channels <= 0 || bitrate <= 0
+        || movie_timescale < 0 || threads <= 0) {
         fprintf(stderr, "aac_encode_mt: invalid args\n");
         return 2;
     }
@@ -158,8 +159,10 @@ int main(int argc, char **argv) {
     enc->sample_fmt = AV_SAMPLE_FMT_FLTP;
     enc->bit_rate = bitrate;
     enc->time_base = (AVRational){1, out_rate};
-    if (threads > 1)
-        av_opt_set_int(enc->priv_data, "aac_mt_threads", threads, 0);
+    if (threads > 1 && av_opt_set_int(enc->priv_data, "aac_mt_threads", threads, 0) < 0) {
+        fprintf(stderr, "aac_encode_mt: invalid thread count\n");
+        return 2;
+    }
     if (ofmt->oformat->flags & AVFMT_GLOBALHEADER)
         enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     if (bitexact) {
@@ -239,7 +242,7 @@ int main(int argc, char **argv) {
 
         if (nb_in > 0) {
             int max_out = swr_get_out_samples(swr, nb_in);
-            if (fifo_len + max_out > fifo_cap) {
+            if (max_out < 0 || max_out > fifo_cap - fifo_len) {
                 fprintf(stderr, "aac_encode_mt: fifo overflow\n");
                 rc = 1; break;
             }
@@ -272,7 +275,13 @@ int main(int argc, char **argv) {
         if (carry > 0 && nb_in > 0) {
             memmove(in_buf, in_buf + (size_t)nb_in * stride, carry);
         }
-        if (got == 0) break;
+        if (got == 0) {
+            if (carry) {
+                fprintf(stderr, "aac_encode_mt: incomplete PCM frame\n");
+                rc = 1;
+            }
+            break;
+        }
     }
 
     if (!rc) {
@@ -281,7 +290,12 @@ int main(int argc, char **argv) {
             uint8_t *out_ptrs[16];
             for (int c = 0; c < channels; c++) out_ptrs[c] = (uint8_t *)(fifo[c] + fifo_len);
             int conv = swr_convert(swr, out_ptrs, max_out, NULL, 0);
-            if (conv <= 0) break;
+            if (conv < 0) {
+                fprintf(stderr, "aac_encode_mt: resampler flush failed\n");
+                rc = 1;
+                break;
+            }
+            if (conv == 0) break;
             fifo_len += conv;
             int consumed = 0;
             while (fifo_len - consumed >= frame_size) {

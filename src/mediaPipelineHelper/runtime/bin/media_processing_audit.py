@@ -4,7 +4,8 @@ from pathlib import Path
 from media_decision_audit import (decision_evidence, retain_decision, retain_decision_result,
                                  assert_decision_source, read_decision)
 from media_flow_authority import FlowAuthority
-from media_history_store import private_json, committed_publication_for_file, finished_media_digest
+from media_history_store import committed_publication_for_file, finished_media_digest
+from media_private_state import private_json
 
 
 def processing_audit(request, read_staged, *, min_file_size_bytes=0):

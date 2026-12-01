@@ -20,7 +20,7 @@ extern "C" __global__ void kweight_window_q_kernel(
         if (end > frames) end = frames;
         const unsigned int global_w = global_window_offset + local_w;
         const unsigned long long q_base = ((unsigned long long)global_w * channels + c) * 4ULL;
-        const int mapped_unused = (channels == 6 && c == 3);
+        const int mapped_unused = ebur_channel_slot_dev(channels, c) < 0;
         double v1 = 0.0;
         double v2 = 0.0;
         double v3 = 0.0;
@@ -64,16 +64,15 @@ extern "C" __global__ void kweight_window_sums_kernel(
     for (unsigned int pair = blockIdx.x * blockDim.x + threadIdx.x; pair < pairs; pair += stride) {
         const unsigned int local_w = pair / channels;
         const unsigned int c = pair - local_w * channels;
-        const int mapped_unused = (channels == 6 && c == 3);
-        if (mapped_unused) continue;
+        const int slot = ebur_channel_slot_dev(channels, c);
+        if (slot < 0) continue;
         const unsigned int start = local_w * frames_per_window;
         if (start >= frames) continue;
         unsigned int end = start + frames_per_window;
         if (end > frames) end = frames;
         const unsigned int global_w = global_window_offset + local_w;
         const unsigned long long state_base = ((unsigned long long)global_w * channels + c) * 4ULL;
-        double weight = 1.0;
-        if (channels == 6 && c >= 4) weight = 1.41;
+        const double weight = ebur_slot_weight_dev(slot);
         double v1 = start_states[state_base + 0];
         double v2 = start_states[state_base + 1];
         double v3 = start_states[state_base + 2];
@@ -116,7 +115,7 @@ extern "C" __global__ void kweight_window_q_f64_kernel(
         if (end > frames) end = frames;
         const unsigned int global_w = global_window_offset + local_w;
         const unsigned long long q_base = ((unsigned long long)global_w * channels + c) * 4ULL;
-        const int mapped_unused = (channels == 6 && c == 3);
+        const int mapped_unused = ebur_channel_slot_dev(channels, c) < 0;
         double v1 = 0.0;
         double v2 = 0.0;
         double v3 = 0.0;
@@ -159,25 +158,7 @@ extern "C" __global__ void kweight_window_q_f64_no_peaks_kernel(
     for (unsigned int pair = blockIdx.x * blockDim.x + threadIdx.x; pair < pairs; pair += stride) {
         const unsigned int local_w = pair / channels;
         const unsigned int c = pair - local_w * channels;
-        int slot = -1;
-        if (channels == 4U) {
-            if (c == 0U) slot = 0;
-            else if (c == 1U) slot = 1;
-            else if (c == 2U) slot = 3;
-            else if (c == 3U) slot = 4;
-        } else if (channels == 5U) {
-            if (c == 0U) slot = 0;
-            else if (c == 1U) slot = 1;
-            else if (c == 2U) slot = 2;
-            else if (c == 3U) slot = 3;
-            else if (c == 4U) slot = 4;
-        } else {
-            if (c == 0U) slot = 0;
-            else if (c == 1U) slot = 1;
-            else if (c == 2U) slot = 2;
-            else if (c == 4U) slot = 3;
-            else if (c == 5U) slot = 4;
-        }
+        const int slot = ebur_channel_slot_dev(channels, c);
         if (slot < 0) continue;
         const unsigned int start = local_w * frames_per_window;
         if (start >= frames) continue;
@@ -238,25 +219,7 @@ extern "C" __global__ void kweight_window_sums_f64_kernel(
         for (unsigned int i = start; i < end; i++) {
             double frame_sum = 0.0;
             for (unsigned int c = 0; c < channels && c < 16U; c++) {
-                int slot = -1;
-                if (channels == 4) {
-                    if (c == 0) slot = 0;
-                    else if (c == 1) slot = 1;
-                    else if (c == 2) slot = 3;
-                    else if (c == 3) slot = 4;
-                } else if (channels == 5) {
-                    if (c == 0) slot = 0;
-                    else if (c == 1) slot = 1;
-                    else if (c == 2) slot = 2;
-                    else if (c == 3) slot = 3;
-                    else if (c == 4) slot = 4;
-                } else {
-                    if (c == 0) slot = 0;
-                    else if (c == 1) slot = 1;
-                    else if (c == 2) slot = 2;
-                    else if (c == 4) slot = 3;
-                    else if (c == 5) slot = 4;
-                }
+                const int slot = ebur_channel_slot_dev(channels, c);
                 if (slot < 0) continue;
                 const double x = input[(unsigned long long)i * channels + c];
                 const double v0 = kweight_v0_rn_dev(x, a, v1s[c], v2s[c], v3s[c], v4s[c]);

@@ -13,30 +13,28 @@ const {
   stereoFallbackLanguageOrder,
 } = require("./audioLanguageOrder");
 const fs = require("fs");
+const { inputDefaults } = require("./audioInputDefaults");
 
-function createPluginAudioConfig({
-  args,
-  useGpuSourcePort,
-}) {
+function createPluginAudioConfig({ args }) {
   const defaultChunkMiB = String(process.env.LOUDNORM_GPU_CHUNK_MIB || "1").trim() || "1";
   const stereoFallbackChunkMiB = String(process.env.LOUDNORM_GPU_STEREO_FALLBACK_CHUNK_MIB || "").trim();
   const stereoFallbackApplyChunkMiB = String(process.env.LOUDNORM_GPU_STEREO_FALLBACK_APPLY_CHUNK_MIB || "").trim();
   const originalApplyChunkMiB = String(process.env.LOUDNORM_GPU_ORIGINAL_APPLY_CHUNK_MIB || "2").trim();
 
-  const sampleRate = intNum(args.inputs.sampleRate, 192000);
+  const sampleRate = intNum(args.inputs.sampleRate, inputDefaults.sampleRate);
   const encodeSampleRateInput = String(args.inputs.encodeSampleRate || "").trim();
   const forcedEncodeSampleRate = encodeSampleRateInput ? intNum(encodeSampleRateInput, sampleRate) : 0;
-  const targetI = num(args.inputs.i, -18.0);
-  const targetLra = num(args.inputs.lra, 7.0);
-  const targetTp = num(args.inputs.tp, -2.0);
-  const maxGain = num(args.inputs.maxGain, 15);
-  const ensureStereo = boolInput(args.inputs.ensureStereo, true);
-  const stereoFallbackFirstOnly = boolInput(args.inputs.stereoFallbackFirstOnly, true);
+  const targetI = num(args.inputs.i, Number(inputDefaults.i));
+  const targetLra = num(args.inputs.lra, Number(inputDefaults.lra));
+  const targetTp = num(args.inputs.tp, Number(inputDefaults.tp));
+  const maxGain = num(args.inputs.maxGain, Number(inputDefaults.maxGain));
+  const ensureStereo = boolInput(args.inputs.ensureStereo, inputDefaults.ensureStereo);
+  const stereoFallbackFirstOnly = boolInput(args.inputs.stereoFallbackFirstOnly, inputDefaults.stereoFallbackFirstOnly);
   const stereoLanguageOrder = stereoFallbackLanguageOrder(args.inputs.stereoFallbackOrder);
   const normalizeOnlyLanguages = normalizeOnlyLanguageOrder(args.inputs.normalizeOnlyLanguages);
-  const removeOtherLanguages = boolInput(args.inputs.removeOtherLanguages, false);
-  const fallbackToUndetectedAudio = boolInput(args.inputs.fallbackToUndetectedAudio, true);
-  const audioBitrate = String(args.inputs.audioBitrate || "192k").replace(/[^0-9kKmM]/g, "") || "192k";
+  const removeOtherLanguages = boolInput(args.inputs.removeOtherLanguages, inputDefaults.removeOtherLanguages);
+  const fallbackToUndetectedAudio = boolInput(args.inputs.fallbackToUndetectedAudio, inputDefaults.fallbackToUndetectedAudio);
+  const audioBitrate = String(args.inputs.audioBitrate || inputDefaults.audioBitrate).replace(/[^0-9kKmM]/g, "") || inputDefaults.audioBitrate;
   const encodeThreadsInput = String(process.env.LOUDNORM_GPU_ENCODE_THREADS || "2").trim();
   const originalEncodeThreadsInput = process.env.LOUDNORM_GPU_ORIGINAL_ENCODE_THREADS;
   const stereoFallbackEncodeThreadsInput = process.env.LOUDNORM_GPU_STEREO_FALLBACK_ENCODE_THREADS ?? "1";
@@ -48,11 +46,10 @@ function createPluginAudioConfig({
     if (!threadInput) return [];
     return ["-threads", String(Math.max(0, Math.min(64, intNum(threadInput, 0))))];
   };
-  const gpuInputFormat = useGpuSourcePort ? "f64le" : "f32le";
-  const gpuInputExt = useGpuSourcePort ? "f64" : "f32";
-  const gpuOutputFormat = useGpuSourcePort ? "f64le" : "f32le";
-  const gpuOutputExt = useGpuSourcePort ? "f64" : "f32";
-  const useStreamingSourcePort = useGpuSourcePort;
+  const gpuInputFormat = "f64le";
+  const gpuInputExt = "f64";
+  const gpuOutputFormat = "f64le";
+  const gpuOutputExt = "f64";
 
   return {
     audioBitrate,
@@ -77,7 +74,6 @@ function createPluginAudioConfig({
     targetI,
     targetLra,
     targetTp,
-    useStreamingSourcePort,
   };
 }
 
@@ -96,49 +92,25 @@ function ensureReadableRuntime(label, path) {
   }
 }
 
-function ensureExecutableRuntime(label, path) {
-  if (!fs.existsSync(path)) throw missingRuntime(label, path);
-  try {
-    fs.accessSync(path, fs.constants.X_OK);
-    return;
-  } catch (_) {
-    // Tdarr/plugin extraction can drop executable bits even when the release package has them.
-  }
-  try {
-    const stat = fs.statSync(path);
-    if (!stat.isFile()) throw new Error(`${label} is not a file: ${path}`);
-    fs.chmodSync(path, stat.mode | 0o111);
-    fs.accessSync(path, fs.constants.X_OK);
-  } catch (err) {
-    throw new Error(`${label} is not executable: ${path}. Tdarr may have installed the runtime helper without executable permissions; fix the helper permissions or reinstall the plugin package. ${err.message}`);
-  }
+function sourcePortPlannerMode(value) {
+  const plannerMode = String(value || "gpuSourcePort").trim();
+  if (plannerMode !== "gpuSourcePort") throw new Error("Unsupported planner mode; GPU Normalize Audio requires gpuSourcePort.");
+  return plannerMode;
 }
 
 function createRuntimePathConfig({ args, runtimeBin }) {
-  const plannerMode = String(args.inputs.plannerMode || "gpuSourcePort").trim();
-  const useGpuSourcePort = plannerMode === "gpuSourcePort";
-  const sourceCorePath = String(args.inputs.sourceCorePath || `${runtimeBin}/loudnorm-source-cpu`).trim();
+  sourcePortPlannerMode(args.inputs.plannerMode);
   const gpuPlanCorePath = String(args.inputs.gpuPlanCorePath || `${runtimeBin}/loudnorm-gpu-source-port`).trim();
-  const gpuApplyPath = String(args.inputs.gpuApplyPath || `${runtimeBin}/gpu-apply-sample-gains`).trim();
   const pythonPath = String(process.env.PYTHON || "python3").trim() || "python3";
   const gpuPlanCoreCommand = () => {
     ensureReadableRuntime("GPU plan core", gpuPlanCorePath);
     return [pythonPath, "-X", "faulthandler", gpuPlanCorePath];
   };
 
-  if (useGpuSourcePort) {
-    ensureReadableRuntime("GPU plan core", gpuPlanCorePath);
-  } else {
-    ensureExecutableRuntime("Source core", sourceCorePath);
-    ensureExecutableRuntime("GPU apply", gpuApplyPath);
-  }
+  ensureReadableRuntime("GPU plan core", gpuPlanCorePath);
 
   return {
-    gpuApplyPath,
     gpuPlanCoreCommand,
-    pythonPath,
-    sourceCorePath,
-    useGpuSourcePort,
   };
 }
 
@@ -161,7 +133,7 @@ function createOutputPathConfig({
     base,
     container,
     // Codec compatibility can target a later remux without changing this package's container.
-    audioCompatibilityContainer: boolInput(args.inputs.mp4CompatibleAudio, false) ? "mp4" : container,
+    audioCompatibilityContainer: boolInput(args.inputs.mp4CompatibleAudio, inputDefaults.mp4CompatibleAudio) ? "mp4" : container,
     durationSeconds,
     outputFilePath,
     runId,
@@ -173,15 +145,12 @@ function createOutputPathConfig({
 function createRuntimeFeatureConfig({
   args,
   durationSeconds,
-  useGpuSourcePort,
-  useStreamingSourcePort,
 }) {
-  const pairCpuLoudnormMeasure = envFlag("LOUDNORM_GPU_PAIR_CPU_LOUDNORM_MEASURE", false);
   const gpuFirstPassMinSeconds = Math.max(0, Math.min(86400, intNum(process.env.LOUDNORM_GPU_FIRST_PASS_MIN_SECONDS, 120)));
   const gpuFirstPassDefault = Number(durationSeconds) >= gpuFirstPassMinSeconds;
-  const gpuFirstPassMeasure = useGpuSourcePort && useStreamingSourcePort && args.platform !== "win32" && envFlag("LOUDNORM_GPU_FIRST_PASS_MEASURE", gpuFirstPassDefault);
+  const gpuFirstPassMeasure = args.platform !== "win32" && envFlag("LOUDNORM_GPU_FIRST_PASS_MEASURE", gpuFirstPassDefault);
   const gpuFirstPassOriginalOnly = gpuFirstPassMeasure && envFlag("LOUDNORM_GPU_FIRST_PASS_ORIGINAL_ONLY", true);
-  const gpuFirstPassAudit = useGpuSourcePort && useStreamingSourcePort && args.platform !== "win32" && !gpuFirstPassMeasure && envFlag("LOUDNORM_GPU_FIRST_PASS_AUDIT");
+  const gpuFirstPassAudit = args.platform !== "win32" && !gpuFirstPassMeasure && envFlag("LOUDNORM_GPU_FIRST_PASS_AUDIT");
   const cpuLoudnormNice = args.platform !== "win32" ? Math.max(0, Math.min(19, intNum(process.env.LOUDNORM_GPU_CPU_LOUDNORM_NICE, 0))) : 0;
 
   return {
@@ -190,7 +159,6 @@ function createRuntimeFeatureConfig({
     gpuFirstPassMeasure,
     gpuFirstPassOriginalOnly,
     gpuFirstPassMinSeconds,
-    pairCpuLoudnormMeasure,
   };
 }
 
@@ -218,12 +186,8 @@ function createPluginRuntimeConfig({
   getPluginWorkDir,
 }) {
   const runtimePathConfig = createRuntimePathConfig({ args, runtimeBin });
-  const {
-    useGpuSourcePort,
-  } = runtimePathConfig;
   const audioConfig = createPluginAudioConfig({
     args,
-    useGpuSourcePort,
   });
   const outputPathConfig = createOutputPathConfig({
     args,
@@ -234,8 +198,6 @@ function createPluginRuntimeConfig({
   const featureConfig = createRuntimeFeatureConfig({
     args,
     durationSeconds: outputPathConfig.durationSeconds,
-    useGpuSourcePort,
-    useStreamingSourcePort: audioConfig.useStreamingSourcePort,
   });
   const diagnosticsConfig = createDiagnosticsConfig({
     workDir: outputPathConfig.workDir,
@@ -252,5 +214,7 @@ function createPluginRuntimeConfig({
 
 module.exports = {
   createPluginAudioConfig,
+  createPluginAudioConfig,
   createPluginRuntimeConfig,
+  sourcePortPlannerMode,
 };

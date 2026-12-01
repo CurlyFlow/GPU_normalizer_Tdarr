@@ -1,6 +1,12 @@
 "use strict";
 
+const path = require("node:path");
+const { installedArtifactVersion } = require("./common");
 const { canonicalMp4Language } = require("./mediaMetadataEvidence");
+
+function installedHelperVersion() {
+  return installedArtifactVersion(path.resolve(__dirname, ".."));
+}
 
 // Direct-Play target video codecs for Plex MP4 publication: HEVC (`hvc1`) and
 // AV1 (`av01`, including 10-bit HDR10 / Dolby Vision Profile 10) stay copied;
@@ -62,7 +68,12 @@ function pushCanonicalMp4StreamLanguageArgs(outputs, streams) {
 function pushPlexFinalMp4Flags(outputs) {
   // Place `moov` before `mdat` (`+faststart`) for instant Plex Direct Play start
   // over network/VFS mounts while preserving custom metadata tags and DV/HDR atoms.
-  outputs.push("-movflags", "+faststart", "-movflags", "+use_metadata_tags", "-strict", "-2");
+  outputs.push(
+    "-movflags", "+faststart",
+    "-movflags", "+use_metadata_tags",
+    "-metadata", `media_pipeline_version=${installedHelperVersion()}`,
+    "-strict", "-2",
+  );
 }
 
 module.exports = {

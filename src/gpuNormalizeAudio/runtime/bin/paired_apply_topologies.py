@@ -54,9 +54,9 @@ class PairedApplyTopologyExecutor:
             self.supervisor.terminate_process(runtime_proc)
             if direct_mux_proc is not None:
                 self.supervisor.terminate_process(direct_mux_proc)
-            self.supervisor.wait_silent(runtime_proc)
+            runtime_proc.wait()
             if direct_mux_proc is not None:
-                self.supervisor.wait_silent(direct_mux_proc)
+                direct_mux_proc.wait()
             return ffmpeg_code
 
         runtime_wait_start_ns = self.now_ns()
@@ -69,7 +69,7 @@ class PairedApplyTopologyExecutor:
             direct_mux_wait_start_ns = self.now_ns()
             if runtime_code != 0:
                 self.supervisor.terminate_process(direct_mux_proc)
-                self.supervisor.wait_silent(direct_mux_proc)
+                direct_mux_proc.wait()
                 mux_code = 0
             else:
                 mux_code = direct_mux_proc.wait()
@@ -109,7 +109,7 @@ class PairedApplyTopologyExecutor:
             for proc in relays.values():
                 self.supervisor.terminate_process(proc)
             for _, proc in runtimes.values():
-                self.supervisor.wait_silent(proc)
+                proc.wait()
             return ffmpeg_code
 
         fallback_start_ns, fallback_proc = runtimes['fallback']
@@ -131,7 +131,7 @@ class PairedApplyTopologyExecutor:
             direct_mux_wait_start_ns = self.now_ns()
             if fallback_code != 0 or original_code != 0:
                 self.supervisor.terminate_process(direct_mux_proc)
-                self.supervisor.wait_silent(direct_mux_proc)
+                direct_mux_proc.wait()
             else:
                 mux_code = direct_mux_proc.wait()
             self.emit_profile('paired_apply_shell_direct_mux', direct_mux_start_ns, exit_code=mux_code)

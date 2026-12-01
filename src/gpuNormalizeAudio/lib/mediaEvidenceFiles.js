@@ -5,10 +5,12 @@ const crypto = require("node:crypto");
 const path = require("node:path");
 const { StringDecoder } = require("node:string_decoder");
 const { Worker } = require("node:worker_threads");
-const { fileStamp, fileDigest } = require("./mediaDigestCore");
+const { promisify } = require("node:util");
+const { fileStamp, fileDigest, openEvidenceFile, assertStableEvidenceFile, readEvidenceBuffer } = require("./mediaDigestCore");
 require("./mediaDigestWorker");
 
 const WORKER_DIGEST_MIN_BYTES = 8 * 1024 * 1024;
+const readAsync = promisify(fs.read);
 
 function fileDigestInWorker(file) {
   return new Promise((resolve, reject) => {
@@ -26,38 +28,33 @@ function fileDigestInWorker(file) {
 }
 
 async function fileDigestAsync(file) {
-  const probe = await fs.promises.stat(file, { bigint: true });
+  const probe = await fs.promises.lstat(file, { bigint: true });
   if (!probe.isFile()) throw new Error("Evidence input is not a regular file");
   if (probe.size >= BigInt(WORKER_DIGEST_MIN_BYTES)) {
     return await fileDigestInWorker(file);
   }
-  const handle = await fs.promises.open(file, 'r');
+  const { fd, before } = openEvidenceFile(file);
   try {
-    const before = await handle.stat({ bigint: true });
-    if (!before.isFile()) throw new Error('Evidence input is not a regular file');
     const hash = crypto.createHash('sha256'), buffer = Buffer.allocUnsafe(1024 * 1024);
     let bytes = 0;
     while (true) {
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      const { bytesRead } = await readAsync(fd, buffer, 0, buffer.length, null);
       if (bytesRead <= 0) break;
       hash.update(buffer.subarray(0, bytesRead));
       bytes += bytesRead;
     }
-    const [afterFd, afterPath] = await Promise.all([handle.stat({ bigint: true }), fs.promises.stat(file, { bigint: true })]);
-    if (fileStamp(before) !== fileStamp(afterFd) || fileStamp(before) !== fileStamp(afterPath) || BigInt(bytes) !== before.size) {
-      throw new Error('Evidence input changed during hashing');
-    }
+    assertStableEvidenceFile(file, fd, before, bytes);
     return { sha256: hash.digest('hex'), bytes, stamp: fileStamp(before) };
   } finally {
-    await handle.close();
+    fs.closeSync(fd);
   }
 }
 
 function* readEvidenceLines(file) {
-  const fd = fs.openSync(file, 'r');
+  const { fd, before } = openEvidenceFile(file, { maxBytes: 4 * 1024 * 1024 * 1024 });
   try {
-    const size = fs.fstatSync(fd).size;
-    if (size <= 0 || size > 4 * 1024 * 1024 * 1024) throw new Error('Packet evidence is empty or exceeds4GiB');
+    const size = Number(before.size);
+    if (size <= 0) throw new Error('Packet evidence is empty or exceeds4GiB');
     const buffer = Buffer.allocUnsafe(64 * 1024), decoder = new StringDecoder('utf8');
     let pending = '', bytes = 0, read;
     while ((read = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
@@ -75,6 +72,7 @@ function* readEvidenceLines(file) {
     }
     pending += decoder.end();
     if (bytes !== size) throw new Error('Incomplete packet evidence read');
+    assertStableEvidenceFile(file, fd, before, bytes);
     if (pending) yield pending.replace(/\r$/, '');
   } finally {
     fs.closeSync(fd);
@@ -89,15 +87,19 @@ function sameFileGeneration(expected, actual, renamed = false) {
       : expected.stamp === actual.stamp);
 }
 
+function receiptEvidence(file) {
+  const { data, identity } = readEvidenceBuffer(file, { maxBytes: 4 * 1024 * 1024, privateFile: true });
+  const value = JSON.parse(data.toString("utf8"));
+  if (value?.receiptPath !== file) throw Error("Media receipt path differs from its private retained evidence");
+  return { value, identity };
+}
+
 function retainedReceipt(value) {
-  const file = value?.receiptPath;
-  const info = fs.lstatSync(file);
-  if (!info.isFile() || info.nlink !== 1 || info.uid !== process.geteuid()
-      || (info.mode & 0o077) || info.size > 4 * 1024 * 1024 || fs.realpathSync(file) !== file
-      || JSON.stringify(JSON.parse(fs.readFileSync(file, "utf8"))) !== JSON.stringify(value)) {
+  const file = value?.receiptPath, actual = receiptEvidence(file);
+  if (JSON.stringify(actual.value) !== JSON.stringify(value)) {
     throw Error("Media receipt differs from its private retained evidence");
   }
-  return { file, identity: fileDigest(file) };
+  return { file, identity: actual.identity };
 }
 
 function writePrivateReceipt(root, prefix, value) {
@@ -115,16 +117,12 @@ function writePrivateReceipt(root, prefix, value) {
 }
 
 function readRetainedReceipt(binding) {
-  if (!binding || Object.keys(binding).sort().join() !== "file,identity"
-      || !sameFileGeneration(binding.identity, fileDigest(binding.file))) throw Error("Retained receipt generation changed");
-  const info = fs.lstatSync(binding.file);
-  if (info.size > 4 * 1024 * 1024) throw Error("Retained receipt exceeds its bound");
-  const value = JSON.parse(fs.readFileSync(binding.file, "utf8"));
-  const actual = retainedReceipt(value);
-  if (actual.file !== binding.file || !sameFileGeneration(binding.identity, actual.identity)) {
+  if (!binding || Object.keys(binding).sort().join() !== "file,identity") throw Error("Retained receipt generation changed");
+  const actual = receiptEvidence(binding.file);
+  if (!sameFileGeneration(binding.identity, actual.identity)) {
     throw Error("Retained receipt changed while reading");
   }
-  return value;
+  return actual.value;
 }
 
 module.exports = { fileStamp, fileDigest, fileDigestAsync, readEvidenceLines, sameFileGeneration, retainedReceipt, writePrivateReceipt, readRetainedReceipt };

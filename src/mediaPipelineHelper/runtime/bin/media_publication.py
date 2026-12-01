@@ -4,7 +4,7 @@ import copy
 from pathlib import Path
 
 from media_package_transaction import publish_package
-from media_history_store import verify_committed
+from media_history_store import retain_committed
 from tdarr_media_names import package_identity, process
 
 
@@ -108,7 +108,7 @@ def publish_finished_media(file, staging_root, completed_root, journal, file_obj
         # Full byte verification belongs to the long-running terminal job, never
         # to a SAB API poll. Consumers see the new path only after this receipt.
         lease.assert_owner()
-        if not verify_committed(Path(plan['journal']).with_suffix('.plan'), plan):
+        if not retain_committed(Path(plan['journal']).with_suffix('.plan'), plan):
             raise ValueError('Committed media lacks independent publication proof')
         lease.assert_owner()
         return result

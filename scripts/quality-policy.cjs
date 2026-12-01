@@ -1,0 +1,117 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const { productSourceRoots, maintainedToolingFiles } = require("./source-inventory.cjs");
+
+function filesIn(root, directory, pattern) {
+  const location = path.join(root, directory);
+  if (!fs.existsSync(location)) return [];
+  return fs.readdirSync(location, { withFileTypes: true }).filter(entry => pattern.test(entry.name))
+    .map(entry => {
+      if (!entry.isFile()) throw Error(`Quality input is not a regular file: ${directory}/${entry.name}`);
+      return path.posix.join(directory, entry.name);
+    }).sort();
+}
+
+function latestReleaseRoot(root) {
+  const releases = ["LocalFlowPlugins", "CommunityFlowPlugins"].flatMap(family => {
+    const relative = `FlowPlugins/${family}/audio/gpuNormalizeAudio`;
+    if (!fs.existsSync(path.join(root, relative))) return [];
+    return fs.readdirSync(path.join(root, relative), { withFileTypes: true })
+      .filter(entry => entry.isDirectory()).map(entry => `${relative}/${entry.name}`);
+  }).sort((a, b) => path.basename(a).localeCompare(path.basename(b), undefined, { numeric: true }));
+  if (!releases.length) throw Error("No tracked GPU Normalize Audio release snapshot found.");
+  return releases.at(-1);
+}
+
+function buildQualityTasks(root, { skipLocal = false } = {}) {
+  const exists = relative => fs.existsSync(path.join(root, relative));
+  const release = latestReleaseRoot(root);
+  const products = skipLocal ? [] : productSourceRoots.filter(exists);
+  const tooling = maintainedToolingFiles(root).filter(file => /\.(?:js|mjs|cjs|py|c|h|cc|cpp|cu|cuh|sh)$/.test(file)
+    || path.extname(file) === "");
+  const javascript = tooling.filter(file => /\.(?:js|mjs|cjs)$/.test(file)
+    && file !== "tools/fabrik/_runner.mjs");
+  const maintained = [...products, ...tooling];
+  const tasks = [];
+  const add = (id, family, command, args, env = {}) => tasks.push({ id, family, command, args, env, needs: [] });
+  const bin = name => path.join(root, "node_modules", ".bin", name);
+  const jsTargets = [release, ...products, ...javascript];
+  add("lint", "lint", bin("eslint"), jsTargets);
+  add("structure-release", "source-policy", "python3", ["scripts/source-quality.py", release],
+    { SOURCE_QUALITY_MAX_LINES: "1500", SOURCE_QUALITY_MAX_COMPLEXITY: "150" });
+  add("structure-maintained", "source-policy", "python3", ["scripts/source-quality.py", ...maintained,
+    ...["install.sh", "work/tdarr-owner"].filter(exists)]);
+  const arch = (id, targets) => add(id, "architecture", bin("depcruise"),
+    [...targets, "--config", ".dependency-cruiser.cjs", "--output-type", "err"]);
+  arch("architecture-release", [release]);
+  if (products.length) arch("architecture-products", products);
+  if (javascript.length) arch("architecture-operators", javascript);
+  const clones = (id, targets, formats, lines, tokens, extra = []) => add(id, "duplication", bin("jscpd"),
+    [...targets, "--no-gitignore", "--format", formats, "--min-lines", String(lines), "--min-tokens", String(tokens),
+      "--threshold", "0", "--noTips", ...extra]);
+  for (const [id, roots] of [["release", [release]], ["products", products]]) {
+    if (!roots.length) continue;
+    clones(`dup-${id}-js`, roots, "javascript", 10, 80, ["--ignore", "**/runtime/**,**/FlowHelpers/**"]);
+    const runtimes = roots.map(item => `${item}/runtime`).filter(exists);
+    if (runtimes.length) clones(`dup-${id}-runtime`, runtimes, "python,c,shell", 30, 250,
+      ["--ignore", "**/*.ptx,**/*.so"]);
+    const cuda = roots.map(item => `${item}/runtime/cuda`).filter(exists);
+    if (cuda.length) clones(`dup-${id}-cuda`, cuda, "cpp", 180, 2500, ["--ignore", "**/*.ptx", "--formats-exts", "cpp:cu,cuh"]);
+  }
+  clones("dup-tooling", tooling, "python,shell,javascript", 20, 150,
+    ["--ignore", "**/_runner.mjs", "--formats-exts", "javascript:js,mjs,cjs"]);
+  const shells = ["scripts/quality-check", "scripts/quality-owner", "install.sh", "work/tdarr", "work/tdarr-owner"]
+    .filter(exists).concat(filesIn(root, "work/tdarr.d", /\.sh$/));
+  shells.forEach((file, index) => add(`shell-syntax-${index}`, "syntax", "bash", ["-n", file]));
+  const abi = "src/gpuNormalizeAudio/runtime/bin/cuda_abi_validation.py";
+  if (!skipLocal && exists(abi)) add("cuda-abi", "cuda-abi", "python3", [abi]);
+  if (!skipLocal && exists("scripts/generate_pictures.js")) {
+    add("pictures-sync", "pictures", process.execPath, ["scripts/generate_pictures.js", "--check"]);
+  }
+  const staticIds = tasks.map(task => task.id);
+  const contracts = (id, command, args) => {
+    add(id, "contracts", command, args);
+    tasks.at(-1).needs = [...staticIds];
+  };
+  contracts("contracts-quality", process.execPath, ["--test", "scripts/quality-contracts.test.js", "scripts/quality-policy.test.cjs"]);
+  if (exists("tools/fabrik/_fabrik-tools.test.mjs")) {
+    contracts("contracts-fabrik", process.execPath, ["--test", "tools/fabrik/_fabrik-tools.test.mjs"]);
+    contracts("fabrik-package-smoke", "tools/fabrik/dev-smoke", []);
+  }
+  if (!skipLocal) {
+    for (const name of ["audio-rejection", "mp4-chapter", "pipeline-lifecycle", "pipeline-media", "measurement-store"]) {
+      const file = `work/${name}.test.mjs`;
+      if (exists(file)) contracts(`contracts-${name}`, process.execPath, ["--test", file]);
+    }
+  }
+  return tasks;
+}
+
+function parseQualityOptions(args) {
+  const options = { phase: "all", family: null };
+  const seen = new Set();
+  for (let index = 0; index < args.length; index += 2) {
+    const [flag, value] = args.slice(index, index + 2);
+    if (seen.has(flag)) throw Error(`Duplicate quality selector: ${flag}`);
+    seen.add(flag);
+    if (flag === "--phase" && ["all", "static", "contracts"].includes(value)) options.phase = value;
+    else if (flag === "--family" && ["lint", "architecture", "source-policy", "cuda-abi"].includes(value)) options.family = value;
+    else throw Error("Expected --phase all|static|contracts or --family lint|architecture|source-policy|cuda-abi");
+  }
+  if (options.family && options.phase !== "all") throw Error("Quality family and phase are separate selectors");
+  return options;
+}
+
+function selectQualityTasks(tasks, options) {
+  const selected = tasks.filter(task => options.family ? task.family === options.family
+    : options.phase === "all" || (task.family === "contracts") === (options.phase === "contracts"));
+  if (!selected.length) throw Error("Quality selection has no runnable checks");
+  const ids = new Set(selected.map(task => task.id));
+  return selected.map(task => ({ ...task, needs: task.needs.filter(id => ids.has(id)) }));
+}
+
+exports.buildQualityTasks = buildQualityTasks;
+exports.parseQualityOptions = parseQualityOptions;
+exports.selectQualityTasks = selectQualityTasks;

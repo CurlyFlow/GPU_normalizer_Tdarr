@@ -3,8 +3,8 @@
 from pathlib import Path
 import shutil
 
-from media_history_store import private_json
-from tdarr_media_names import path_identity
+from media_private_state import private_json
+from media_file_observation import path_identity
 
 
 def file_binding(file):
@@ -31,6 +31,8 @@ def read_binding(binding):
 
 
 def require_producer(value):
+    if value.get('schema') == 'media-finish-sanity.v1' and value.get('status') == 'pass':
+        return
     owner = Path(__file__).resolve().parents[2] / 'lib'
     allowed_parents = {owner}
     if owner.parent.name == 'mediaPipelineHelper' and owner.parents[1].name in {'src', 'private'}:
@@ -66,6 +68,12 @@ def admit_finish(binding, scope):
              'stagingRoot': scope['stagingRoot'], 'completedRoot': scope['completedRoot'],
              'stateRoot': scope['stateRoot'], 'libraryId': scope['library'],
              'ffmpegPath': scope['ffmpeg'], 'ffprobePath': scope['ffprobe']}
+    if value.get('schema') == 'media-finish-sanity.v1':
+        if value.get('status') != 'pass' or any(request.get(key) != field for key, field in roles.items()):
+            raise ValueError('Complete admitted-original finish acceptance is required')
+        return {'schema': 'media-admitted-finish.v1', 'scope': scope, 'binding': binding,
+                'evidence': value, 'expected': {
+                    key: list(path_identity(Path(scope[key]))) for key in ('original', 'candidate')}}
     coverage = value.get('coverage', {})
     videos = coverage.get('videos', [])
     if (value.get('schema') != 'media-finish-integrity.v1'

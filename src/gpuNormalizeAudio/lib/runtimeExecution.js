@@ -51,17 +51,18 @@ function createRuntimeExecution({
 async function runLimitedParallel(items, limit, worker, opts = {}) {
   const results = new Array(items.length);
   let nextIndex = 0;
-  let firstError = null;
+  let firstError;
+  let failed = false;
   let notifiedError = false;
   const workerCount = Math.min(limit, items.length);
   const runners = Array.from({ length: workerCount }, async () => {
-    while (nextIndex < items.length && !firstError) {
+    while (nextIndex < items.length && !failed) {
       const idx = nextIndex;
       nextIndex += 1;
       try {
         results[idx] = await worker(items[idx], idx);
       } catch (err) {
-        if (!firstError) firstError = err;
+        if (!failed) { firstError = err; failed = true; }
         if (!notifiedError && typeof opts.onError === "function") {
           notifiedError = true;
           opts.onError(err);
@@ -69,8 +70,9 @@ async function runLimitedParallel(items, limit, worker, opts = {}) {
       }
     }
   });
-  await Promise.all(runners);
-  if (firstError) throw firstError;
+  // Failure notifications may throw too; neither path releases started siblings.
+  await Promise.allSettled(runners);
+  if (failed) throw firstError;
   return results;
 }
 

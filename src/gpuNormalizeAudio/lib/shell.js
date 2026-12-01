@@ -3,30 +3,13 @@
 const fs = require("fs");
 const childProcess = require("child_process");
 const { cleanLogText } = require("./common");
+const { ownProcessLifetime } = require("./ownedProcessLifetime");
 
 const MAX_CAPTURED_OUTPUT_CHARS = 100000;
 
-function terminateShellProcess(proc, signal = "SIGTERM") {
-  if (!proc || (proc.killed && signal !== "SIGKILL")) return;
-  if (process.platform !== "win32" && proc.pid) {
-    try {
-      process.kill(-proc.pid, signal);
-      return;
-    } catch (_) {
-      // Fall back to the shell process if process-group termination is not available.
-    }
-  }
-  try { proc.kill(signal); } catch (_) { /* noop */ }
-}
-
 function cancelShellProcessGroup(group) {
   group.cancelled = true;
-  for (const proc of Array.from(group.procs)) {
-    terminateShellProcess(proc);
-    const deadline = setTimeout(() => terminateShellProcess(proc, "SIGKILL"), 2000);
-    deadline.unref();
-    proc.once("close", () => clearTimeout(deadline));
-  }
+  for (const lifetime of group.procs) lifetime.stop();
 }
 
 function createShellOutputCapture({ args, capturePath, parseLine }) {
@@ -69,20 +52,13 @@ function createShellOutputCapture({ args, capturePath, parseLine }) {
   };
 }
 
-function trackProcessLifetime(proc, processGroup) {
+function trackProcessLifetime(lifetime, processGroup) {
   if (processGroup) {
-    processGroup.procs.add(proc);
-    if (processGroup.cancelled) {
-      terminateShellProcess(proc);
-    }
+    processGroup.procs.add(lifetime);
+    if (processGroup.cancelled) lifetime.stop();
   }
-  const exitHandler = () => {
-    terminateShellProcess(proc);
-  };
-  process.once("exit", exitHandler);
   return () => {
-    process.removeListener("exit", exitHandler);
-    if (processGroup) processGroup.procs.delete(proc);
+    if (processGroup) processGroup.procs.delete(lifetime);
   };
 }
 
@@ -99,14 +75,20 @@ function runShell(command, opts) {
   return new Promise((resolve) => {
     let stepError = null;
     const outputCapture = createShellOutputCapture({ args, capturePath, parseLine });
-    const proc = childProcess.spawn("/bin/bash", ["-lc", command], {
-      detached: process.platform !== "win32",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const cleanupProcess = trackProcessLifetime(proc, processGroup);
+    let proc;
+    try {
+      proc = childProcess.spawn("/bin/bash", ["-lc", command], {
+        detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      try { outputCapture.close(); } catch {}
+      throw error;
+    }
+    const lifetime = ownProcessLifetime(proc, { group: true });
+    const cleanupProcess = trackProcessLifetime(lifetime, processGroup);
     const fail = (err) => {
       if (!stepError) stepError = err;
-      terminateShellProcess(proc);
+      lifetime.stop();
     };
     const handleData = (data) => {
       if (stepError) return;
@@ -117,7 +99,10 @@ function runShell(command, opts) {
     proc.on("error", (err) => {
       fail(err);
     });
-    proc.on("close", (code, signal) => {
+    proc.on("close", async (code, signal) => {
+      try {
+        if ((await lifetime.closed).liveDescendant) stepError ||= Error("GPU normalize command left a live descendant");
+      } catch (error) { stepError ||= error; }
       cleanupProcess();
       try {
         if (!stepError) outputCapture.flushLine();
@@ -149,5 +134,4 @@ module.exports = {
   cancelShellProcessGroup,
   runShell,
   sleep,
-  terminateShellProcess,
 };

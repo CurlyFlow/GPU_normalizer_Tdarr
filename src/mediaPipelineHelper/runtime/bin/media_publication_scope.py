@@ -5,7 +5,7 @@ import stat
 from itertools import islice
 from pathlib import Path
 
-from media_history_store import private_json
+from media_private_state import private_json
 
 
 def publication_scope(library, package, state, legacy_plan, completed_root):
