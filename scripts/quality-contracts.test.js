@@ -324,3 +324,17 @@ test("pictures UI manifest detects audio/helper UI schema, version, and PNG drif
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("performance.svg dynamically renders the README benchmark baseline column label", () => {
+  const { parsePerformanceDeltaLabel, buildPictureMap } = require("./generate_pictures");
+  const sampleReadme = [
+    "[![Latest Release](https://img.shields.io/badge/release-v1.2.13-blue)](release-notes/1.2.13.md)",
+    "| Length | CPU Reference | GPU `1.2.13` | Speed vs CPU | vs `1.2.8` | Result |",
+    "| --- | ---: | ---: | ---: | ---: | --- |",
+    "| **60 min** | `1402.7s` | **`247.8s`** | **`5.660x`** | `-38.0%` | 466% faster |",
+  ].join("\n");
+  assert.equal(parsePerformanceDeltaLabel(sampleReadme), "vs 1.2.8");
+  const svg = buildPictureMap(sampleReadme)["performance.svg"];
+  assert.match(svg, /-38\.0% vs 1\.2\.8 · 100% parity/);
+  assert.doesNotMatch(svg, /vs prev/);
+});

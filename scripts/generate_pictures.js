@@ -73,12 +73,22 @@ function parsePerformanceRows(readmeText) {
   return rows;
 }
 
+function parsePerformanceDeltaLabel(readmeText) {
+  for (const line of readmeText.split(/\r?\n/)) {
+    const match = /^\|\s*Length\s*\|\s*CPU Reference\s*\|\s*GPU[^|]*\|\s*Speed vs CPU\s*\|\s*([^|]+?)\s*\|\s*Result\s*\|/i.exec(line);
+    if (!match) continue;
+    const label = match[1].replaceAll("`", "").replace(/\s+/g, " ").trim();
+    if (label) return label;
+  }
+  return "vs prev";
+}
+
 function parseReleaseVersion(readmeText) {
   const match = /badge\/release-v([0-9.]+)-/.exec(readmeText);
   return match ? match[1] : "latest";
 }
 
-function renderPerformanceSvg(rows, version) {
+function renderPerformanceSvg(rows, version, deltaLabel = "vs prev") {
   const width = 980;
   const headerH = 92;
   const rowH = 74;
@@ -98,9 +108,9 @@ function renderPerformanceSvg(rows, version) {
       `<text x="${barX + cpuW + 8}" y="${y + 24}" fill="#94a3b8" font-size="11.5">CPU ${esc(row.cpuSeconds.toFixed(1))}s</text>`,
       `<rect x="${barX}" y="${y + 34}" width="${gpuW}" height="18" rx="4" fill="#10b981"/>`,
       `<text x="${barX + gpuW + 8}" y="${y + 47}" fill="#6ee7b7" font-size="12" font-weight="700">GPU ${esc(row.gpuSeconds.toFixed(1))}s</text>`,
-      `<rect x="${width - 178}" y="${y + 13}" width="144" height="38" rx="8" fill="#064e3b" stroke="#10b981" stroke-width="1"/>`,
-      `<text x="${width - 106}" y="${y + 30}" text-anchor="middle" fill="#a7f3d0" font-size="13.5" font-weight="700">${esc(row.speedup)}x vs CPU</text>`,
-      `<text x="${width - 106}" y="${y + 45}" text-anchor="middle" fill="#6ee7b7" font-size="10.5">${esc(row.deltaVsPrev)} vs prev · 100% parity</text>`,
+      `<rect x="${width - 186}" y="${y + 13}" width="156" height="38" rx="8" fill="#064e3b" stroke="#10b981" stroke-width="1"/>`,
+      `<text x="${width - 108}" y="${y + 30}" text-anchor="middle" fill="#a7f3d0" font-size="13.5" font-weight="700">${esc(row.speedup)}x vs CPU</text>`,
+      `<text x="${width - 108}" y="${y + 45}" text-anchor="middle" fill="#6ee7b7" font-size="10.5">${esc(row.deltaVsPrev)} ${esc(deltaLabel)} · 100% parity</text>`,
     ].join("\n  ");
   }).join("\n  ");
 
@@ -124,8 +134,9 @@ function renderPerformanceSvg(rows, version) {
 function buildPictureMap(readmeText = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8")) {
   const version = parseReleaseVersion(readmeText);
   const perfRows = parsePerformanceRows(readmeText);
+  const deltaLabel = parsePerformanceDeltaLabel(readmeText);
   return {
-    "performance.svg": renderPerformanceSvg(perfRows, version),
+    "performance.svg": renderPerformanceSvg(perfRows, version, deltaLabel),
   };
 }
 
@@ -290,6 +301,8 @@ module.exports = {
   AUDIO_SCREENSHOTS,
   HELPER_SCREENSHOTS,
   parseReleaseVersion,
+  parsePerformanceDeltaLabel,
+  buildPictureMap,
   computeUiHashes,
   inspectPicturesState,
   writeUiManifest,
