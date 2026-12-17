@@ -3,7 +3,14 @@
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { installedArtifactVersion } = require("./common");
-const { isMp4Container, isRegeneratedChapterCarrier, shouldEncodeCopiedAudioForMp4 } = require("./audioChannelHelpers");
+const {
+  aacEncodeChannelLayout,
+  isMp4Container,
+  isRegeneratedChapterCarrier,
+  primaryAudioChannels,
+  shouldEncodeCopiedAudioForMp4,
+  sourceChannelLayout,
+} = require("./audioChannelHelpers");
 
 const MOVIE_CONTAINERS = new Set(["mp4", "m4v", "mov", "m4a", "ipod"]);
 const MP4_CONVERTIBLE_SUBTITLE_CODECS = new Set(["subrip", "ass"]);
@@ -59,6 +66,11 @@ function directMuxInputFormatForPlan(plan) {
 
 function pushAudioCodec(args, audioIdx, { container, stream, audioBitrate }) {
   if (shouldEncodeCopiedAudioForMp4(container, stream)) {
+    const rawLayout = sourceChannelLayout(stream, primaryAudioChannels(stream, 0));
+    const targetLayout = aacEncodeChannelLayout(rawLayout);
+    if (targetLayout && targetLayout !== rawLayout) {
+      args.push(`-filter:a:${audioIdx}`, `channelmap=channel_layout=${targetLayout}`);
+    }
     pushAacEncodeArgs(args, audioIdx, audioBitrate);
     return;
   }
@@ -247,6 +259,23 @@ function pushMp4ConvertibleSubtitleArgs(args, streams) {
   return subtitleCount;
 }
 
+// FFmpeg `movenc.c` (`mov_write_subtitle_end_packet`) duplicates 2-byte empty
+// end-packets on `-c:s copy` of `mov_text`, doubling packet counts and bumping
+// back-to-back cues by +1ms per pass. Re-encoding `mov_text` at 1/1000s keeps
+// exact cues, timestamps, tags, and packet counts in <10ms.
+function pushMp4CleanSubtitleArgs(args, container, streams = []) {
+  if (!isMovieContainer(container)) return 0;
+  let subtitleCount = 0;
+  for (const stream of streams) {
+    if ((stream?.codec_type || stream?.type) !== "subtitle") continue;
+    if (stream.codec_name === "mov_text") {
+      args.push(`-c:s:${subtitleCount}`, "mov_text", `-time_base:s:${subtitleCount}`, "1/1000");
+    }
+    subtitleCount += 1;
+  }
+  return subtitleCount;
+}
+
 function pushPreservedVideoTimescaleArgs(args, container, inputStreams = []) {
   if (!isMovieContainer(container)) return;
   const videos = inputStreams.filter((stream) => (stream.codec_type || stream.type) === "video");
@@ -272,6 +301,7 @@ module.exports = {
   pushBasePackageMaps,
   pushChapterCarrierExclusions,
   pushContainerCopyCodecs,
+  pushMp4CleanSubtitleArgs,
   pushMp4ConvertibleSubtitleArgs,
   pushMp4MetadataTagsArgs,
   installedNormalizerVersion,

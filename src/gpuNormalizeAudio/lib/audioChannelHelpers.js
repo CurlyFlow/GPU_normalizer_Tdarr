@@ -8,6 +8,13 @@ function primaryAudioChannels(stream, fallback) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function aacEncodeChannelLayout(layout) {
+  const raw = String(layout || "").trim();
+  if (raw === "5.1(side)") return "5.1";
+  if (raw === "5.0(side)") return "5.0";
+  return raw;
+}
+
 function sourceChannelLayout(stream, channels) {
   const raw = String((stream || {}).channel_layout || "").trim();
   if (!raw || raw === "unknown") return "";
@@ -52,6 +59,7 @@ function streamSummary(stream, idx) {
 }
 
 module.exports = {
+  aacEncodeChannelLayout,
   channelCount,
   isMp4Container,
   isRegeneratedChapterCarrier,

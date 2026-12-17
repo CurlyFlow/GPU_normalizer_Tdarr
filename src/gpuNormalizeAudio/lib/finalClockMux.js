@@ -128,7 +128,12 @@ async function tryDirectClockFinalMux({
 
     const [sourceEntries, bundle] = await awaitMuxObservations([probeSourceTask, buildAndProbeBundleTask]);
     const sourceTimelines = new Map(sourceEntries);
-    if (![...sourceTimelines.values()].some(timelineNeedsClockMux)) {
+    const exactIntegerLengthMatch = audioSpecs.every((spec, idx) => {
+      const src = sourceTimelines.get(spec.plan.sourceAudioIdx);
+      const cand = bundle.timelines[idx];
+      return src && cand && cand.samples * BigInt(src.rate) === src.samples * BigInt(cand.rate);
+    });
+    if (!exactIntegerLengthMatch && ![...sourceTimelines.values()].some(timelineNeedsClockMux)) {
       return { used: false };
     }
 

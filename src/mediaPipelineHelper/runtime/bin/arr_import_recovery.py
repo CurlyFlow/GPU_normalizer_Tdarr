@@ -399,3 +399,88 @@ def arr_scan(inputs, command):
                  'Content-Type': 'application/json'}, method='POST',
     )
     return json.loads(bounded_request(request, timeout=15))
+
+
+def arr_delete_queue_item(inputs, row_id):
+    """Remove a superseded completed queue item and its stock client entry via Arr API."""
+    if type(row_id) is not int or row_id <= 0:
+        raise ValueError('A positive queue item id is required')
+    endpoint = f'queue/{row_id}?' + urlencode({'removeFromClient': 'true', 'blocklist': 'false'})
+    request = urllib.request.Request(
+        inputs['arr_host'].rstrip('/') + '/api/v3/' + endpoint,
+        headers={'X-Api-Key': inputs['arr_api_key'], 'Accept': 'application/json'},
+        method='DELETE',
+    )
+    bounded_request(request, timeout=15)
+
+
+def clear_superseded_queue_items(inputs, original_folder_name, published_folder, entity_ids, *, read=None, delete=None):
+    """After a verified renamed-folder import, clear only exact superseded completed queue rows."""
+    kind = inputs.get('arr')
+    if (kind not in IMPORT_COMMAND or not original_folder_name
+            or not entity_ids or PurePosixPath(str(published_folder)).name == original_folder_name):
+        return []
+    read_queue = read or (lambda endpoint: arr_get(inputs, endpoint))
+    delete_row = delete or (lambda row_id: arr_delete_queue_item(inputs, row_id))
+    queue = read_queue('queue?' + urlencode({'page': 1, 'pageSize': 1000}))
+    records = queue.get('records') if isinstance(queue, dict) else None
+    if not isinstance(records, list) or queue.get('totalRecords') != len(records):
+        return []
+    entity_key = 'movieId' if kind == 'radarr' else 'episodeId'
+    target_entities = set(entity_ids)
+    published_path = PurePosixPath(str(published_folder))
+    cleared = []
+    for row in records:
+        if not isinstance(row, dict):
+            continue
+        row_id = row.get('id')
+        output = row.get('outputPath') or ''
+        if (type(row_id) is not int or row_id <= 0
+                or str(row.get('status') or '').lower() != 'completed'
+                or row.get(entity_key) not in target_entities
+                or not isinstance(output, str) or not output):
+            continue
+        tracked = PurePosixPath(output)
+        if tracked == published_path or tracked.name != original_folder_name:
+            continue
+        delete_row(row_id)
+        cleared.append(row_id)
+    return cleared
+
+
+def inspect_rejected_arr_queue(inputs, sab, expected_message, *, read=None):
+    """Report matching rows. A downloader failure grants no Arr write authority."""
+    if (not isinstance(inputs, dict) or inputs.get('arr') not in IMPORT_COMMAND
+            or not isinstance(inputs.get('arr_host'), str) or not inputs['arr_host'].strip()
+            or not isinstance(inputs.get('arr_api_key'), str) or not inputs['arr_api_key'].strip()
+            or '\x00' in inputs['arr_host'] or '\x00' in inputs['arr_api_key']):
+        return {'status': 'unconfigured', 'matchedIds': []}
+    if (not isinstance(sab, dict) or not isinstance(sab.get('nzo_id'), str) or not sab['nzo_id']
+            or '\x00' in sab['nzo_id'] or not isinstance(sab.get('storage'), str) or not sab['storage']
+            or '\x00' in sab['storage']):
+        return {'status': 'invalid-sab-identity', 'matchedIds': []}
+    read_queue = read or (lambda endpoint: arr_get(inputs, endpoint))
+    queue = read_queue('queue?' + urlencode({'page': 1, 'pageSize': 1000}))
+    records = queue.get('records') if isinstance(queue, dict) else None
+    if not isinstance(records, list) or queue.get('totalRecords') != len(records):
+        return {'status': 'incomplete-queue', 'matchedIds': []}
+    nzo_id = sab['nzo_id']
+    matching = [item for item in records if isinstance(item, dict) and item.get('downloadId') == nzo_id]
+    if not matching:
+        return {'status': 'absent', 'matchedIds': []}
+    storage_path = PurePosixPath(sab['storage'])
+    if not storage_path.is_absolute() or '..' in storage_path.parts or len(storage_path.parts) < 3:
+        return {'status': 'invalid-sab-identity', 'matchedIds': []}
+    for item in matching:
+        row_id = item.get('id')
+        status = str(item.get('status') or '').lower()
+        tracked_state = str(item.get('trackedDownloadState') or '')
+        error_message = item.get('errorMessage') or ''
+        output_path = item.get('outputPath') or ''
+        if (type(row_id) is not int or row_id <= 0
+                or tracked_state not in {'importPending', 'importBlocked'}
+                or status not in {'failed', 'completed'}
+                or (status == 'failed' and error_message not in {'', expected_message})
+                or not isinstance(output_path, str) or PurePosixPath(output_path) not in {storage_path, storage_path.parent}):
+            return {'status': 'held-unexpected-state', 'matchedIds': []}
+    return {'status': 'held', 'matchedIds': sorted({item['id'] for item in matching})}

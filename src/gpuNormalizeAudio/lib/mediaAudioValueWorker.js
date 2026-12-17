@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const { runVerificationProcess, serveVerificationWorker } = require("./mediaVerificationProcess");
-const { fileDigest } = require("./mediaEvidenceFiles");
+const { fileDigest, confirmFileDigest } = require("./mediaEvidenceFiles");
 const { decoderIdentity } = require("./mediaEvidenceTools");
 const { verifyAudioValueMap, recompareAudioValueMap } = require("./mediaAudioReference");
 const { readAudioValueBasis } = require("./mediaAudioValueBasis");
@@ -32,7 +32,7 @@ async function verifyValues(request) {
       : await verifyAudioValueMap(request, map, owned, tools));
   }
   const errors = results.flatMap(result => result.errors.map(error => `${result.id}: ${error}`));
-  if (inputs.some(input => JSON.stringify(fileDigest(input.file)) !== JSON.stringify(input.identity))) errors.push("Audio input changed during value verification");
+  if (inputs.some(input => JSON.stringify(confirmFileDigest(input.file, input.identity)) !== JSON.stringify(input.identity))) errors.push("Audio input changed during value verification");
   if (JSON.stringify(decoderIdentity(request.ffmpegPath)) !== JSON.stringify(decoder)
        || JSON.stringify(decoderIdentity(request.ffprobePath)) !== JSON.stringify(prober)) errors.push("Audio verification tool changed");
   if (basis) readAudioValueBasis(request);

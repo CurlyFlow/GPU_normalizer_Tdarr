@@ -1,6 +1,6 @@
 "use strict";
 
-const { observeSync, observeAsync } = require("./mediaEvidenceObservation");
+const { observeSync, observeAsync, seedObservation } = require("./mediaEvidenceObservation");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -131,7 +131,8 @@ function audioTimelineCacheKey(file, index, overrideTick = null) {
 }
 
 function audioProbeArgs(file, index) {
-  return ["-v", "error", "-threads", "1", "-select_streams", `a:${index}`,
+  const select = index === null ? "a" : `a:${index}`;
+  return ["-v", "error", "-threads", "1", "-select_streams", select,
     "-show_frames", "-show_streams", "-show_entries",
     "frame=media_type,stream_index,pts,nb_samples,channels:stream=index,codec_type,sample_rate,channels,time_base:stream_tags=:stream_disposition=:stream_side_data=:frame_tags=:frame_side_data=",
     "-of", "compact=p=1:nk=0", file];
@@ -190,11 +191,7 @@ function probeAudioTimelineAsync(file, index, stream, ffprobePath, directory, ov
     () => produceAudioTimelineAsync(file, index, stream, ffprobePath, directory, overrideTick));
 }
 
-function produceAudioTimelineAsync(file, index, stream, ffprobePath, directory, overrideTick) {
-  const parser = createAudioTimelineParser(stream, overrideTick);
-  if (!parser) {
-    return Promise.resolve().then(() => produceAudioTimeline(file, index, stream, ffprobePath, directory, overrideTick));
-  }
+function streamFfprobeLines(ffprobePath, args, onLine, onFinish) {
   return new Promise((resolve, reject) => {
     let stderr = "", pending = "", settled = false, parseError = null;
     const decoder = new StringDecoder("utf8");
@@ -207,7 +204,7 @@ function produceAudioTimelineAsync(file, index, stream, ffprobePath, directory, 
     };
     let child;
     try {
-      child = spawn(ffprobePath, audioProbeArgs(file, index), { stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(ffprobePath, args, { stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       return reject(error);
     }
@@ -222,7 +219,7 @@ function produceAudioTimelineAsync(file, index, stream, ffprobePath, directory, 
       let start = 0, newline;
       while ((newline = pending.indexOf("\n", start)) >= 0) {
         if (newline - start > 64 * 1024) throw Error("Packet evidence line exceeds64KiB");
-        parser.pushLine(pending.slice(start, newline).replace(/\r$/, ""));
+        onLine(pending.slice(start, newline).replace(/\r$/, ""));
         start = newline + 1;
       }
       if (start > 0) pending = pending.slice(start);
@@ -249,8 +246,8 @@ function produceAudioTimelineAsync(file, index, stream, ffprobePath, directory, 
       }
       try {
         const tail = pending + decoder.end();
-        if (tail) parser.pushLine(tail.replace(/\r$/, ""));
-        return finish(null, parser.finish());
+        if (tail) onLine(tail.replace(/\r$/, ""));
+        return finish(null, onFinish());
       } catch (error) {
         return finish(error);
       }
@@ -258,4 +255,64 @@ function produceAudioTimelineAsync(file, index, stream, ffprobePath, directory, 
   });
 }
 
-module.exports = { nativeAudioTimeline, probeAudioTimeline, probeAudioTimelineAsync, audioTimelineCacheKey };
+function produceAudioTimelineAsync(file, index, stream, ffprobePath, directory, overrideTick) {
+  const parser = createAudioTimelineParser(stream, overrideTick);
+  if (!parser) {
+    return Promise.resolve().then(() => produceAudioTimeline(file, index, stream, ffprobePath, directory, overrideTick));
+  }
+  return streamFfprobeLines(ffprobePath, audioProbeArgs(file, index), line => parser.pushLine(line), () => parser.finish());
+}
+
+function routeMultiAudioLine(raw, byStreamIndex) {
+  const line = clockLine(raw);
+  if (line === null) return;
+  if (line.startsWith("frame|")) {
+    const match = line.match(/\|stream_index=(\d+)/);
+    if (match) byStreamIndex.get(match[1])?.parser.pushLine(line);
+  } else if (line.startsWith("stream|")) {
+    const match = line.match(/\|index=(\d+)/);
+    if (match) byStreamIndex.get(match[1])?.parser.pushLine(line);
+  }
+}
+
+async function probeAudioTimelinesBatchAsync(file, entries, ffprobePath, directory, evidenceCache) {
+  if (!evidenceCache?.timelines || entries.length <= 1) {
+    await Promise.all(entries.map(e => probeAudioTimelineAsync(file, e.index, e.stream, ffprobePath, directory, e.tick, evidenceCache)));
+    return;
+  }
+  const byStreamIndex = new Map();
+  const batch = [];
+  for (const entry of entries) {
+    const key = audioTimelineCacheKey(file, entry.index, entry.tick);
+    if (evidenceCache.timelines.has(key)) continue;
+    const streamId = String(entry.stream?.index ?? "");
+    const parser = createAudioTimelineParser(entry.stream, entry.tick);
+    if (!parser || !/^\d+$/.test(streamId) || byStreamIndex.has(streamId)) {
+      await Promise.all(entries.map(e => probeAudioTimelineAsync(file, e.index, e.stream, ffprobePath, directory, e.tick, evidenceCache)));
+      return;
+    }
+    const item = { key, parser };
+    byStreamIndex.set(streamId, item);
+    batch.push(item);
+  }
+  if (batch.length <= 1) {
+    await Promise.all(entries.map(e => probeAudioTimelineAsync(file, e.index, e.stream, ffprobePath, directory, e.tick, evidenceCache)));
+    return;
+  }
+  try {
+    const results = await streamFfprobeLines(
+      ffprobePath,
+      audioProbeArgs(file, null),
+      line => routeMultiAudioLine(line, byStreamIndex),
+      () => batch.map(({ key, parser }) => [key, parser.finish()]),
+    );
+    for (const [key, value] of results) {
+      if (!evidenceCache.timelines.has(key)) seedObservation(evidenceCache.timelines, key, value);
+    }
+  } catch {
+    // Fall back to independent per-stream probing so per-stream errors are isolated.
+    await Promise.allSettled(entries.map(e => probeAudioTimelineAsync(file, e.index, e.stream, ffprobePath, directory, e.tick, evidenceCache)));
+  }
+}
+
+module.exports = { nativeAudioTimeline, probeAudioTimeline, probeAudioTimelineAsync, probeAudioTimelinesBatchAsync, audioTimelineCacheKey };

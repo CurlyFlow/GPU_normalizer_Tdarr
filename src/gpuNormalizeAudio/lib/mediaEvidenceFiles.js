@@ -6,7 +6,7 @@ const path = require("node:path");
 const { StringDecoder } = require("node:string_decoder");
 const { Worker } = require("node:worker_threads");
 const { promisify } = require("node:util");
-const { fileStamp, fileDigest, openEvidenceFile, assertStableEvidenceFile, readEvidenceBuffer } = require("./mediaDigestCore");
+const { fileStamp, fileDigest, confirmFileDigest, tryConfirmStamp, openEvidenceFile, assertStableEvidenceFile, readEvidenceBuffer } = require("./mediaDigestCore");
 require("./mediaDigestWorker");
 
 const WORKER_DIGEST_MIN_BYTES = 8 * 1024 * 1024;
@@ -125,4 +125,8 @@ function readRetainedReceipt(binding) {
   return actual.value;
 }
 
-module.exports = { fileStamp, fileDigest, fileDigestAsync, readEvidenceLines, sameFileGeneration, retainedReceipt, writePrivateReceipt, readRetainedReceipt };
+async function confirmFileDigestAsync(file, expectedIdentity, options) {
+  return tryConfirmStamp(file, expectedIdentity, options) || await fileDigestAsync(file);
+}
+
+module.exports = { fileStamp, fileDigest, fileDigestAsync, confirmFileDigest, confirmFileDigestAsync, openEvidenceFile, assertStableEvidenceFile, readEvidenceLines, sameFileGeneration, retainedReceipt, writePrivateReceipt, readRetainedReceipt };

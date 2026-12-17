@@ -52,9 +52,10 @@ def restart_from_original(authority, paths, admitted):
         journal = private_json(paths['journal'])
         if not same_retained_generation(list(path_identity(destination)), journal['expected']['candidate'], True):
             raise ValueError('Foreign destination must not be deleted on restart')
-        authority.assert_owner()
-        destination.unlink()
-        sync_directory(destination.parent)
+        if destination == original:
+            authority.assert_owner()
+            destination.unlink()
+            sync_directory(destination.parent)
     if retained.exists():
         authority.assert_owner()
         move_exclusive(retained, original)
@@ -62,6 +63,10 @@ def restart_from_original(authority, paths, admitted):
         sync_directory(retained.parent)
     if not is_original(original):
         raise ValueError('Original restoration was not established')
+    if destination != original and destination.exists():
+        authority.assert_owner()
+        destination.unlink()
+        sync_directory(destination.parent)
     authority.assert_owner()
     if candidate.exists():
         candidate.unlink()

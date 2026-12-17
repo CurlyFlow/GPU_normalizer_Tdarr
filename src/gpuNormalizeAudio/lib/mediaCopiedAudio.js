@@ -50,7 +50,17 @@ function decodedFingerprint(executable, file, index, format, channels) {
 
 const COMPARE_STREAM_CONCURRENCY = 2;
 
-async function verifyCopiedAudio({ sourceFile, candidateFile, sourceStreams, candidateStreams, audioMap, ffmpegPath, directory = null, evidenceCache = null }) {
+async function verifyCopiedAudio({
+  sourceFile,
+  candidateFile,
+  sourceStreams,
+  candidateStreams,
+  audioMap,
+  ffmpegPath,
+  directory = null,
+  evidenceCache = null,
+  allowPacketCopyFastPath = false,
+}) {
   const original = sourceStreams.filter(stream => stream.type === "audio");
   const candidate = candidateStreams.filter(stream => stream.type === "audio");
   const selected = audioMap.filter(value => value.compareSamples);
@@ -62,6 +72,26 @@ async function verifyCopiedAudio({ sourceFile, candidateFile, sourceStreams, can
       const before = original[map.sourceIndex], after = candidate[map.candidateIndex];
       if (!before || !after || Number(before.channels) !== Number(after.channels)
           || Number(before.sample_rate) !== Number(after.sample_rate)) throw Error("Copied audio native channels/rate changed");
+      // For untouched stream copies with matching codec/channels/rate, bit-identical
+      // encoded packets mathematically imply identical decoded PCM while avoiding
+      // multi-minute full-movie f64le software decodes. Fall back to full PCM decode
+      // whenever container framing differs.
+      if (allowPacketCopyFastPath && before.codec_name && before.codec_name === after.codec_name && directory) {
+        try {
+          const copied = comparePacketPayloads(
+            framehash(sourceFile, `0:a:${map.sourceIndex}`, "copy", ffmpegPath, directory, null, evidenceCache),
+            framehash(candidateFile, `0:a:${map.candidateIndex}`, "copy", ffmpegPath, directory, null, evidenceCache),
+          );
+          if (Number.isSafeInteger(copied.packets) && copied.packets >= 1) {
+            evidence.packetCopyFallback = true;
+            evidence.packets = copied.packets;
+            evidence.status = "pass";
+            return evidence;
+          }
+        } catch {
+          // Container framing or packetization differed; verify via decoded PCM below.
+        }
+      }
       const format = [nativePcmFormat(before), nativePcmFormat(after)].includes("f64le") ? "f64le" : "f32le";
       const channels = Number(before.channels);
       const [sourceOutcome, candOutcome] = await Promise.allSettled([

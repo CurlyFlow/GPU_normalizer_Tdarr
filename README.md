@@ -1,8 +1,8 @@
 # GPU Normalize Audio for Tdarr
 
-[![Latest Release](https://img.shields.io/badge/release-v1.2.12-blue)](release-notes/1.2.12.md)
+[![Latest Release](https://img.shields.io/badge/release-v1.2.13-blue)](release-notes/1.2.13.md)
 [![CPU Parity](https://img.shields.io/badge/CPU%20parity-100%25%20exact-brightgreen)](#performance)
-[![Speed vs CPU](https://img.shields.io/badge/10--30min%20speed-5.0--5.2x%20vs%20CPU-brightgreen)](#performance)
+[![Speed vs CPU](https://img.shields.io/badge/10--60min%20speed-5.1--5.7x%20vs%20CPU-brightgreen)](#performance)
 
 > [!WARNING]
 > **USE AT YOUR OWN RISK · WIP** — *It might burn your house ;-)*
@@ -10,7 +10,7 @@
 A Tdarr FlowPlugin that moves FFmpeg `loudnorm`-style audio normalization onto CUDA GPUs while matching Tdarr's CPU-only `Normalize Audio` output **sample-for-sample (`100%` decoded parity)** — plus an optional companion **Media Pipeline Helper** (`prepare` / `finish`) for full 3-node media integrity, HEVC encoding, subtitle handling, and Radarr/Sonarr publication.
 
 - **Exact CPU parity first:** Verified against Tdarr CPU `Normalize Audio` (`energy_similarity=1.000000000`, `rms_diff=0`) across long 5.1 + generated stereo jobs and codec smokes (AAC, MP3, AC3, E-AC-3, DTS, multi-audio).
-- **Fast on long media:** `4.6x`–`5.0x` faster than CPU (`25%`–`28%` faster than `1.2.8`) using streaming two-pass `gpuSourcePort` — no giant raw PCM temp files.
+- **Fast on long media:** `5.1x`–`5.7x` faster than CPU (`37%`–`38%` faster than `1.2.8`) using streaming two-pass `gpuSourcePort` — no giant raw PCM temp files.
 - **Full stream preservation:** Normalizes selected audio streams (or all streams) while preserving video, subtitles, chapters, metadata, attachments, data streams, and zero-tolerance ISO MP4/MOV timing clocks.
 - **Standalone or 3-node pipeline:** Run **GPU Normalize Audio** on its own in any Tdarr Flow, or wrap it with **Media Pipeline Helper** (`prepare` → `GPU Normalize Audio` → `finish`) for admission, cleanup, HEVC video, original-relative integrity verification, and Arr handoff.
 
@@ -18,33 +18,33 @@ A Tdarr FlowPlugin that moves FFmpeg `loudnorm`-style audio normalization onto C
 
 ## Performance
 
-Tested on **i9-9900K @ 5 GHz (fresh CPU reference)** vs. **NVIDIA GTX 1050 Ti (GPU `1.2.12`)** using a 5.1 source with no existing stereo track (combined workload = normalized original 5.1 + generated normalized 2-channel fallback, both verified against Tdarr CPU `Normalize Audio`).
+Tested on **i9-9900K @ 5 GHz (fresh CPU reference)** vs. **NVIDIA GTX 1050 Ti (GPU `1.2.13`)** using a 5.1 source with no existing stereo track (combined workload = normalized original 5.1 + generated normalized 2-channel fallback, both verified against Tdarr CPU `Normalize Audio`).
 
 `Speed vs CPU` is measured `SRC_CPU / GPU` wall time: above `1.0x` is faster than CPU, below `1.0x` is slower. Short smoke clips are used for parity checks only and are excluded here.
 
 ![GPU Normalize Audio Performance vs Tdarr CPU Reference](pictures/performance.svg)
 
-| Length | CPU Reference | GPU `1.2.12` | Speed vs CPU | vs `1.2.8` | Result |
+| Length | CPU Reference | GPU `1.2.13` | Speed vs CPU | vs `1.2.8` | Result |
 | --- | ---: | ---: | ---: | ---: | --- |
-| **60 min** | `1728.7s` | **`436.6s`** | **`3.959x`** | `9.3%` | 296% faster (under host VM load; GPU apply `54.7s`) · 5.1 & +2ch parity passed |
-| **30 min** | `824.8s` | **`165.6s`** | **`4.982x`** | `-18.3%` | 398% faster · 5.1 & +2ch parity passed |
-| **10 min** | `262.8s` | **`50.2s`** | **`5.237x`** | `-29.4%` | 424% faster · 5.1 & +2ch parity passed |
+| **60 min** | `1402.7s` | **`247.8s`** | **`5.660x`** | `-38.0%` | 466% faster (`-43.2%` vs `1.2.12`) · 5.1 & +2ch parity passed |
+| **30 min** | `715.2s` | **`127.2s`** | **`5.624x`** | `-37.3%` | 462% faster (`-23.2%` vs `1.2.12`) · 5.1 & +2ch parity passed |
+| **10 min** | `230.5s` | **`45.1s`** | **`5.111x`** | `-36.6%` | 411% faster (`-10.2%` vs `1.2.12`) · 5.1 & +2ch parity passed |
 
 <details>
 <summary>Per-stream breakdown (Original 5.1 vs. Generated 2ch)</summary>
 
-| Length | Stream | CPU Reference | GPU `1.2.12` | Speed vs CPU | Result |
+| Length | Stream | CPU Reference | GPU `1.2.13` | Speed vs CPU | Result |
 | --- | --- | ---: | ---: | ---: | --- |
-| 60 min | Original 5.1 | `1321.2s` | `405.6s` | `3.258x` | 226% faster · 5.1 parity passed |
-| 60 min | Generated 2ch | `407.5s` | `326.6s` | `1.248x` | 25% faster · +2ch parity passed |
-| 30 min | Original 5.1 | `657.7s` | `153.4s` | `4.288x` | 329% faster · 5.1 parity passed |
-| 30 min | Generated 2ch | `167.1s` | `141.3s` | `1.183x` | 18% faster · +2ch parity passed |
-| 10 min | Original 5.1 | `201.3s` | `46.5s` | `4.329x` | 333% faster · 5.1 parity passed |
-| 10 min | Generated 2ch | `61.5s` | `44.7s` | `1.374x` | 37% faster · +2ch parity passed |
+| 60 min | Original 5.1 | `1103.4s` | `230.6s` | `4.785x` | 379% faster · 5.1 parity passed |
+| 60 min | Generated 2ch | `299.2s` | `230.2s` | `1.300x` | 30% faster · +2ch parity passed |
+| 30 min | Original 5.1 | `565.5s` | `117.8s` | `4.799x` | 380% faster · 5.1 parity passed |
+| 30 min | Generated 2ch | `149.7s` | `116.8s` | `1.282x` | 28% faster · +2ch parity passed |
+| 10 min | Original 5.1 | `181.2s` | `41.5s` | `4.372x` | 337% faster · 5.1 parity passed |
+| 10 min | Generated 2ch | `49.3s` | `40.3s` | `1.224x` | 22% faster · +2ch parity passed |
 
 </details>
 
-**What's new in `1.2.12`:** Full **native parallel GPU acceleration for `6.1` (`7ch`) & `7.1` (`8ch`) surround** (CUDA parallel dynamic-skip & true-peak limiter kernels + multi-threaded `aac_encode_mt` layouts — eliminating the serial fallback cliff on `6.1`/`7.1` movies), accurate GPU-lock-aware Tdarr worker ETA, dynamic `gpu_normalize_version` / `media_pipeline_version` container tagging with automatic current-revision skip, kernel `flock` concurrency locks, Linear-mode generated stereo `192 kHz -> 96 kHz` parity fix, wired standalone ISO clock transport, stream-duration-aware `Media finish` sanity verification, and consolidated CUDA EBU R128 channel-slot mapping. See [release-notes/1.2.12.md](release-notes/1.2.12.md) for full details and 6-codec / 10-scenario / 7-case multichannel parity coverage.
+**What's new in `1.2.13`:** Standard ISO `5.1`/`5.0` AAC output (eliminating broken FFmpeg PCE `channel_layout=unknown` streams on 5.1 surround playback), targeted fast version-refresh stream-copy repair for legacy archives (`versionRefresh.js`), separate NVENC and CUDA concurrency locks, kernel-enforced `dev:ino:size:mtimeNs:ctimeNs` file-generation verification removing hundreds of GB of redundant SHA-256 re-hashing per movie, single-pass multi-audio `ffprobe` & multi-subtitle verification, verified transport clock reuse, clean MP4 `mov_text` & out-of-duration chapter repair, stock downloader/Arr compatibility (`Preserve Release Directory Name`, optional external downloader ACK, opt-in original retirement), and default-off production CPU oracle (`Verify Audio With CPU Oracle`). See [release-notes/1.2.13.md](release-notes/1.2.13.md) for full details and 6-codec / 10-scenario / 15-MP4 / 7-case multichannel parity coverage.
 
 ---
 
@@ -81,14 +81,14 @@ curl -fsSL https://raw.githubusercontent.com/CurlyFlow/GPU_normalizer_Tdarr/main
 
 ### Manual Install
 
-1. Download `GPU_normalize_audio_tdarr-1.2.12.zip` from GitHub Releases.
+1. Download `GPU_normalize_audio_tdarr-1.2.13.zip` from GitHub Releases.
 2. Extract it into your Tdarr plugins directory **keeping the version folder** (do not flatten):
 
    ```text
-   FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.12/index.js
+   FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.13/index.js
    ```
 3. In Tdarr WebUI click **Sync Plugins** (or restart Tdarr Server/Node) and select **GPU Normalize Audio** under **Local** Flow Plugins.
-4. *(Optional 3-Node Pipeline)* **Media Pipeline Helper** source lives in [`src/mediaPipelineHelper/`](src/mediaPipelineHelper/) (sharing runtime lock/mux primitives from `src/gpuNormalizeAudio/`) and installs under `FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/<version>/` with entrypoint [`lib/mediaPipelineEntry.js`](src/mediaPipelineHelper/lib/mediaPipelineEntry.js).
+4. *(Optional 3-Node Pipeline)* The installer above installs **GPU Normalize Audio** only. **Media Pipeline Helper** requires a separate, matching package under `FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/<version>/`. The [helper source](src/mediaPipelineHelper/) alone cannot run as a plugin. Its package includes a generated `index.js`, shared JavaScript modules and the runtime lock and mux tools. Use matching packages on the server and every node.
 
 > [!TIP]
 > **Docker CUDA library path:** If CUDA loading fails with `libcuda.so.1: file too short` (or resolves the wrong driver library), set this on your Tdarr container:
@@ -141,6 +141,26 @@ curl -fsSL https://raw.githubusercontent.com/CurlyFlow/GPU_normalizer_Tdarr/main
    - Writes `+faststart` MP4 (`moov` before `mdat`) for instant Plex Direct Play, embeds preserved and companion SRT subtitles (`1/1000` `mov_text`), preserves exact non-zero-start chapters and global tags, verifies full original-relative A/V/subtitle/timing/metadata integrity, and publishes atomically to the configured Completed Directory.
    - Optionally notifies **Radarr** or **Sonarr** via API (`Arr Host` + node-local `Arr API Key`, never written into logs or continuation files) and records durable import receipts.
 
+**Automatic original cleanup (off by default).** Enabling this permanently deletes eligible retained originals after verified import. Configure the matching Arr host and API key on **Media finish**. The worker needs read access to the imported library at the paths returned by Radarr or Sonarr.
+
+Run the following as the Tdarr worker account, inside the worker's filesystem. Set `state` to the library's **Decision and Publication State Directory**, outside the staging and completed directories. Use a private, trusted parent and no symlinks. The worker must own the directory (`0700`) and the regular policy file (`0600`). For Sonarr, replace `radarr` with `sonarr`.
+
+```sh
+state=/path/to/library-state
+(
+  set -euC
+  umask 077
+  test -d "$state" || mkdir -m 700 "$state"
+  test "$(realpath "$state")" = "$state"
+  test "$(stat -c '%u:%a' "$state")" = "$(id -u):700"
+  printf '%s\n' '{"application":"radarr","deleteVerifiedOriginals":true}' > "$state/original-cleanup.json"
+)
+```
+
+Only future single-file publications enrolled under that policy qualify. Each later Finish job checks up to two earlier publications before replacing its own file. No later jobs means no cleanup. The helper requires a registered download, successful Tdarr transcode and health checks, and two matching checks of the ordinary import, title and full archive and original hashes between two minutes and 24 hours apart. Busy, incomplete or ambiguous cases keep their originals. Publication records stay in place.
+
+Remove `original-cleanup.json` to disable cleanup. Recreating or changing it does not re-enroll older publications. To protect originals while keeping the policy, place a `.retain` file in the state directory for the whole library or in one `.retention` directory for a single original.
+
 <details>
 <summary>Real Tdarr Plugin UI Screenshots — <code>prepare</code> vs. <code>finish</code></summary>
 
@@ -173,17 +193,20 @@ curl -fsSL https://raw.githubusercontent.com/CurlyFlow/GPU_normalizer_Tdarr/main
 | `Decision and Publication State Directory` | `prepare` + `finish` | *(required)* | Shared persistent directory storing immutable identity, hash, decision, ACK, and cleanup evidence outside published packages. |
 | `Arr Application` / `Arr Host` / `Arr API Key` | `finish` | `radarr` / *(empty)* / *(empty)* | Optional Radarr/Sonarr API handoff (`Arr API Key` stays node-local and is never logged or written to handoff state). |
 | `Import Receipt Directory` | `finish` | *(empty)* | Persistent directory for normal import receipts recorded after publication. |
+| `Preserve Release Directory Name` | `finish` | `false` | Keeps the original release folder name inside `Completed Directory` while updating the media filename (recommended for standard downloaders using Arr Completed Download Handling). |
+| `Require External Downloader Rejection Ack` | `prepare` + `finish` | `false` | Optional: waits for an external downloader receiver to acknowledge rejections before cleanup. Leave off for standard Tdarr/Arr setups. |
+| `Verify Audio With CPU Oracle` | `prepare` + `finish` | `false` | Optional: runs a full 2-pass CPU `loudnorm` oracle audit against every normalized audio track before publication. Leave off in production for full GPU speed; enable for dev/regression audits. |
 
 **Flow Outputs:**
 - **Output 1:** `prepare`: verified prepared media for **GPU Normalize Audio**. `finish`: committed publication with separately recorded application-import outcome.
-- **Output 2:** Confirmed rejection with durable decision evidence, native downloader acknowledgment, and owned package/Tdarr cleanup.
+- **Output 2:** Confirmed rejection with durable decision evidence and owned package/Tdarr cleanup (plus optional external downloader acknowledgment when enabled).
 - **Output 3 (`prepare` only):** Verified finished checkpoint — connect directly to helper `finish` to skip re-normalization and re-encoding.
 
 ---
 
 ## Architecture
 
-Active source for both public plugins lives under [`src/`](src/); immutable normalizer release snapshots live under [`FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/`](FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.12/) (older `<= 1.2.8` releases remain available via Git tags and GitHub Releases).
+Active source for both public plugins lives under [`src/`](src/); immutable normalizer release snapshots live under [`FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/`](FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.13/) (older `<= 1.2.8` releases remain available via Git tags and GitHub Releases).
 
 - **GPU Normalize Audio (JS):** [`src/gpuNormalizeAudio/index.js`](src/gpuNormalizeAudio/index.js) & [`lib/`](src/gpuNormalizeAudio/lib/) — stream selection, language ordering, stereo fallback planning, CPU/GPU lock coordination, and direct clock final muxing.
 - **Streaming Runtime & Native Helpers (Python / C):** [`src/gpuNormalizeAudio/runtime/bin/`](src/gpuNormalizeAudio/runtime/bin/) — streaming two-pass orchestration plus native C helpers (`audio_clock_mux`, `aac_encode_mt`, `opx_loudnorm_channel_stats`).
@@ -196,16 +219,17 @@ Active source for both public plugins lives under [`src/`](src/); immutable norm
 
 ## Release History
 
-Use **`1.2.12`** for the latest hardened normalizer (standalone or wrapped with `Media prepare` / `Media finish`) featuring full parallel GPU acceleration for `6.1`/`7.1` surround, accurate GPU-lock-aware worker ETA, dynamic revision tagging/skip, kernel `flock` locks, Linear-stereo parity, and exact `100%` CPU parity ([release notes](release-notes/1.2.12.md)).
+Use **`1.2.13`** for the latest hardened normalizer (standalone or wrapped with `Media prepare` / `Media finish`) featuring standard ISO `5.1`/`5.0` AAC output, targeted fast version-refresh stream-copy repair, separate NVENC/CUDA locks, zero-redundancy file-generation/clock/subtitle verification, stock downloader/Arr compatibility, and exact `100%` CPU parity at **`5.1x`–`5.7x`** CPU speed ([release notes](release-notes/1.2.13.md)).
 
 <details>
-<summary>Older versions & timing history (1.2.12 → 0.0.x)</summary>
+<summary>Older versions & timing history (1.2.13 → 0.0.x)</summary>
 
 > Note: Releases from `1.1.11` onward benchmark the combined 5.1 + generated 2ch default workload (`Add Generated 2-Channel Track=true`); earlier rows measured primary-stream only.
 
 | Version | 10 min GPU | 30 min GPU | Summary |
 | --- | ---: | ---: | --- |
-| **`1.2.12`** | `50.2s` | `165.6s` | Parallel GPU `6.1` (`7ch`) & `7.1` (`8ch`) CUDA kernels + `aac_encode_mt` layouts, GPU-lock-aware worker ETA, dynamic revision tag & skip, kernel `flock` concurrency, Linear-stereo parity fix, wired standalone ISO clock transport, stream-duration `Media finish` sanity check, CUDA EBU R128 slot deduplication (`100%` parity across 6 codecs + 7ch/8ch gate). |
+| **`1.2.13`** | `45.1s` | `127.2s` | Standard ISO `5.1`/`5.0` AAC layout fix (no PCE `unknown`), targeted fast version-refresh stream-copy repair, separate NVENC/CUDA locks, kernel-enforced `confirmFileDigest`, single-pass multi-audio/subtitle verification, transport clock reuse, stock downloader/Arr handoff, default-off production CPU oracle (`100%` parity, **`247.8s`** on `60min`, **`5.660x`** vs CPU). |
+| `1.2.12` | `50.2s` | `165.6s` | Parallel GPU `6.1` (`7ch`) & `7.1` (`8ch`) CUDA kernels + `aac_encode_mt` layouts, GPU-lock-aware worker ETA, dynamic revision tag & skip, kernel `flock` concurrency, Linear-stereo parity fix, wired standalone ISO clock transport, stream-duration `Media finish` sanity check, CUDA EBU R128 slot deduplication (`100%` parity across 6 codecs + 7ch/8ch gate). |
 | `1.2.11` | `53.2s` | `146.5s` | Plex Direct-Play `+faststart`/`hvc1` & lossless AV1 (`av01`) Dolby Vision Profile 10 `dvwC` + HDR10 preservation, NVENC `chroma_location`, `audio_clock_mux` CTTS/`mov_text` fixes, non-clamped chapters, multi-AU TrueHD & offset-audio verification (`100%` parity, `292.4s` on `60min`). |
 | `1.2.10` | `53.2s` | `146.5s` | Standalone MKV `-copyts`/`-itsoffset` A/V sync, non-destructive `Remove Other Languages=false`, host-wide CPU concurrency + early GPU release, MP4 chapter `stts` & MKV→MP4 hardening, public `Media Pipeline Helper` (`100%` parity, `292.4s` on `60min`). |
 | `1.2.9` | `51.5s` | `139.4s` | CUDA SWR resampling, parallel AAC-LC (`aac_encode_mt`), fused MT stats, direct clock mux (`24%`–`34%` faster than `1.2.8`, `100%` parity). |

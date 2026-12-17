@@ -17,8 +17,8 @@ from media_frame_scan import scan_frames
 from media_dynamic_range import dynamic_range
 from media_nal_evidence import scan_hevc
 from media_scan_process import evidence_chunks, validate_probe_diagnostics
-from media_package_transaction import identity
-from media_file_observation import path_identity
+from media_package_transaction import publication_entry
+from media_file_observation import path_identity, regular_file_descriptor
 
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".ts", ".m2ts"}
 SIDECAR = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".nfo", ".jpg", ".png"}
@@ -182,7 +182,12 @@ def package_lock(parent):
 
 
 def package_identity(parent):
-    return {str(path): path_identity(path) for path in [parent, *parent.iterdir()]}
+    result = {str(parent): path_identity(parent)}
+    for path in parent.iterdir():
+        entry = publication_entry(path, content=True)
+        current = path_identity(path)
+        result[str(path)] = (*current[:7], entry[4]) if len(entry) == 5 else current
+    return result
 
 
 def read_probe_json(file, ffprobe, arguments, streams=None, *, naming=False):
@@ -218,20 +223,6 @@ def probe_naming_facts(file, ffprobe="ffprobe"):
                 'tt' if frames[0].get('top_field_first') == 1 else 'bb')
     metadata['frames'] = frames
     return facts(metadata)
-
-
-def inspect_naming_media(file, ffprobe="ffprobe", ffmpeg="ffmpeg"):
-    """Name the already processed output; do not repeat full-media decoding."""
-    file = Path(file).absolute()
-    if file.resolve(strict=True) != file or not file.is_file():
-        raise ValueError('Finished media must be a canonical regular file')
-    before = path_identity(file)
-    values = probe_naming_facts(file, ffprobe)
-    if path_identity(file) != before:
-        raise ValueError('Finished media changed during naming inspection')
-    return {'facts': values, 'finishedIdentity': before,
-            'namingInspection': {'coverage': 'stream metadata and at most 64 video packets',
-                                 'fullDecode': False, 'negativeDynamicHdrCertified': False}}
 
 
 def inspect_finished_media(file, ffprobe="ffprobe", ffmpeg="ffmpeg"):
@@ -284,7 +275,8 @@ def inspect_finished_media(file, ffprobe="ffprobe", ffmpeg="ffmpeg"):
                                   'pixelFormat': video.get('pix_fmt')}}
 
 
-def process(file, root, apply=False, ffprobe="ffprobe", ffmpeg="ffmpeg", companions=()):
+def process(file, root, apply=False, ffprobe="ffprobe", ffmpeg="ffmpeg", companions=(),
+            preserve_directory_name=False):
     if apply:
         raise ValueError("Apply is disabled until scheduler ownership and crash recovery are integrated")
     file, root = Path(file).absolute(), Path(root).resolve(strict=True)
@@ -298,20 +290,21 @@ def process(file, root, apply=False, ffprobe="ffprobe", ffmpeg="ffmpeg", compani
         initial = package_identity(parent)
         if set(initial) != {str(parent), *(str(entry) for entry in entries)}:
             raise ValueError('Release inventory changed before media evidence scans')
-        for entry in entries:
-            identity(entry)
         media = [x for x in entries if x.suffix.lower() in VIDEO]
         companions = [Path(entry) for entry in companions]
         if (file not in media or set(media) != {file, *companions}
                 or len(media) != len(companions) + 1
                 or any(entry.parent != parent for entry in companions)):
             raise ValueError("Release media need explicit finished/skipped companion evidence")
-        evidence = inspect_naming_media(file, ffprobe, ffmpeg)
+        # Both package fingerprints cover the main file. Pin its generation
+        # during the bounded probe instead of hashing the file twice more.
+        finished = initial[str(file)]
+        with regular_file_descriptor(file, finished[:7]):
+            actual = probe_naming_facts(file, ffprobe)
         if package_identity(parent) != initial:
             raise ValueError('Release package changed across media evidence scans')
-        actual = evidence['facts']
         stem = corrected_stem(file.stem, actual)
-        directory_name = corrected_stem(parent.name, actual)
+        directory_name = parent.name if preserve_directory_name else corrected_stem(parent.name, actual)
         destination = root / directory_name
         renames = []
         for entry in entries:
@@ -331,7 +324,9 @@ def process(file, root, apply=False, ffprobe="ffprobe", ffmpeg="ffmpeg", compani
         if destination != parent and (destination.exists() or destination.is_symlink()):
             raise FileExistsError(errno.EEXIST, "Directory target exists", str(destination))
         result = {"apply": apply, "facts": actual, "source": str(file),
-                  **evidence,
+                   'finishedIdentity': finished,
+                   'namingInspection': {'coverage': 'stream metadata and at most 64 video packets',
+                                        'fullDecode': False, 'negativeDynamicHdrCertified': False},
                    "packageIdentity": initial,
                    "companionMedia": [str(entry) for entry in companions],
                   "publicationReady": False,

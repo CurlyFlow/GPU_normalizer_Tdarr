@@ -85,12 +85,18 @@ async function acquireConcurrencyLock(args, lockFileInput, maxConcurrentInput, r
 }
 
 async function runResourceTask(args, resource, task) {
-  if (!["cpu", "gpu"].includes(resource)) throw new Error("Unknown processing resource");
+  if (!["cpu", "gpu", "nvenc"].includes(resource)) throw new Error("Unknown processing resource");
   const cpu = resource === "cpu";
-  const base = cpu ? (args.inputs.cpuLockFile || "/tmp/opx_tdarr_cpu_processing.lock") : args.inputs.lockFile;
+  const nvenc = resource === "nvenc";
+  const base = cpu
+    ? (args.inputs.cpuLockFile || "/tmp/opx_tdarr_cpu_processing.lock")
+    : (nvenc
+      ? (args.inputs.nvencLockFile || (args.inputs.lockFile ? `${args.inputs.lockFile}.nvenc` : "/tmp/opx_tdarr_nvenc_video.lock"))
+      : args.inputs.lockFile);
   const limit = cpu ? (args.inputs.maxConcurrentCpuJobs ?? inputDefaults.maxConcurrentCpuJobs)
     : (args.inputs.maxConcurrentJobs ?? inputDefaults.maxConcurrentJobs);
-  const release = await acquireConcurrencyLock(args, base, limit, cpu ? "CPU processing" : "GPU normalize");
+  const label = cpu ? "CPU processing" : (nvenc ? "NVENC video" : "GPU normalize");
+  const release = await acquireConcurrencyLock(args, base, limit, label);
   try { return await task(); } finally { release(); }
 }
 

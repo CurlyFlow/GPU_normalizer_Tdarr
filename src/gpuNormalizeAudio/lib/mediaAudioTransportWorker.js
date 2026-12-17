@@ -13,7 +13,7 @@ const { planAacClock, planNormalizedAacClock, encodeClockPlan } = require("./aud
 const { audioPresentation } = require("./mediaAudioWindow");
 const { readNormalizedEofContextForWorker, assertAudioMapMatchesEofContext, usesNormalizedEof, resolveNormalizedEofCounts, preparedOriginalEnd } = require("./mediaAudioEofContext");
 const { decoderIdentity } = require("./mediaEvidenceTools");
-const { fileDigest, fileDigestAsync, writePrivateReceipt } = require("./mediaEvidenceFiles");
+const { fileDigest, fileDigestAsync, confirmFileDigestAsync, writePrivateReceipt } = require("./mediaEvidenceFiles");
 const { moduleEvidence } = require("./mediaReferenceProof");
 const { finishProducer } = require("./mediaStageProducer");
 const { snapshotCarrier, runCarrier } = require("./mediaTransportCarrier");
@@ -111,7 +111,7 @@ async function transportRequest(request) {
     inputs = await inputsPromise;
     result.output = inputs.find(item => item.file === request.candidateFile);
   }
-  const postDigests = await Promise.all(inputs.map(input => fileDigestAsync(input.file)));
+  const postDigests = await Promise.all(inputs.map(input => confirmFileDigestAsync(input.file, input.identity)));
   for (let index = 0; index < inputs.length; index++) {
     if (JSON.stringify(postDigests[index]) !== JSON.stringify(inputs[index].identity)) errors.push("Transport input changed");
   }

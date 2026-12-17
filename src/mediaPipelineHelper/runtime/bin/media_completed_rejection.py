@@ -59,7 +59,7 @@ def publication_library(publication, active_job):
 
 
 def reject_completed(request, read_staged, read_arr, read_file, remove_file,
-                     *, wait=time.sleep, now=time.monotonic):
+                     *, wait=time.sleep, now=time.monotonic, inspect_arr=None):
     required = {'application', 'file', 'stagingRoot', 'completedRoot', 'stateRoot', 'activeJob', 'ffprobe'}
     if not isinstance(request, dict) or set(request) not in (required, required | {'publicationPlan'}):
         raise ValueError('Require one exact configured completed rejection')
@@ -124,7 +124,8 @@ def reject_completed(request, read_staged, read_arr, read_file, remove_file,
                 raise ValueError('Current non-upgrade decision changed after durable intent')
         with rejection_lease(receipt_path):
             result = finish_rejection(authority, receipt_path, plan, failure_message(plan['request']), source,
-                wait, now, before_cleanup=lambda: assert_library_unchanged(plan['arrDecision'], read_arr))
+                wait, now, before_cleanup=lambda: assert_library_unchanged(plan['arrDecision'], read_arr),
+                inspect_arr=inspect_arr)
         # Only already-absent files from this exact publication/library may lose
         # FileDB rows. Staged job removal remains the active helper's completion.
         files = {publication['originalSource'], str(source)}
@@ -150,11 +151,11 @@ def reject_completed(request, read_staged, read_arr, read_file, remove_file,
         return result
 
 
-def try_completed_rejection(request, read_staged, read_arr, read_file, remove_file):
+def try_completed_rejection(request, read_staged, read_arr, read_file, remove_file, *, inspect_arr=None):
     source = Path(request['file'])
     path, _, publication = committed_publication_for_file(request['stateRoot'], source, request.get('publicationPlan'))
     if path.with_suffix('.quality-rejection-plan').exists():
-        return reject_completed(request, read_staged, read_arr, read_file, remove_file)
+        return reject_completed(request, read_staged, read_arr, read_file, remove_file, inspect_arr=inspect_arr)
     if not source.exists():
         return {'qualityRejected': False, 'status': 'published-source-absent'}
     registration_path = path.with_suffix('.history-registration')
@@ -162,7 +163,7 @@ def try_completed_rejection(request, read_staged, read_arr, read_file, remove_fi
         return {'qualityRejected': False, 'status': 'native-attempt-not-registered'}
     if not non_upgrade_rows(source, publication, private_json(registration_path), read_arr('queue?page=1&pageSize=1000')):
         return {'qualityRejected': False, 'status': 'no-supported-non-upgrade-decision'}
-    return reject_completed(request, read_staged, read_arr, read_file, remove_file)
+    return reject_completed(request, read_staged, read_arr, read_file, remove_file, inspect_arr=inspect_arr)
 
 
 def main():
@@ -173,14 +174,15 @@ def main():
         if len(payload) > 32768:
             raise ValueError('Completed rejection request exceeds bound')
         request = json.loads(payload)
-        from arr_import_recovery import arr_get
+        from arr_import_recovery import arr_get, inspect_rejected_arr_queue
         from tdarr_api import configured_reader, configured_file_remover
         config = request.pop('tdarr')
         read = configured_reader(config)
         inputs = {'arr': request['application'], 'arr_host': request.pop('host'), 'arr_api_key': request.pop('apiKey')}
         print(json.dumps(reject_completed(request, lambda: read('StagedJSONDB', 'getAll', ''),
             lambda endpoint: arr_get(inputs, endpoint), lambda file: read('FileJSONDB', 'getById', file),
-            configured_file_remover(config))))
+            configured_file_remover(config),
+            inspect_arr=lambda sab, message: inspect_rejected_arr_queue(inputs, sab, message))))
     except Exception as error:
         print(json.dumps({'error': type(error).__name__, 'qualityRejected': False}))
         raise SystemExit(1) from None

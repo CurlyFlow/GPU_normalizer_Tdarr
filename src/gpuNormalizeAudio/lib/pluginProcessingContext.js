@@ -68,9 +68,14 @@ function createStreamingCommandBuilders({
   const aacEncodeMtBin = typeof __dirname === "string"
     ? path.resolve(__dirname, "../runtime/bin/aac_encode_mt")
     : "";
-  const aacEncodeMtAvailable = Boolean(aacEncodeMtBin)
-    && process.env.LOUDNORM_GPU_AAC_ENCODE_MT !== "0"
-    && fs.existsSync(aacEncodeMtBin);
+  const ensureExecutableBin = (binPath) => {
+    if (!binPath || !fs.existsSync(binPath)) return false;
+    try { fs.accessSync(binPath, fs.constants.X_OK); return true; } catch {}
+    try { fs.chmodSync(binPath, 0o755); fs.accessSync(binPath, fs.constants.X_OK); return true; } catch {}
+    return false;
+  };
+  const aacEncodeMtAvailable = process.env.LOUDNORM_GPU_AAC_ENCODE_MT !== "0"
+    && ensureExecutableBin(aacEncodeMtBin);
   const aacEncodeMtThreadsOverride = intNum(process.env.LOUDNORM_GPU_AAC_ENCODE_MT_THREADS, 0);
   const aacEncodeMtSupportedRates = new Set([96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000]);
   const aacEncodeMtSupportedLayouts = new Set([

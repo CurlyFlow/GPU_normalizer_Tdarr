@@ -11,6 +11,7 @@ const { loadCpuReferencePlugin, referenceEnvironment, beginReference, finishRefe
 const { requireReferenceCapacity } = require("./mediaAudioReferenceCapacity");
 const { normalizesAudio, CPU_PLUGIN_SHA256 } = require("./mediaAudioValueProtocol");
 const { createCpuExecutionObserver } = require("./mediaReferenceExecution");
+const { aacEncodeChannelLayout, sourceChannelLayout } = require("./audioChannelHelpers");
 
 function referenceMeasurement(line) {
   if (typeof line !== "string" || line.length > 4096 || !line.startsWith("Loudnorm first pass values returned:")) return null;
@@ -28,11 +29,12 @@ function prepareReference(ffmpeg, args, output) {
   fs.chmodSync(output, 0o600);
 }
 
-async function compareValues(sourceFile, candidateFile, sourceIndex, map, tools) {
+async function compareValues(sourceFile, candidateFile, sourceIndex, map, tools, { expectedCandidateLayout = "" } = {}) {
   const sourceStreams = inspectStreams(sourceFile, tools.ffprobe), candidateStreams = inspectStreams(candidateFile, tools.ffprobe);
   const source = sourceStreams.filter(stream => stream.type === "audio")[sourceIndex];
   const candidate = candidateStreams.filter(stream => stream.type === "audio")[map.candidateIndex];
-  if (!source || !candidate || String(source.channel_layout || "") !== String(candidate.channel_layout || "")
+  const expectedLayout = expectedCandidateLayout || String(source?.channel_layout || "");
+  if (!source || !candidate || String(candidate.channel_layout || "") !== expectedLayout
       || Number(source.sample_rate) !== Number(candidate.sample_rate)) throw Error("Independent audio native layout or rate changed");
   return await verifyCopiedAudio({ sourceFile, candidateFile, ffmpegPath: tools.ffmpeg,
     sourceStreams, candidateStreams,
@@ -85,16 +87,21 @@ async function createNormalizationReference(request, map, directory, tools) {
   let prepared = request.sourceFile, recipe = { kind: "admitted-original" };
   const sourceExt = path.extname(request.sourceFile).toLowerCase();
   const rebasePositiveStart = [".mp4", ".mov", ".m4a"].includes(sourceExt) && Number(source.start_pts) > 0;
-  if (map.stereo || originalAudio.length !== 1 || map.sourceIndex !== 0 || rebasePositiveStart) {
+  const sourceLayout = !map.stereo ? sourceChannelLayout(source, Number(source.channels)) : "";
+  const remapChannelLayout = sourceLayout && aacEncodeChannelLayout(sourceLayout) !== sourceLayout
+    ? aacEncodeChannelLayout(sourceLayout)
+    : "";
+  if (map.stereo || originalAudio.length !== 1 || map.sourceIndex !== 0 || rebasePositiveStart || remapChannelLayout) {
     const ext = map.stereo && [".mov", ".mp4", ".mkv"].includes(sourceExt) ? sourceExt : ".mkv";
     prepared = path.join(directory, `reference-input${ext}`);
     const spec = map.stereo ? stereoReferenceRecipe(request.sourceFile, prepared, map.sourceIndex, { rebasePositiveStart })
-      : singleAudioReferenceRecipe(request.sourceFile, map.sourceIndex, { rebasePositiveStart });
+      : singleAudioReferenceRecipe(request.sourceFile, map.sourceIndex, { rebasePositiveStart, remapChannelLayout });
     if (!map.stereo) prepared = path.join(directory, `reference-input${spec.extension}`);
     recipe = spec.recipe;
     prepareReference(tools.ffmpeg, spec.args, prepared);
     if (!map.stereo) {
-      const values = await compareValues(request.sourceFile, prepared, map.sourceIndex, { ...map, candidateIndex: 0 }, tools);
+      const values = await compareValues(request.sourceFile, prepared, map.sourceIndex, { ...map, candidateIndex: 0 }, tools,
+        { expectedCandidateLayout: remapChannelLayout });
       if (values.some(value => value.status !== "pass")) throw Error("Isolated CPU reference changed admitted samples");
     }
   }
@@ -162,8 +169,12 @@ async function verifyAudioValueMap(request, map, directory, tools) {
       const container = path.extname(request.candidateFile).toLowerCase();
       if (![".mkv", ".mp4", ".mov", ".m4a"].includes(container)) throw Error("Unsupported compatibility reference container");
       reference = path.join(directory, `compatibility-reference${container}`);
+      const sourceAudio = inspectStreams(request.sourceFile, tools.ffprobe).filter(stream => stream.type === "audio")[map.sourceIndex];
+      const rawLayout = sourceChannelLayout(sourceAudio, Number(sourceAudio?.channels));
+      const aacLayout = aacEncodeChannelLayout(rawLayout);
+      const layoutFilter = aacLayout && aacLayout !== rawLayout ? ["-af", `channelmap=channel_layout=${aacLayout}`] : [];
       prepareReference(tools.ffmpeg, ["-v", "error", "-nostdin", "-n", "-i", request.sourceFile,
-        "-map", `0:a:${map.sourceIndex}`, "-c:a", "aac", "-b:a", "192k"], reference);
+        "-map", `0:a:${map.sourceIndex}`, ...layoutFilter, "-c:a", "aac", "-b:a", "192k"], reference);
       evidence.reference = { source: fileDigest(request.sourceFile), output: fileDigest(reference), codec: "aac", bitrate: "192k" };
       referenceIndex = 0;
     }

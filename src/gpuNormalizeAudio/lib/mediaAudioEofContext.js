@@ -6,7 +6,7 @@ const path = require("node:path");
 const { mediaTools } = require("./mediaTools");
 const { inspectMedia, inspectStreams } = require("./mediaSourceProbe");
 const { decoderIdentity } = require("./mediaEvidenceTools");
-const { fileDigest, sameFileGeneration, readRetainedReceipt, retainedReceipt, writePrivateReceipt } = require("./mediaEvidenceFiles");
+const { fileDigest, confirmFileDigest, sameFileGeneration, readRetainedReceipt, retainedReceipt, writePrivateReceipt } = require("./mediaEvidenceFiles");
 const { createAudioSelectionIntent, approveAudioValueMaps, audioValueMaps } = require("./audioValueSelection");
 const { CPU_PLUGIN_SHA256, normalizesAudio, validateValueReceipt } = require("./mediaAudioValueProtocol");
 const { audioReferenceInputs } = require("./mediaAudioReference");
@@ -42,7 +42,7 @@ function assertFileUnchanged(input, label, renamed = null) {
     assert.ok(sameFileGeneration(input.identity, fileDigest(target), true), `${label} changed across rename`);
     return;
   }
-  assert.ok(sameFileGeneration(input.identity, fileDigest(input.file)), `${label} changed`);
+  assert.ok(sameFileGeneration(input.identity, confirmFileDigest(input.file, input.identity)), `${label} changed`);
 }
 
 function readFreshValueBasis(valueBasis, sourceFile, candidateFile, tools, renamed = null) {
@@ -76,8 +76,9 @@ function resolvePreparationAuthority(args, source, tools) {
   receipt.inputs.forEach(input => assertFileUnchanged(input, "Preparation input generation"));
   const preparedInput = receipt.inputs.find(input => input.file === source.file);
   assert.ok(sameFileGeneration(preparedInput?.identity, source.identity), "Prepared source generation differs");
+  const originalInput = receipt.inputs.find(input => input.file === originalId);
   return {
-    original: { file: originalId, identity: fileDigest(originalId) },
+    original: { file: originalId, identity: confirmFileDigest(originalId, originalInput?.identity) },
     mapping: args.variables.mediaPipelinePreparation,
     evidence: retainedReceipt(receipt),
     commonOffset: receipt.common_offset,
@@ -107,20 +108,21 @@ function originalDecodedSamples(originalWindow) {
 
 // Explicit generation-bound EOF context joining configured selection, fresh
 // first-candidate CPU values and admitted-original presentation windows.
-function buildNormalizedEofContext(args, { valueBasis = null, selectionMaps = null, candidateFile, expectedPluginSha256 = CPU_PLUGIN_SHA256, renamed = null }) {
+function buildNormalizedEofContext(args, { valueBasis = null, selectionMaps = null, candidateFile, expectedPluginSha256 = CPU_PLUGIN_SHA256, renamed = null, knownDigests = null }) {
   const sourceFile = args.inputFileObj._id;
   const rawTools = mediaTools(args);
   const decoder = decoderIdentity(rawTools.ffmpeg), prober = decoderIdentity(rawTools.ffprobe);
   const ffprobeExec = (prober.native || prober).executable;
   const tools = { decoder, prober };
-  const source = { file: sourceFile, identity: fileDigest(sourceFile) };
+  const source = { file: sourceFile, identity: confirmFileDigest(sourceFile, knownDigests?.get(sourceFile)) };
   const actualCandidate = resolveCandidateFile(candidateFile, renamed);
   const basis = valueBasis ? readFreshValueBasis(valueBasis, sourceFile, candidateFile, tools, renamed) : null;
   const maps = basis ? basis.request.maps : selectionMaps;
   assert.ok(Array.isArray(maps) && maps.length > 0, "Normalized EOF requires approved audio maps");
   const candidate = { file: candidateFile,
     identity: basis && renamed && candidateFile === renamed.from
-      ? basis.inputs.find(input => input.file === candidateFile).identity : fileDigest(actualCandidate) };
+      ? basis.inputs.find(input => input.file === candidateFile).identity
+      : confirmFileDigest(actualCandidate, knownDigests?.get(actualCandidate)) };
   const sourceStreams = inspectStreams(sourceFile, ffprobeExec);
   const selection = createAudioSelectionIntent(args, maps, sourceStreams);
   assert.deepEqual(selection.maps, maps, "Value basis maps differ from approved selection");
@@ -141,7 +143,7 @@ function buildNormalizedEofContext(args, { valueBasis = null, selectionMaps = nu
       "Normalized EOF requires mapped AAC candidate output");
     const sourceRate = Number(srcStream.sample_rate), encodedRate = Number(candStream.sample_rate);
     const origin = resolveOriginalOrdinal(preparation, source, map.sourceIndex);
-    const originalWindow = observeNativeAudioWindow(origin.file, origin.audioIndex, rawTools.ffprobe, path.dirname(actualCandidate));
+    const originalWindow = observeNativeAudioWindow(origin.file, origin.audioIndex, rawTools.ffprobe, path.dirname(actualCandidate), origin.identity);
     assert.equal(originalWindow.sampleRate, sourceRate, "Prepared audio rate differs from admitted original");
     assert.ok(sameFileGeneration(originalWindow.identity, origin.identity), "Admitted original generation changed");
     let cpuDecodedSamples;
@@ -183,9 +185,14 @@ function validateNormalizedEofContext(context, { args, candidateFile, expectedPl
   const clean = context && Object.fromEntries(Object.entries(context).filter(([key]) => key !== "receiptPath"));
   assert.ok(clean && Object.keys(clean).sort().join() === CONTEXT_KEYS
     && clean.schema === SCHEMA && clean.scope === SCOPE, "Invalid normalized EOF context");
+  const knownDigests = new Map();
+  if (clean.source?.file && clean.source?.identity) knownDigests.set(clean.source.file, clean.source.identity);
+  if (clean.candidate?.file && clean.candidate?.identity && !(renamed && clean.candidate.file === renamed.from)) {
+    knownDigests.set(clean.candidate.file, clean.candidate.identity);
+  }
   const expected = buildNormalizedEofContext(args, {
     valueBasis: clean.valueBasis, selectionMaps: clean.valueBasis ? null : clean.selection?.maps,
-    candidateFile, expectedPluginSha256, renamed,
+    candidateFile, expectedPluginSha256, renamed, knownDigests,
   });
   if (!clean.valueBasis && renamed && candidateFile === renamed.from
       && sameFileGeneration(clean.candidate?.identity, expected.candidate?.identity, true)) {
@@ -202,13 +209,7 @@ function retainNormalizedEofContext(args, options) {
   return retainedReceipt(receipt);
 }
 
-function streamMayNeedNormalizedEof(map, result, srcStream, candStream, track) {
-  if (!srcStream || candStream?.codec_name !== "aac" || !track) return false;
-  const sourceRate = Number(srcStream.sample_rate), encodedRate = Number(candStream.sample_rate);
-  if (sourceRate === encodedRate) return false;
-  const rawSamples = BigInt(result?.values?.[0]?.source?.samples || 0), channels = BigInt(map.channels);
-  if (rawSamples <= 0n || channels <= 0n || rawSamples % channels !== 0n) return true;
-  const cpuDecodedSamples = rawSamples / channels;
+function trackNeedsNormalizedEof(track, cpuDecodedSamples, sourceRate, encodedRate) {
   const codedSamples = track.durationRuns.reduce((sum, run) => sum + BigInt(run.count) * BigInt(run.duration), 0n)
     - BigInt(track.mediaTime);
   const noEofTrim = BigInt(track.declaredEnd.numerator) * BigInt(track.rate)
@@ -256,31 +257,24 @@ function maybeRetainNormalizedEofContext(args, { valueBasis = null, audioSpecs =
     const sourceRate = Number(srcStream.sample_rate), encodedRate = Number(candStream.sample_rate);
     const observed = observeNativeAudioWindow(originalFile, ordinals[index], rawTools.ffprobe, path.dirname(candidateFile));
     let cpuDecodedSamples;
-    if (basis) {
-      if (isOrigMov && origStream.codec_name === "aac") {
-        if (sourceRate === encodedRate) return false;
-        movTracks ??= storedAudioPresentation(originalFile).tracks;
-        return streamMayNeedNormalizedEof(map, result, srcStream, candStream, movTracks[ordinals[index]]);
-      }
-      const rawSamples = BigInt(result?.values?.[0]?.source?.samples || 0), channels = BigInt(map.channels);
-      if (rawSamples <= 0n || channels <= 0n || rawSamples % channels !== 0n) return true;
-      cpuDecodedSamples = rawSamples / channels;
-    } else {
+    if (!basis) {
       cpuDecodedSamples = normalizedAacCountDomain({
         sourceSamples: originalDecodedSamples(observed), sourceRate, encodedRate, stereo: map.stereo,
       }).decodedSamples;
-      if (isOrigMov && origStream.codec_name === "aac") {
-        if (sourceRate === encodedRate) return false;
-        movTracks ??= storedAudioPresentation(originalFile).tracks;
-        const track = movTracks[ordinals[index]];
-        if (!track) return false;
-        const codedSamples = track.durationRuns.reduce((sum, run) => sum + BigInt(run.count) * BigInt(run.duration), 0n)
-          - BigInt(track.mediaTime);
-        const noEofTrim = BigInt(track.declaredEnd.numerator) * BigInt(track.rate)
-          >= BigInt(track.presentationEnd) * BigInt(track.declaredEnd.denominator);
-        return !(noEofTrim && codedSamples > 0n && codedSamples * BigInt(encodedRate) === cpuDecodedSamples * BigInt(sourceRate));
-      }
     }
+    let track;
+    if (isOrigMov && origStream.codec_name === "aac") {
+      if (sourceRate === encodedRate) return false;
+      movTracks ??= storedAudioPresentation(originalFile).tracks;
+      track = movTracks[ordinals[index]];
+      if (!track) return false;
+    }
+    if (basis) {
+      const rawSamples = BigInt(result?.values?.[0]?.source?.samples || 0), channels = BigInt(map.channels);
+      if (rawSamples <= 0n || channels <= 0n || rawSamples % channels !== 0n) return true;
+      cpuDecodedSamples = rawSamples / channels;
+    }
+    if (track) return trackNeedsNormalizedEof(track, cpuDecodedSamples, sourceRate, encodedRate);
     return BigInt(observed.window.samples) * BigInt(encodedRate) !== cpuDecodedSamples * BigInt(sourceRate);
   });
   if (!needsEof) return null;

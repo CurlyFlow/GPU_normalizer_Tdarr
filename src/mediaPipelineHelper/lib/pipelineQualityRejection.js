@@ -3,6 +3,7 @@
 const path = require("node:path");
 const { runTerminalWorker } = require("./pipelineTerminalWorker");
 const { mediaTools } = require("./mediaTools");
+const { logArrQueueObservation } = require("./pipelinePublication");
 
 async function rejectInferiorPublication(args) {
   const marker = args.variables.mediaPipeline;
@@ -20,6 +21,7 @@ async function rejectInferiorPublication(args) {
   if (result.nativeStatus !== "Failed" || result.removedPackage !== true || !result.auditAfter) {
     throw Error("Inferior publication cleanup was not acknowledged");
   }
+  logArrQueueObservation(args.jobLog, result.arrQueueObservation);
   args.jobLog("Inferior completed download rejected and cleaned after native acknowledgement; existing library preserved.");
   return { outputFileObj: args.inputFileObj, outputNumber: 2, variables: { ...args.variables,
     removeFromTdarr: true, mediaPipelineRejection: result } };

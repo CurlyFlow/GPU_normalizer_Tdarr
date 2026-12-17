@@ -5,17 +5,17 @@ const fs = require("node:fs");
 const path = require("node:path");
 const sourceProbe = require("./mediaSourceProbe");
 const { decoderIdentity } = require("./mediaEvidenceTools");
-const { fileDigest, sameFileGeneration } = require("./mediaEvidenceFiles");
+const { confirmFileDigest, sameFileGeneration } = require("./mediaEvidenceFiles");
 const { storedAudioPresentation } = require("./mediaAudioWindow");
 const { probeAudioTimeline } = require("./mediaNativeAudioClock");
 const { reduceRational } = require("./audioClockPlan");
 
-function openOriginalAudio(file, audioIndex, ffprobePath) {
+function openOriginalAudio(file, audioIndex, ffprobePath, expectedIdentity = null) {
   assert.ok(typeof file === "string" && !file.includes("\0") && path.isAbsolute(file)
     && path.resolve(file) === file && fs.realpathSync(file) === file, "Original audio path is not canonical");
   assert.ok(Number.isSafeInteger(audioIndex) && audioIndex >= 0 && audioIndex < 256, "Invalid original audio ordinal");
-  const prober = decoderIdentity(ffprobePath), identity = fileDigest(file);
-  const unchanged = () => assert.ok(sameFileGeneration(identity, fileDigest(file)), "Original audio window input changed");
+  const prober = decoderIdentity(ffprobePath), identity = confirmFileDigest(file, expectedIdentity);
+  const unchanged = () => assert.ok(sameFileGeneration(identity, confirmFileDigest(file, identity)), "Original audio window input changed");
   const ffprobeExec = (prober.native || prober).executable;
   const media = sourceProbe.inspectMedia(file, ffprobeExec);
   unchanged();
@@ -25,10 +25,8 @@ function openOriginalAudio(file, audioIndex, ffprobePath) {
   return { prober, identity, unchanged, ffprobeExec, format, formats, audio, stream };
 }
 
-// Observation only. The caller must bind this file and ordinal to the admitted
-// original; a prepared remux or a self-declared path is not that authority.
-function observeOriginalAudioWindow(file, audioIndex, ffprobePath) {
-  const { prober, identity, unchanged, format, formats, audio, stream } = openOriginalAudio(file, audioIndex, ffprobePath);
+function finishIsoAacWindow(file, audioIndex, ffprobePath, opened) {
+  const { prober, identity, unchanged, format, formats, audio, stream } = opened;
   assert.ok(formats.includes("mov"), "Unsupported original presentation format");
   assert.ok(stream, "Missing original audio ordinal");
   assert.equal(stream.codec_name, "aac", "Unsupported original audio window codec");
@@ -43,12 +41,19 @@ function observeOriginalAudioWindow(file, audioIndex, ffprobePath) {
     window: tables.tracks[audioIndex], prober };
 }
 
-function observeNativeAudioWindow(file, audioIndex, ffprobePath, directory) {
-  const { prober, identity, unchanged, ffprobeExec, format, formats, stream } = openOriginalAudio(file, audioIndex, ffprobePath);
+// Observation only. The caller must bind this file and ordinal to the admitted
+// original; a prepared remux or a self-declared path is not that authority.
+function observeOriginalAudioWindow(file, audioIndex, ffprobePath, expectedIdentity = null) {
+  return finishIsoAacWindow(file, audioIndex, ffprobePath, openOriginalAudio(file, audioIndex, ffprobePath, expectedIdentity));
+}
+
+function observeNativeAudioWindow(file, audioIndex, ffprobePath, directory, expectedIdentity = null) {
+  const opened = openOriginalAudio(file, audioIndex, ffprobePath, expectedIdentity);
+  const { prober, identity, unchanged, ffprobeExec, format, formats, stream } = opened;
   assert.ok(formats.includes("mov") || formats.includes("matroska"), "Unsupported original presentation format");
   assert.ok(stream, "Missing original audio ordinal");
   if (formats.includes("mov") && stream.codec_name === "aac") {
-    return observeOriginalAudioWindow(file, audioIndex, ffprobePath);
+    return finishIsoAacWindow(file, audioIndex, ffprobePath, opened);
   }
   assert.ok(Number.isSafeInteger(stream.index) && stream.index >= 0
     && Number.isSafeInteger(Number(stream.sample_rate)) && Number(stream.sample_rate) > 0, "Invalid original audio identity");

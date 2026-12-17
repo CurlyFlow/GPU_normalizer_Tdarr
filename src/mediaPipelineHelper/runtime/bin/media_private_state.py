@@ -63,6 +63,13 @@ def _private_stream(path, flags):
         os.close(descriptor)
 
 
+def _unique_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError('Ambiguous private state')
+    return value
+
+
 def _read_private(path):
     path = _canonical_path(path)
     with _private_stream(path, os.O_RDONLY) as (stream, before):
@@ -70,7 +77,7 @@ def _read_private(path):
         _stable(path, stream.fileno(), before)
         if len(data) != before.st_size:
             raise ValueError('Private state payload changed')
-        return json.loads(data), _generation(before)
+        return json.loads(data, object_pairs_hook=_unique_fields), _generation(before)
 
 
 def private_json(path, *, missing_ok=False):

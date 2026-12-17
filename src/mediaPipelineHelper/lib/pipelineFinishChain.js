@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const path = require("node:path");
-const { readRetainedReceipt, fileDigest, sameFileGeneration } = require("./mediaEvidenceFiles");
+const { readRetainedReceipt, confirmFileDigest, sameFileGeneration } = require("./mediaEvidenceFiles");
 const { requirePreparationEvidence } = require("./pipelinePreparationEvidence");
 const { bindPreparationMap, sourceClockTickForFile } = require("./pipelinePreparationMap");
 const { planPreparation } = require("./pipelinePreparation");
@@ -23,7 +23,7 @@ require("./pipelineVideoWorker");
 function unchanged(input, digestCache) {
   let actual = digestCache?.get(input.file);
   if (!actual) {
-    actual = fileDigest(input.file);
+    actual = confirmFileDigest(input.file, input.identity);
     digestCache?.set(input.file, actual);
   }
   if (!sameFileGeneration(input.identity, actual)) throw Error("Finish input changed after its stage proof");
@@ -79,11 +79,15 @@ function audioChain(request, tools, preparation, digestCache) {
     return { intent, clock: null, values: null, handoff: null };
   }
   const handoff = readRetainedReceipt(intent.handoff);
+  const requireCpuValues = request.settings.verifyAudioWithCpuOracle !== false;
+  const validEvidenceLength = Array.isArray(handoff.evidence)
+    && (requireCpuValues ? handoff.evidence.length === 2 : [1, 2].includes(handoff.evidence.length));
   if (handoff.schema !== "media-audio-handoff.v2" || handoff.scope !== "configured-selection-and-verified-audio-rename" || handoff.status !== "pass"
-      || !Array.isArray(handoff.evidence) || ![1, 2].includes(handoff.evidence.length)) throw Error("Incomplete audio rename proof");
+      || !validEvidenceLength) throw Error("Incomplete audio rename proof: clock and value receipts required");
   assert.deepEqual(handoff.source, intent.source);
   assert.deepEqual(handoff.candidate, intent.candidate);
-  const [clock, values = null] = handoff.evidence.map(readRetainedReceipt);
+  const clock = readRetainedReceipt(handoff.evidence[0]);
+  const values = handoff.evidence.length === 2 ? readRetainedReceipt(handoff.evidence[1]) : null;
   requireStageProducer(clock, "./mediaClockWorker");
   if (values) requireStageProducer(values, "./mediaAudioValueWorker");
   const expectedTick = request.originalFile !== request.preparedFile
@@ -144,6 +148,7 @@ function audioChain(request, tools, preparation, digestCache) {
       renamed: { from: handoff.temporary, to: handoff.candidate.file },
     });
     if (values) assert.deepEqual(eofContext.valueBasis, values.request.basis, "Finish EOF basis differs from final values");
+    else assert.equal(eofContext.valueBasis, null, "Fast-mode finish EOF must not carry an unverified value basis");
     assert.deepEqual(eofContext.preparation?.evidence, preparation.intent.evidence, "Finish EOF preparation differs");
   }
   return { intent, clock, values, handoff, transport, valueBasis, eofContext };

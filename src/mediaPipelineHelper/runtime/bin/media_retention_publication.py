@@ -4,28 +4,28 @@ from pathlib import Path
 
 from media_private_state import private_json
 from media_original_retention import same_retained_generation
+from media_retention_copy import retained_copy_identity
 from media_file_observation import path_identity
 
 
 def verify_retention_history(authority, paths, admitted, receipt):
     journal = private_json(paths['journal'])
-    copied = private_json(paths['copyRecord'])
+    copied = retained_copy_identity(paths['copyRecord'], admitted['scope']['candidate'], paths['copy'],
+                                    admitted['expected']['candidate'])
     expected_paths = {'original': str(authority.job_file), 'candidate': str(paths['copy']),
                       'destination': str(paths['destination']), 'retained': str(paths['original'])}
     expected = admitted['expected']
     retained = list(path_identity(paths['original']))
     if (journal.get('schema') != 'media-original-retaining-replacement.v1'
             or journal.get('paths') != expected_paths
-            or copied.get('source') != admitted['scope']['candidate']
-            or copied.get('target') != str(paths['copy']) or copied.get('expected') != expected['candidate']
-            or journal.get('expected') != {'original': expected['original'], 'candidate': copied.get('identity')}
+            or journal.get('expected') != {'original': expected['original'], 'candidate': copied}
             or receipt.get('schema') != journal['schema'] or receipt.get('scope') != 'storage-retention-only'
             or receipt.get('status') != 'installed' or receipt.get('journal') != str(paths['journal'])
             or receipt.get('retained') != str(paths['original'])
             or receipt.get('destination') != str(paths['destination'])
             or receipt.get('retainedIdentity') != retained
             or not same_retained_generation(retained, expected['original'], True)
-            or not same_retained_generation(receipt['destinationIdentity'], copied['identity'], True)):
+            or not same_retained_generation(receipt['destinationIdentity'], copied, True)):
         raise ValueError('Installed retention history differs from admission')
 
 

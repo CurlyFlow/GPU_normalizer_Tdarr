@@ -3,12 +3,26 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { inspectMedia } = require("./mediaSourceProbe");
+const { isOutOfDurationMp4Chapter } = require("./mediaIsoCarriers");
 
 function parseTagDuration(value) {
   const match = String(value || "").trim().match(/^(\d+):(\d{2}):(\d{2}(?:\.\d+)?)$/);
   if (!match) return null;
   const seconds = Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
   return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+}
+
+function streamTagDuration(tags) {
+  if (!tags || typeof tags !== "object") return null;
+  const direct = parseTagDuration(tags.DURATION || tags.duration);
+  if (direct !== null) return direct;
+  for (const [key, value] of Object.entries(tags)) {
+    if (/^duration-[a-z0-9_-]+$/i.test(key)) {
+      const parsed = parseTagDuration(value);
+      if (parsed !== null) return parsed;
+    }
+  }
+  return null;
 }
 
 function finiteDuration(media) {
@@ -19,7 +33,7 @@ function finiteDuration(media) {
     .map((stream) => {
       const numeric = Number(stream?.duration);
       if (Number.isFinite(numeric) && numeric > 0) return numeric;
-      return parseTagDuration(stream?.tags?.DURATION || stream?.tags?.duration);
+      return streamTagDuration(stream?.tags);
     })
     .filter(value => Number.isFinite(value) && value > 0);
   if (avDurs.length) return Math.max(...avDurs);
@@ -48,6 +62,22 @@ function verifyMediaSanity({
   const subtitleCount = streams.filter(stream => stream.codec_type === "subtitle").length;
   if (requireVideo && videoCount < 1) throw new Error("Output media has no video stream");
   if (requireAudio && audioCount < 1) throw new Error("Output media has no audio stream");
+  if (requireMp4) {
+    for (const stream of streams) {
+      if (stream.codec_type !== "audio") continue;
+      const codec = String(stream.codec_name || "").toLowerCase();
+      const channels = Number(stream.channels);
+      const layout = String(stream.channel_layout || "").trim().toLowerCase();
+      if (codec === "aac" && (channels === 5 || channels === 6) && (!layout || layout === "unknown")) {
+        throw new Error(`Output MP4 AAC audio stream #${stream.index} (${channels}ch) lacks a standard MPEG-4 channel layout`);
+      }
+    }
+    const chapters = Array.isArray(media?.chapters) ? media.chapters : [];
+    const invalidChapters = chapters.filter(chapter => isOutOfDurationMp4Chapter(chapter, media));
+    if (invalidChapters.length > 0) {
+      throw new Error(`Output MP4 contains ${invalidChapters.length} out-of-duration chapter(s)`);
+    }
+  }
   const durationSec = finiteDuration(media);
   let refDurationSec = null;
   if (referenceFile && referenceFile !== file) {

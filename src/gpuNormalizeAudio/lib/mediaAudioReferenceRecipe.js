@@ -16,11 +16,27 @@ function stereoReferenceRecipe(input, output, sourceAudioIndex, { rebasePositive
   };
 }
 
-function singleAudioReferenceRecipe(input, sourceAudioIndex, { rebasePositiveStart = false } = {}) {
+function singleAudioReferenceRecipe(input, sourceAudioIndex, { rebasePositiveStart = false, remapChannelLayout = "" } = {}) {
   const sourceExt = path.extname(input).toLowerCase();
   const extension = [".mp4", ".mov", ".m4a"].includes(sourceExt) ? sourceExt : ".mkv";
-  const container = extension === ".mkv" ? "matroska" : extension === ".mov" ? "mov" : "mp4";
   const avoidNegativeTs = rebasePositiveStart ? "make_zero" : "disabled";
+  if (remapChannelLayout) {
+    const filter = rebasePositiveStart
+      ? `channelmap=channel_layout=${remapChannelLayout},asetpts=N/SR/TB`
+      : `channelmap=channel_layout=${remapChannelLayout}`;
+    // Keep the source filename extension so Tdarr CPU normalizeAudio emits the
+    // matching output container (e.g. MP4 elst trimming), while writing lossless
+    // WavPack in Matroska bytes so channel_layout=5.1/5.0 survives without loss.
+    return { extension,
+      recipe: { kind: "single-audio-source", sourceAudioIndex, codec: "wavpack", container: "matroska",
+        filter, remapChannelLayout, copyts: !rebasePositiveStart, avoid_negative_ts: avoidNegativeTs,
+        ...(rebasePositiveStart ? { rebasePositiveStart: true } : {}) },
+      args: ["-hide_banner", "-nostats", "-nostdin", "-y", ...(rebasePositiveStart ? [] : ["-copyts"]), "-i", input,
+        "-map", `0:a:${sourceAudioIndex}`, "-vn", "-sn", "-dn", "-af", filter,
+        "-c:a", "wavpack", "-compression_level", "0",
+        "-avoid_negative_ts", avoidNegativeTs, "-f", "matroska"] };
+  }
+  const container = extension === ".mkv" ? "matroska" : extension === ".mov" ? "mov" : "mp4";
   return { extension,
     recipe: { kind: "single-audio-source", sourceAudioIndex, codec: "copy", container,
       copyts: !rebasePositiveStart, avoid_negative_ts: avoidNegativeTs,

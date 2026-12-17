@@ -21,6 +21,9 @@ const {
 const {
   createPluginMainSetup,
 } = require("./pluginMainSetup");
+const {
+  runTargetedVersionRefresh,
+} = require("./versionRefresh");
 
 async function runGpuNormalizePlugin(args, {
   details,
@@ -37,6 +40,15 @@ async function runGpuNormalizePlugin(args, {
     details,
   });
   if (setup.earlyResult) return setup.earlyResult;
+  if (setup.targetedRefresh) {
+    return await runTargetedVersionRefresh({
+      args,
+      refreshPlan: setup.targetedRefresh,
+      runtimeConfig: setup.runtimeConfig,
+      pluginStartedAt,
+      runShell,
+    });
+  }
 
   const {
     planSetup,

@@ -7,12 +7,13 @@ media transformations and hold exact source/candidate/destination authority.
 import fcntl
 import os
 from pathlib import Path
+import re
 import stat
 
-from media_history_store import canonical_root
+from media_history_store import canonical_root, publication_record_digest
 from media_private_state import private_json, retain_private
-from media_package_transaction import component, move_exclusive, sync_directory
-from media_file_observation import path_identity
+from media_package_transaction import component, move_exclusive, package_namespace, sync_directory
+from media_file_observation import path_identity, regular_file_descriptor
 
 
 def _path(value):
@@ -42,6 +43,75 @@ def same_retained_generation(actual, expected, renamed):
     # An intended rename changes ctime, but never content, inode, mode or mtime.
     return (actual[:6] == expected[:6] and actual[7] == expected[7]
             and (renamed or actual[6] == expected[6]))
+
+
+def _validate_retirement(root, record, retired):
+    if not re.fullmatch('[a-f0-9]{64}', retired['plan']):
+        raise ValueError('Invalid retirement publication')
+    path = root.parent / (retired['plan'] + '.plan')
+    installed = private_json(root / 'transaction' / 'replacement.json.installed')
+    transaction = [record, installed, private_json(path), private_json(path.with_suffix('.result')),
+                   private_json(path.with_suffix('.history-registration'))]
+    head = private_json(path.with_suffix('.cleanup-state'))
+    first, second = retired['first'], retired['second']
+    destination = _expected(installed['destinationIdentity'])
+    if (retired['schema'] != 'media-original-retirement.v1' or 'state' in retired
+            or head['state'] not in ('retiring', 'retired') or head != {**retired, 'state': head['state']}
+            or retired['proof'] != publication_record_digest(transaction)
+            or retired['retained'] != list(map(str, _expected(installed['retainedIdentity'])))
+            or not same_retained_generation(installed['retainedIdentity'], record['expected']['original'], True)
+            or len(retired['archive']) != 8 or retired['archive'][4] != str(destination[4])
+            or retired['archive'][7] != destination[7] or first['state'] != 'observed' or second['state'] != 'observed'
+            or not re.fullmatch('[a-f0-9]{64}', first['digest']) or first['digest'] != second['digest']
+            or not 120 <= second['at'] - first['at'] <= 86400):
+        raise ValueError('Invalid retirement record')
+
+
+def _reserved_bytes(root):
+    canonical_root(root)
+    retained = root / 'original'
+    stored = 0
+    if retained.exists() or retained.is_symlink():
+        canonical_root(retained)
+        for entry in retained.iterdir():
+            info = entry.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError('Unsafe retained original inventory')
+            stored += info.st_size
+    if stored:
+        return stored
+    acceptance = root / 'acceptance.json'
+    if not acceptance.exists() and not acceptance.is_symlink():
+        return 0
+    record = private_json(acceptance)
+    size = _expected(record['expected']['original'])[4]
+    if record.get('schema') != 'media-admitted-finish.v1' or size <= 0:
+        raise ValueError('Unrecognized original reservation')
+    retired = private_json(root / 'retired.json', missing_ok=True)
+    if retired is not None:
+        _validate_retirement(root, record, retired)
+        return 0
+    return size
+
+
+def reserve_original(acceptance, admission, assert_owner, *, limit=1024 ** 4):
+    """The immutable admission doubles as the reservation until the rename."""
+    state = acceptance.parent.parent
+    requested = _expected(admission['expected']['original'])[4]
+    if requested <= 0 or admission.get('schema') != 'media-admitted-finish.v1':
+        raise ValueError('Invalid original reservation')
+    with package_namespace(state, state):
+        _owned(assert_owner)
+        used = 0
+        for index, root in enumerate(state.iterdir()):
+            if index >= 100000:
+                raise ValueError('Retention inventory exceeds bound')
+            if root.name.endswith('.retention'):
+                used += _reserved_bytes(root)
+        if used + requested > limit:
+            raise ValueError(f'Original retention budget exceeded: used={used} requested={requested} limit={limit}')
+        _owned(assert_owner)
+        retain_private(acceptance, admission)
 
 
 def replace_retaining_original(original, candidate, destination, retained, journal,
@@ -97,6 +167,10 @@ def replace_retaining_original(original, candidate, destination, retained, journ
         if exists and private_json(journal) != intended:
             raise ValueError('Replacement plan differs from its immutable journal')
 
+        # Local to this locked transaction. A rename or restart always requires
+        # a fresh full digest. Settle both paths after any lengthy reads.
+        observed = {}
+
         def locations():
             _owned(assert_owner)
             for parent in parents:
@@ -106,8 +180,11 @@ def replace_retaining_original(original, candidate, destination, retained, journ
             found = {}
             for path in dict.fromkeys(paths[:4]):
                 if not (path.exists() or path.is_symlink()):
+                    observed.pop(path, None)
                     continue
-                actual = list(path_identity(path))
+                if path not in observed:
+                    observed[path] = list(path_identity(path))
+                actual = observed[path]
                 matches = [kind for kind, allowed, renamed in (
                     ('original', (original, retained), path == retained),
                     ('candidate', (candidate, destination), path == destination),
@@ -120,6 +197,9 @@ def replace_retaining_original(original, candidate, destination, retained, journ
             state = found['original'], found['candidate']
             if state not in ((original, candidate), (retained, candidate), (retained, destination)):
                 raise ValueError('Replacement ordering contradicts its durable plan')
+            for path in state:
+                with regular_file_descriptor(path, observed[path][:7]):
+                    pass
             return state
 
         state = locations()
@@ -151,8 +231,8 @@ def replace_retaining_original(original, candidate, destination, retained, journ
         receipt = {
             'schema': intended['schema'], 'scope': 'storage-retention-only',
             'status': 'installed', 'journal': str(journal),
-            'retained': str(retained), 'retainedIdentity': list(path_identity(retained)),
-            'destination': str(destination), 'destinationIdentity': list(path_identity(destination)),
+            'retained': str(retained), 'retainedIdentity': observed[retained],
+            'destination': str(destination), 'destinationIdentity': observed[destination],
         }
         _owned(assert_owner)
         retain_private(journal.with_suffix(journal.suffix + '.installed'), receipt)

@@ -88,14 +88,27 @@ function planPreparation(file, original, settings, exists = fs.existsSync) {
   const retained = streams.filter(stream => !removed.includes(stream));
   const promoteMp4 = canPromoteMkvToMp4(file, retained);
   const container = promoteMp4 ? "mp4" : file.container;
-  const outputs = ["-map", "0", ...removed.flatMap((s) => ["-map", `-0:${s.index}`]),
-    "-map_metadata", "0", "-map_chapters", "0", "-c", "copy"];
+  const inputs = ["-i", file._id];
+  const inBand = new Set(promoteMp4 ? retained.filter(stream => stream.codec_type === "video"
+    && stream.codec_name === "hevc" && stream.extradata_size === 23) : []);
+  // nofillin prevents guessed HEVC DTS, but also suppresses audio DTS and
+  // collapses copied audio timestamps. Isolate that demuxer to in-band video.
+  if (inBand.size) inputs.push("-fflags", "+nofillin", "-i", file._id);
+  const maps = inBand.size
+    ? retained.flatMap(stream => ["-map", `${inBand.has(stream) ? 1 : 0}:${stream.index}`])
+    : ["-map", "0", ...removed.flatMap((s) => ["-map", `-0:${s.index}`])];
+  const outputs = [...maps, "-map_metadata", "0", "-map_chapters", "0", "-c", "copy"];
   pushChapterCarrierExclusions(outputs, container, streams);
   if (promoteMp4) {
     let videoOrdinal = 0;
     for (const stream of retained) {
       if (stream.codec_type !== "video") continue;
       pushPlexMp4VideoTagArgs(outputs, videoOrdinal, stream.codec_name);
+      // A header-only hvcC has no parameter arrays. Feed the in-band sets
+      // to movenc in Annex B form so it can build hvc1 from the first packet.
+      if (inBand.has(stream)) {
+        outputs.push(`-bsf:v:${videoOrdinal}`, "hevc_mp4toannexb");
+      }
       videoOrdinal += 1;
     }
     pushMp4ConvertibleSubtitleArgs(outputs, retained);
@@ -106,7 +119,7 @@ function planPreparation(file, original, settings, exists = fs.existsSync) {
   pushMp4MetadataTagsArgs(outputs, container);
   const extractions = [...targets].filter(([target]) => !exists(target));
   const remuxRequired = removed.length > 0 || promoteMp4;
-  return { changed: remuxRequired || extractions.length > 0, remuxRequired, container, outputs,
+  return { changed: remuxRequired || extractions.length > 0, remuxRequired, container, inputs, outputs,
     retainedStreamIndices: retained.map(stream => stream.index),
     subtitleTargets: [...targets].map(([file, sourceIndex]) => ({ sourceIndex, file })),
     extraOutputs: extractions.flatMap(([target, index]) => ["-map", `0:${index}`, "-c:s", "srt", target]) };
@@ -139,7 +152,7 @@ async function prepareMedia(args, settings, runtime) {
   const subtitles = bindSubtitleExtractions(plan.subtitleTargets, extractionFailed);
   const prepared = plan.remuxRequired ? await runtime.execute(args, {
     label: "Preparing selected streams and subtitle companions", container: plan.container,
-    inputs: ["-i", args.inputFileObj._id], outputs: plan.outputs }) : args.inputFileObj;
+    inputs: plan.inputs, outputs: plan.outputs, carrierSource: source._id }) : args.inputFileObj;
   args.variables.mediaPipelinePreparation = bindPreparationMap(source, prepared,
     plan.retainedStreamIndices, args.originalLibraryFile._id);
   args.variables.mediaPipelinePreparationPlan = { sourceId: source._id, extractionFailed, subtitles };

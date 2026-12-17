@@ -98,12 +98,12 @@ function createCpuLoudnormScheduler({
     const background = opts.background === true;
     const queuedAt = Date.now();
     if (useGpuFirstPassForPlan(plan)) {
-      return startGpuFirstPassTask(plan, {
+      return cpuLoudnormMeasurementStore.publishTask(key, startGpuFirstPassTask(plan, {
         key,
         background,
         queuedAt,
         opts,
-      });
+      }));
     }
     return startSingleCpuLoudnormTask(plan, { key, background, queuedAt, opts });
   };
@@ -180,6 +180,9 @@ function createCpuLoudnormScheduler({
     let started = 0;
     for (let idx = afterPlanIdx; idx < processingPlans.length; idx += 1) {
       const nextPlan = processingPlans[idx];
+      // Prefetch runs while active GPU work owns the device; never overlap a
+      // second CUDA first-pass process with an active GPU final-apply pass.
+      if (useGpuFirstPassForPlan(nextPlan)) continue;
       const key = cpuLoudnormKey(nextPlan);
       const externalCached = !useGpuFirstPassForPlan(nextPlan) ? cachedCpuLoudnormForPlan(nextPlan) : null;
       if (cpuLoudnormMeasurementStore.hasPendingOrReady(key) || externalCached) continue;

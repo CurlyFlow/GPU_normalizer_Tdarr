@@ -81,7 +81,12 @@ function validateTransportReceipt(value, request) {
   });
   assert.deepEqual(value.values.map(item => item.map_id), request.audioMap.map(map => map.id));
   for (const item of value.values) {
-    assert.equal(item.status, "pass"); assert.deepEqual(item.errors, []); validateNativePcmPair(item);
+    assert.equal(item.status, "pass"); assert.deepEqual(item.errors, []);
+    if (item.packetCopyFallback === true) {
+      assert.ok(Number.isSafeInteger(item.packets) && item.packets > 0, "Invalid copied audio packet fallback");
+    } else {
+      validateNativePcmPair(item);
+    }
   }
   assert.equal(value.payloads.length, request.audioMap.length);
   assert.ok(value.payloads.every((item, index) => item.index === index && Number.isSafeInteger(item.packets) && item.packets > 0));

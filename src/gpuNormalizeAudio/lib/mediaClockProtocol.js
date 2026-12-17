@@ -45,10 +45,26 @@ function validateSourceClockTick(tick) {
   }
 }
 
-function validateRequest(request) {
+function validateTransportBinding(binding, directory) {
+  if (!binding || Object.keys(binding).sort().join() !== "file,identity"
+      || typeof binding.file !== "string" || binding.file.includes("\0") || !path.isAbsolute(binding.file)
+      || path.resolve(binding.file) !== binding.file || fs.realpathSync(binding.file) !== binding.file
+      || Object.keys(binding.identity || {}).sort().join() !== "bytes,sha256,stamp"
+      || !/^[a-f0-9]{64}$/.test(binding.identity.sha256)
+      || !Number.isSafeInteger(binding.identity.bytes) || binding.identity.bytes < 1
+      || typeof binding.identity.stamp !== "string"
+      || path.basename(binding.file) !== "receipt.json"
+      || !binding.file.startsWith(directory + path.sep)
+      || !/^\.media-transport-receipt-[A-Za-z0-9]+$/.test(path.basename(path.dirname(binding.file)))) {
+    throw Error("Invalid verified transport receipt binding");
+  }
+}
+
+function validateRequest(request, { allowVerifiedTransport = false } = {}) {
   const hasEof = request && Object.hasOwn(request, "eofContext");
   const hasTick = request && Object.hasOwn(request, "sourceClockTick");
-  const expectedKeys = `audioMap,candidateFile,directory,${hasEof ? "eofContext," : ""}ffmpegPath,ffprobePath,${hasTick ? "sourceClockTick," : ""}sourceFile,videoMap`;
+  const hasTransport = allowVerifiedTransport && request && Object.hasOwn(request, "verifiedTransport");
+  const expectedKeys = `audioMap,candidateFile,directory,${hasEof ? "eofContext," : ""}ffmpegPath,ffprobePath,${hasTick ? "sourceClockTick," : ""}sourceFile,${hasTransport ? "verifiedTransport," : ""}videoMap`;
   if (!request || Object.keys(request).sort().join() !== expectedKeys) {
     throw Error("Invalid clock verification request");
   }
@@ -60,6 +76,7 @@ function validateRequest(request) {
   }
   if (hasEof) validateEofBinding(request.eofContext, request.directory);
   if (hasTick) validateSourceClockTick(request.sourceClockTick);
+  if (hasTransport) validateTransportBinding(request.verifiedTransport, request.directory);
   for (const key of ["ffmpegPath", "ffprobePath"]) {
     if (typeof request[key] !== "string" || !request[key].trim() || request[key].includes("\0")) throw Error("Invalid media executable");
   }

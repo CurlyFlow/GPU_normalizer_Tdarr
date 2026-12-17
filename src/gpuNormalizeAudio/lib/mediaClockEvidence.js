@@ -76,32 +76,18 @@ function headersMatch(beforeHeaders, afterHeaders, allowEquivalentExtradata) {
   return extradataDiffs === 1 && allowEquivalentExtradata() === true;
 }
 
-// SHA-256 of the 2-byte empty 3GPP Timed Text packet (`0x00 0x00`) that FFmpeg
-// `movenc.c` (`mov_write_subtitle_end_packet`) injects with duration=0 during MP4 copy.
-const EMPTY_MOV_TEXT_SHA256 = '96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7';
-
-function nextPacketRow(iterator, skipMovTextEmptyMarkers) {
-  while (true) {
-    const step = iterator.next();
-    if (step.done || !skipMovTextEmptyMarkers) return step;
-    const row = step.value;
-    if (!(row.length === 6 && row[4] === '2' && row[5] === EMPTY_MOV_TEXT_SHA256)) return step;
-  }
-}
-
-function videoShift(source, output, comparePixels, options = {}) {
+function videoEvidence(source, output, comparePayload, options = {}) {
   try {
     const before = packetEvidence(source), after = packetEvidence(output);
     if (!headersMatch(before.headers, after.headers, options.allowEquivalentExtradata)) {
       assert.deepEqual(after.headers, before.headers, 'Video configuration changed');
     }
-    let offset, pendingDur = null;
-    const skipZeroMovTextEnd = Boolean(options.allowZeroDurationMovTextEnd);
+    let offset, pendingDur = null, count = 0;
     const matroskaCoarse = before.base.numerator === 1n && before.base.denominator === 1000n
       && after.base.numerator === 1n && after.base.denominator === 1000n;
     while (true) {
-      const left = nextPacketRow(before.rows, skipZeroMovTextEnd);
-      const right = nextPacketRow(after.rows, skipZeroMovTextEnd);
+      const left = before.rows.next();
+      const right = after.rows.next();
       assert.equal(right.done, left.done, 'Video packet count changed');
       if (left.done) break;
       const prior = left.value, next = right.value;
@@ -114,9 +100,9 @@ function videoShift(source, output, comparePixels, options = {}) {
       offset ??= subtract(packetTime(next[1], after.base), packetTime(prior[1], before.base));
       assert.equal(next[0], prior[0]);
       assert.equal(next[4], prior[4], 'Video packet/frame size changed');
-      if (comparePixels) assert.deepEqual(next.slice(5), prior.slice(5), 'Video packet payload changed');
-      const sameDur = sameTime(packetTime(next[3], after.base), packetTime(prior[3], before.base))
-        || (skipZeroMovTextEnd && BigInt(next[3]) === 0n);
+      if (comparePayload) assert.deepEqual(next.slice(5), prior.slice(5), 'Video packet payload changed');
+      count++;
+      const sameDur = sameTime(packetTime(next[3], after.base), packetTime(prior[3], before.base));
       if (!sameDur) {
         assert.ok(matroskaCoarse && BigInt(next[3]) > 0n, 'Video packet duration changed');
         pendingDur = { expectedNextDts: BigInt(next[1]) + BigInt(next[3]), priorDur: BigInt(prior[3]), nextDur: BigInt(next[3]) };
@@ -131,7 +117,7 @@ function videoShift(source, output, comparePixels, options = {}) {
         && pendingDur.nextDur <= pendingDur.priorDur * 2n + 2n, 'Video packet duration changed');
     }
     assert.ok(offset !== undefined, 'Missing packet evidence');
-    return offset;
+    return { offset, count };
   } finally {
     source.return?.();
     output.return?.();
@@ -139,13 +125,7 @@ function videoShift(source, output, comparePixels, options = {}) {
 }
 
 function copiedVideoShift(source, output, options = {}) {
-  return videoShift(source, output, true, options);
-}
-
-// Only for an explicitly permitted lossy transform. Independent reference pixels
-// are checked separately; source frame count/order and rational clocks still match.
-function transformedVideoShift(source, output) {
-  return videoShift(source, output, false);
+  return videoEvidence(source, output, true, options).offset;
 }
 
 // Fast packet-copy timeline verification for NVENC-transcoded video without
@@ -331,5 +311,5 @@ function compareAudioTimeline(source, output, sourceSpec, outputSpec, offset) {
   }
 }
 
-module.exports = { copiedVideoShift, transformedVideoShift, transformedPacketShift, copiedVideoOffset, compareAudioTimeline,
+module.exports = { videoEvidence, copiedVideoShift, transformedPacketShift, copiedVideoOffset, compareAudioTimeline,
   createAudioTimelineAccumulator, decodedAudioTimeline, compareAudioTimelines, comparePacketPayloads };

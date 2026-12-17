@@ -5,7 +5,7 @@ const { inspectStreams, inspectMedia } = require("./mediaSourceProbe");
 const { framehash } = require("./mediaFrameEvidence");
 const { copiedVideoShift, transformedPacketShift } = require("./mediaClockEvidence");
 const { promotedVideoPackets } = require("./mediaVideoPresentation");
-const { verifyMappedAudioClocks, equivalentHevcExtradata } = require("./mediaClockVerification");
+const { verifyMappedAudioClocks, equivalentHevcExtradata, createEvidenceCache, prewarmClockEvidence } = require("./mediaClockVerification");
 const { verifyCopiedAudio } = require("./mediaCopiedAudio");
 const { fileDigest } = require("./mediaEvidenceFiles");
 const { canonicalSideDataList, isMkvToMp4Promotion, verifyMetadataCarriers } = require("./mediaMetadataEvidence");
@@ -61,7 +61,7 @@ function verifyEncodedAudioBytes(sourceLines, candidateLines) {
   assert.fail("Encoded audio packet payload changed");
 }
 
-async function verifyVideoStage(request, directory, tools) {
+async function verifyVideoStage(request, directory, tools, { initialDigests = null } = {}) {
   const source = inspectStreams(request.sourceFile, tools.ffprobe), candidate = inspectStreams(request.candidateFile, tools.ffprobe);
   const sourceVideo = source.filter(stream => stream.type === "video"), candidateVideo = candidate.filter(stream => stream.type === "video");
   const sourceAudio = source.filter(stream => stream.type === "audio"), candidateAudio = candidate.filter(stream => stream.type === "audio");
@@ -73,52 +73,70 @@ async function verifyVideoStage(request, directory, tools) {
   const containerPromotion = isMkvToMp4Promotion(beforeMedia, inspectMedia(request.candidateFile, tools.ffprobe));
   const converted = sourceVideo.some(stream => !isPlexDirectVideoCodec(stream.codec_name));
   if (converted !== (request.encoder !== null)) throw Error("Executed video encoder does not match source codecs");
-  let offset = null;
-  const videos = sourceVideo.map((stream, index) => {
-    const actual = candidateVideo[index];
-    const transcoded = !isPlexDirectVideoCodec(stream.codec_name);
-    if (transcoded && (["smpte2084", "arib-std-b67"].includes(stream.color_transfer)
-        || (stream.side_data_list || []).length)) throw Error("HDR/side-data video conversion lacks an independently admitted carrier transform");
-    assert.deepEqual(videoProperties(actual, transcoded, containerPromotion),
-      videoProperties(stream, transcoded, containerPromotion), "Video native pixels, geometry, color or HDR metadata changed");
-    const expectedCodec = transcoded ? "hevc" : stream.codec_name;
-    if (actual.codec_name !== expectedCodec) throw Error("Video stage did not produce the intended target codec");
-    const sourcePackets = framehash(request.sourceFile, `0:v:${index}`, "copy", tools.ffmpeg, directory);
-    const candidatePackets = framehash(request.candidateFile, `0:v:${index}`, "copy", tools.ffmpeg, directory);
-    const hevcCopy = !transcoded && stream.codec_name === "hevc" && actual.codec_name === "hevc";
-    const packets = transcoded ? null : promotedVideoPackets(request.sourceFile, request.candidateFile,
-      index, index, sourcePackets, candidatePackets);
-    const shift = transcoded
-      ? transformedPacketShift(sourcePackets, candidatePackets)
-      : copiedVideoShift(packets.source, packets.output,
-        hevcCopy ? { allowEquivalentExtradata: () => equivalentHevcExtradata(request.sourceFile, index, request.candidateFile, index, tools.ffprobe) } : {});
-    if (offset && !sameOffset(offset, shift)) throw Error("Video streams have independent timeline shifts");
-    offset = shift;
-    return { index, status: "pass", kind: transcoded ? "hevc_nvenc" : "copy" };
-  });
-  const referencePackets = candidate.map((_, index) => ({ index, status: "pass" }));
-  sourceAudio.forEach((_, index) => {
-    verifyEncodedAudioBytes(
-      framehash(request.sourceFile, `0:a:${index}`, "copy", tools.ffmpeg, directory),
-      framehash(request.candidateFile, `0:a:${index}`, "copy", tools.ffmpeg, directory),
-    );
-  });
   const audioMap = sourceAudio.map((stream, index) => ({ id: `video-a${index}`,
     sourceIndex: index, candidateIndex: index, channels: Number(stream.channels), rate: Number(stream.sample_rate), sampleBytes: 8, compareSamples: true }));
-  const preserved = preserveVideoAudio(request, source, candidate, audioMap, offset, directory, tools);
-  const spec = { sourceFile: request.sourceFile, candidateFile: preserved.output, sourceStreams: source,
-    candidateStreams: inspectStreams(preserved.output, tools.ffprobe), audioMap, ffmpegPath: tools.ffmpeg, ffprobePath: tools.ffprobe, directory };
-  const clock = verifyMappedAudioClocks(spec, offset);
-  const copiedAudio = await verifyCopiedAudio(spec);
-  const errors = [...clock.errors, ...copiedAudio.flatMap(item => item.errors)];
-  const afterMedia = inspectMedia(preserved.output, tools.ffprobe);
-  const metadata = verifyMetadataCarriers(beforeMedia, afterMedia,
-    { numerator: String(offset.numerator), denominator: String(offset.denominator) },
-    { containerPromotion: isMkvToMp4Promotion(beforeMedia, afterMedia) });
-  return { reference: null, referencePackets, videos,
-    commonOffset: { numerator: String(offset.numerator), denominator: String(offset.denominator) },
-    audio: clock.audio, audioWindows: preserved.windows, copiedAudio, metadata, errors, output: { file: preserved.output, identity: fileDigest(preserved.output) },
-    transport: preserved.transport };
+  const evidenceCache = createEvidenceCache(directory);
+  try {
+    const extraFramehashes = sourceAudio.flatMap((_, index) => [
+      { file: request.sourceFile, selector: `0:a:${index}`, codec: "copy" },
+      { file: request.candidateFile, selector: `0:a:${index}`, codec: "copy" },
+    ]);
+    await prewarmClockEvidence({
+      sourceFile: request.sourceFile, candidateFile: request.candidateFile,
+      sourceStreams: source, candidateStreams: candidate, audioMap,
+      ffmpegPath: tools.ffmpeg, ffprobePath: tools.ffprobe, directory,
+    }, evidenceCache, extraFramehashes);
+    let offset = null;
+    const videos = sourceVideo.map((stream, index) => {
+      const actual = candidateVideo[index];
+      const transcoded = !isPlexDirectVideoCodec(stream.codec_name);
+      if (transcoded && (["smpte2084", "arib-std-b67"].includes(stream.color_transfer)
+          || (stream.side_data_list || []).length)) throw Error("HDR/side-data video conversion lacks an independently admitted carrier transform");
+      assert.deepEqual(videoProperties(actual, transcoded, containerPromotion),
+        videoProperties(stream, transcoded, containerPromotion), "Video native pixels, geometry, color or HDR metadata changed");
+      const expectedCodec = transcoded ? "hevc" : stream.codec_name;
+      if (actual.codec_name !== expectedCodec) throw Error("Video stage did not produce the intended target codec");
+      const sourcePackets = framehash(request.sourceFile, `0:v:${index}`, "copy", tools.ffmpeg, directory, null, evidenceCache);
+      const candidatePackets = framehash(request.candidateFile, `0:v:${index}`, "copy", tools.ffmpeg, directory, null, evidenceCache);
+      const hevcCopy = !transcoded && stream.codec_name === "hevc" && actual.codec_name === "hevc";
+      const packets = transcoded ? null : promotedVideoPackets(request.sourceFile, request.candidateFile,
+        index, index, sourcePackets, candidatePackets);
+      const shift = transcoded
+        ? transformedPacketShift(sourcePackets, candidatePackets)
+        : copiedVideoShift(packets.source, packets.output,
+          hevcCopy ? { allowEquivalentExtradata: () => equivalentHevcExtradata(request.sourceFile, index, request.candidateFile, index, tools.ffprobe) } : {});
+      if (offset && !sameOffset(offset, shift)) throw Error("Video streams have independent timeline shifts");
+      offset = shift;
+      return { index, status: "pass", kind: transcoded ? "hevc_nvenc" : "copy" };
+    });
+    const referencePackets = candidate.map((_, index) => ({ index, status: "pass" }));
+    sourceAudio.forEach((_, index) => {
+      verifyEncodedAudioBytes(
+        framehash(request.sourceFile, `0:a:${index}`, "copy", tools.ffmpeg, directory, null, evidenceCache),
+        framehash(request.candidateFile, `0:a:${index}`, "copy", tools.ffmpeg, directory, null, evidenceCache),
+      );
+    });
+    const preserved = preserveVideoAudio(request, source, candidate, audioMap, offset, directory, tools, evidenceCache);
+    const spec = { sourceFile: request.sourceFile, candidateFile: preserved.output, sourceStreams: source,
+      candidateStreams: preserved.output === request.candidateFile ? candidate : inspectStreams(preserved.output, tools.ffprobe),
+      audioMap, ffmpegPath: tools.ffmpeg, ffprobePath: tools.ffprobe, directory, evidenceCache };
+    const clock = verifyMappedAudioClocks(spec, offset);
+    const copiedAudio = await verifyCopiedAudio({ ...spec, allowPacketCopyFastPath: true });
+    const errors = [...clock.errors, ...copiedAudio.flatMap(item => item.errors)];
+    const afterMedia = inspectMedia(preserved.output, tools.ffprobe);
+    const metadata = verifyMetadataCarriers(beforeMedia, afterMedia,
+      { numerator: String(offset.numerator), denominator: String(offset.denominator) },
+      { containerPromotion: isMkvToMp4Promotion(beforeMedia, afterMedia) });
+    const outputIdentity = preserved.transport?.output?.identity
+      || initialDigests?.get(preserved.output)
+      || fileDigest(preserved.output);
+    return { reference: null, referencePackets, videos,
+      commonOffset: { numerator: String(offset.numerator), denominator: String(offset.denominator) },
+      audio: clock.audio, audioWindows: preserved.windows, copiedAudio, metadata, errors, output: { file: preserved.output, identity: outputIdentity },
+      transport: preserved.transport };
+  } finally {
+    evidenceCache.dispose();
+  }
 }
 
 module.exports = { verifyVideoStage };

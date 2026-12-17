@@ -103,6 +103,8 @@ function parseOutputProbe(output) {
       codec_type: type,
       codec_name: match[4].toLowerCase(),
       channels: type === "audio" ? audioChannelsFromProbeLine(line) : null,
+      missingStandardSurroundLayout: type === "audio" && match[4].toLowerCase() === "aac"
+        && /\b[56]\s+channels?\b/i.test(line),
       tags: match[2] ? { language: match[2] } : {},
     });
   }
@@ -148,6 +150,9 @@ function validateOutputStreams(expectedStreams, actualStreams) {
       || (expected.language && actualLanguage !== expected.language);
     if (mismatched) {
       throw new Error(`GPU normalize output validation failed at stream ${idx}: expected ${describeExpectedStream(expected)}, found ${describeActualStream(actual)}`);
+    }
+    if (actual.missingStandardSurroundLayout === true) {
+      throw new Error(`GPU normalize output validation failed at stream ${idx}: AAC surround track (${actualChannels}ch) lacks a standard MPEG-4 channel layout`);
     }
   }
 }

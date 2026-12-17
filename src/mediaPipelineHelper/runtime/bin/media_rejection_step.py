@@ -166,8 +166,23 @@ def _reject_sibling_episode(authority, source, rejection, media_before, state, p
             'nativeStatus': 'SiblingDeferred', 'auditBefore': str(audit_path), 'auditAfter': str(after)}
 
 
+def _complete_local_rejection(authority, state, plan, source):
+    authority.assert_owner()
+    if plan.get('audit') and source.exists():
+        assert_decision_source(plan['audit'])
+    cleanup_package(authority, source.parent, plan)
+    after = None
+    if plan.get('audit'):
+        after = retain_decision_result(state, plan['audit'], plan['auditPath'],
+            {'sourceAbsent': not source.exists(), 'packageAbsent': not source.parent.exists(),
+             'nativeStatus': 'LocalCleanup', 'tdarrRemoval': 'requested-on-flow-completion',
+             'normalized': False})
+    return {'rejected': True, 'removedPackage': True, 'nativeStatus': 'LocalCleanup',
+            **({'auditBefore': plan['auditPath'], 'auditAfter': str(after)} if after else {})}
+
+
 def reject_download(request, read_staged, *, wait=time.sleep, now=time.monotonic, prepare_only=False,
-                    min_file_size_bytes=0, remove_file=None):
+                    min_file_size_bytes=0, remove_file=None, inspect_arr=None, require_downloader_ack=True):
     expected = {'fileObjects', 'rejection', 'stagingRoot', 'completedRoot', 'stateRoot'}
     if not isinstance(request, dict) or set(request) != expected:
         raise ValueError('Exact active plugin rejection request is required')
@@ -206,14 +221,17 @@ def reject_download(request, read_staged, *, wait=time.sleep, now=time.monotonic
             return {'rejectionPrepared': True, 'auditPath': plan.get('auditPath')}
         if plan.get('audit') and source.exists():
             assert_decision_source(plan['audit'])
+        if not require_downloader_ack:
+            return _complete_local_rejection(authority, state, plan, source)
         outgoing = plan['request']
         message = failure_message(outgoing)
         path = state / (request_key(outgoing) + '.rejection-request')
         with rejection_lease(path):
-            return finish_rejection(authority, path, plan, message, source, wait, now)
+            return finish_rejection(authority, path, plan, message, source, wait, now, inspect_arr=inspect_arr)
 
 
-def finish_rejection(authority, path, plan, message, source, wait, now, *, before_cleanup=lambda: None):
+def finish_rejection(authority, path, plan, message, source, wait, now, *,
+                     before_cleanup=lambda: None, inspect_arr=None):
     outgoing = plan['request']
     authority.assert_owner()
     retain_private(path, outgoing)
@@ -245,5 +263,12 @@ def finish_rejection(authority, path, plan, message, source, wait, now, *, befor
               'tdarrRemoval': 'requested-on-flow-completion',
               **({'normalizationPerformedByRejection': False} if outgoing.get('publication') else {'normalized': False})})
     retain_private(path.with_suffix('.rejection-cleaned'), result)
+    observation = None
+    if inspect_arr is not None:
+        try:
+            observation = inspect_arr(result.get('sab'), message)
+        except Exception as error:
+            observation = {'status': 'unavailable', 'error': type(error).__name__}
     return {'rejected': True, 'removedPackage': True, 'nativeStatus': 'Failed',
-            **({'auditBefore': plan['auditPath'], 'auditAfter': str(after)} if after else {})}
+            **({'auditBefore': plan['auditPath'], 'auditAfter': str(after)} if after else {}),
+            **({'arrQueueObservation': observation} if observation is not None else {})}

@@ -14,6 +14,7 @@ const { mediaTools } = require("./mediaTools");
 const { rejectInferiorPublication } = require("./pipelineQualityRejection");
 const { recordProcessingDecision } = require("./pipelineDecisionAudit");
 const { pipelineSettings } = require("./pipelineSettings");
+const { setTimeout: delay } = require("node:timers/promises");
 
 function pipelineContext(args, context, dependencies) {
   (dependencies.initialize || initializePluginInputs)(args, context.details);
@@ -41,9 +42,25 @@ async function finishRejection({ working, runPhase, publish }) {
   return { ...rejected, variables: working.variables };
 }
 
+async function admitCheckpoint({ working, publish, runPhase }, wait = delay) {
+  const inspect = () => runPhase("cpu", () => publish(working, { resumeOnly: true }));
+  let result = await inspect();
+  if (!result.awaitOriginal) return result;
+  // Never occupy a CPU slot or namespace lease needed by the original job.
+  const deadline = performance.now() + 14400000;
+  while (result.awaitOriginal) {
+    if (performance.now() >= deadline) throw Error("Original job did not release its replacement");
+    working.jobLog("Waiting for the original job to release its verified replacement.");
+    await wait(10000);
+    result = await inspect();
+  }
+  if (result.outputNumber !== 3) throw Error("Waiting replacement lost its verified continuation");
+  return result;
+}
+
 async function preparePipeline(args, context, dependencies = {}) {
   const phase = pipelineContext(args, context, dependencies);
-  const { working, settings, runtime, runPhase, publish } = phase;
+  const { working, settings, runtime, runPhase } = phase;
   // A new prepare invocation must not borrow any prior job's continuation.
   delete working.variables.mediaPipeline;
   delete working.variables.mediaPipelineAudio;
@@ -61,18 +78,26 @@ async function preparePipeline(args, context, dependencies = {}) {
   delete working.variables.mediaPipelinePreparationIntent;
   delete working.variables.mediaPipelinePreparationPlan;
   delete working.variables.mediaPipelineConcurrency;
+  delete working.variables.mediaPipelineCpuValueAudit;
   delete working.variables.gpuNormalizeAudioClock;
   delete working.variables.gpuNormalizeAudioValues;
   delete working.variables.gpuNormalizeAudioTransport;
   delete working.variables.gpuNormalizeAudioHandoff;
   delete working.variables.mediaPipelineVideo;
-  const prunedCompanion = await (dependencies.pruneSmallCompanion || pruneBelowMinimumCompanion)(working);
-  if (prunedCompanion) return prunedCompanion;
-  const checkpoint = await runPhase("cpu", () => publish(working, { resumeOnly: true }));
+  const prune = dependencies.pruneSmallCompanion || pruneBelowMinimumCompanion;
+  const possibleReplacement = (working.originalLibraryFile?._id || working.inputFileObj._id).endsWith(".mp4");
+  if (!possibleReplacement) {
+    const pruned = await prune(working);
+    if (pruned) return pruned;
+  }
+  const checkpoint = await admitCheckpoint(phase, dependencies.waitForOriginal);
   const inheritedConcurrency = {
     maxConcurrentCpuJobs: working.inputs.maxConcurrentCpuJobs,
     maxConcurrentJobs: working.inputs.maxConcurrentJobs,
   };
+  if (checkpoint.outputNumber === 2 && checkpoint.variables?.removeFromTdarr === true) {
+    return checkpoint;
+  }
   if (checkpoint.outputNumber === 3) {
     if (!checkpoint.variables?.mediaPipelineReplacement) holdUnprovenFinishedCheckpoint();
     working.variables = { ...checkpoint.variables, mediaPipelineConcurrency: inheritedConcurrency };
@@ -83,6 +108,10 @@ async function preparePipeline(args, context, dependencies = {}) {
     return { outputFileObj: working.inputFileObj, outputNumber: 3, variables: working.variables };
   }
   if (checkpoint.outputNumber !== 1) throw new Error("Unsupported checkpoint admission outcome");
+  if (possibleReplacement) {
+    const pruned = await prune(working);
+    if (pruned) return pruned;
+  }
   // Owned restart restores the original before its path or size is inspected.
   // A sealed publication is a handoff, not a new normalization input.
   const inputRejection = await (dependencies.checkSize || checkInputSize)(working);
@@ -94,16 +123,22 @@ async function preparePipeline(args, context, dependencies = {}) {
     container: "mp4", video: { codec: "HEVC", preset: settings.videoPreset, quality: settings.videoQuality },
     streamPolicy: settings, audio: "explicit following audio node; its effective input plan is captured before execution",
   }));
+  let prepared;
   try {
-    working.inputFileObj = await runPhase("cpu", () => prepareMedia(working, settings, runtime));
+    prepared = await runPhase("cpu", () => prepareMedia(working, settings, runtime));
   } catch (error) {
     if (error.code !== "UNRECOVERABLE_MEDIA_INPUT") throw error;
     working.variables = rejectInput(working, "unreadableMedia").variables;
     working.variables.gpuNormalizeAudioRejection.evidence = error.evidence;
     return await finishRejection(phase);
   }
+  working.inputFileObj = prepared;
   await runPhase("cpu", () => runtime.verifyPreparation(working, settings));
-  working.variables = { ...working.variables, mediaPipelineConcurrency: inheritedConcurrency };
+  working.variables = {
+    ...working.variables,
+    mediaPipelineConcurrency: inheritedConcurrency,
+    mediaPipelineCpuValueAudit: settings.verifyAudioWithCpuOracle,
+  };
   prepareContract(working, "prepared");
   return { outputFileObj: working.inputFileObj, outputNumber: 1, variables: working.variables };
 }
@@ -124,8 +159,11 @@ async function finishPipeline(args, context, dependencies = {}) {
   working.inputFileObj = published.outputFileObj;
   working.variables = published.variables;
   if (published.variables.gpuNormalizeAudioNaming?.deferredPublication === true) {
-    working.jobLog("Episode verified and replaced in staging; deferring multi-episode package publication until remaining siblings finish.");
-    return { ...published, variables: { ...working.variables, gpuNormalizeAudioImport: { state: "deferred-sibling", imported: false } } };
+    const rescan = published.variables.gpuNormalizeAudioNaming.deferredReason === "rescan";
+    working.jobLog(rescan ? "Verified replacement in staging; leaving publication to its active rescan."
+      : "Episode verified and replaced in staging; deferring multi-episode package publication until remaining siblings finish.");
+    return { ...published, variables: { ...working.variables,
+      gpuNormalizeAudioImport: { state: rescan ? "deferred-rescan" : "deferred-sibling", imported: false } } };
   }
   await runPhase("cpu", () => (dependencies.audit || recordProcessingDecision)(working, "published"));
   if (!String(working.inputs.arr_host || "").trim()) {

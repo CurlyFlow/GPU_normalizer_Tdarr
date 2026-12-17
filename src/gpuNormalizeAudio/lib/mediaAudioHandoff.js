@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { fileDigest, sameFileGeneration, readRetainedReceipt, retainedReceipt, writePrivateReceipt } = require("./mediaEvidenceFiles");
+const { fileDigest, confirmFileDigest, sameFileGeneration, readRetainedReceipt, retainedReceipt, writePrivateReceipt } = require("./mediaEvidenceFiles");
 const { validateReceipt } = require("./mediaClockProtocol");
 const { CPU_PLUGIN_SHA256, validateValueReceipt } = require("./mediaAudioValueProtocol");
 const { createAudioSelectionIntent, approveAudioValueMaps, audioValueMaps } = require("./audioValueSelection");
@@ -35,10 +35,11 @@ function bindAudioHandoff(args, temporary, output, { audioSpecs = null, outputCo
     }
     if (temporary === output || path.dirname(temporary) !== path.dirname(output) || fs.existsSync(temporary)
         || fs.realpathSync(output) !== output) throw Error("Audio handoff is not the expected completed rename");
-    const source = { file: args.inputFileObj._id, identity: fileDigest(args.inputFileObj._id) };
-    const candidate = { file: output, identity: fileDigest(output) };
     const proofInputs = values ? values.inputs : clock.inputs;
-    if (!sameFileGeneration(proofInputs.find(input => input.file === source.file)?.identity, source.identity)
+    const expectedSource = proofInputs.find(input => input.file === args.inputFileObj._id)?.identity;
+    const source = { file: args.inputFileObj._id, identity: confirmFileDigest(args.inputFileObj._id, expectedSource) };
+    const candidate = { file: output, identity: fileDigest(output) };
+    if (!sameFileGeneration(expectedSource, source.identity)
         || !sameFileGeneration(proofInputs.find(input => input.file === temporary)?.identity, candidate.identity, true)) {
       throw Error("Audio handoff changed its verified file generation");
     }
@@ -57,13 +58,13 @@ function bindAudioHandoff(args, temporary, output, { audioSpecs = null, outputCo
         assert.equal(timed[key], map[key], "Audio clocks differ from configured selection");
       }
     });
-    assert.deepEqual(fileDigest(source.file), source.identity, "Selection source generation changed");
-    assert.deepEqual(fileDigest(candidate.file), candidate.identity, "Selection output generation changed");
+    assert.deepEqual(confirmFileDigest(source.file, source.identity), source.identity, "Selection source generation changed");
+    assert.deepEqual(confirmFileDigest(candidate.file, candidate.identity), candidate.identity, "Selection output generation changed");
     assert.deepEqual(decoderIdentity(toolsRef.prober.executable), toolsRef.prober, "Selection prober generation changed");
     const evidence = values ? [retainedReceipt(clock), retainedReceipt(values)] : [retainedReceipt(clock)];
     if (values) {
       for (const input of values.results.flatMap(audioReferenceInputs)) {
-        if (!sameFileGeneration(input.identity, fileDigest(input.file))) {
+        if (!sameFileGeneration(input.identity, confirmFileDigest(input.file, input.identity))) {
           throw Error("Audio comparison reference changed before handoff");
         }
       }

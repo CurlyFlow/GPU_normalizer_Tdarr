@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { fileDigest, sameFileGeneration, readRetainedReceipt } = require("./mediaEvidenceFiles");
+const { fileDigest, confirmFileDigest, sameFileGeneration, readRetainedReceipt } = require("./mediaEvidenceFiles");
 const { validateValueReceipt, normalizesAudio } = require("./mediaAudioValueProtocol");
 const { audioReferenceInputs } = require("./mediaAudioReference");
 const { requireStageProducer } = require("./mediaStageProducer");
@@ -39,7 +39,7 @@ function readAudioValueBasis(request, renamed = null) {
       assert.ok(!fs.existsSync(renamed.from) && fs.realpathSync(renamed.to) === renamed.to);
       assert.ok(sameFileGeneration(input.identity, fileDigest(renamed.to), true), "Audio basis rename generation changed");
     } else {
-      assert.ok(sameFileGeneration(input.identity, fileDigest(input.file)), "Audio comparison basis generation changed");
+      assert.ok(sameFileGeneration(input.identity, confirmFileDigest(input.file, input.identity)), "Audio comparison basis generation changed");
     }
   }
   return previous;

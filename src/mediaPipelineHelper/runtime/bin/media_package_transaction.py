@@ -3,6 +3,7 @@
 import ctypes
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import stat
@@ -58,6 +59,67 @@ def component(value):
     return value
 
 
+def publication_entry(path, *, content=False):
+    """Only Move may carry a single opaque subtitle archive. Never unpack it."""
+    info = path.lstat()
+    if path.name != 'Subs' or not stat.S_ISDIR(info.st_mode):
+        return identity(path)
+    base = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+    with ExitStack() as stack:
+        folder = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        stack.callback(os.close, folder)
+        with os.scandir(folder) as entries:
+            child = next(entries, None)
+            if child is None:
+                return identity(path)
+            name = component(child.name)
+            if next(entries, None) or name.startswith('.') or not name.lower().endswith('.subs.rar'):
+                raise ValueError('Unexpected subtitle directory inventory')
+
+        def generation(item):
+            return [item.st_dev, item.st_ino, item.st_mode, item.st_nlink, item.st_size,
+                    item.st_mtime_ns, item.st_ctime_ns]
+
+        def observed():
+            return os.stat(name, dir_fd=folder, follow_symlinks=False)
+
+        archive = observed()
+        if (not stat.S_ISREG(archive.st_mode) or archive.st_nlink != 1 or archive.st_dev != info.st_dev
+                or not 0 < archive.st_size <= 64 * 1024 ** 2):
+            raise ValueError('Unsafe subtitle archive')
+        digest = hashlib.sha256(json.dumps([name, generation(archive)]).encode())
+        if content:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+            stack.callback(os.close, fd)
+            if generation(os.fstat(fd)) != generation(archive):
+                raise ValueError('Subtitle archive changed before verification')
+            remaining = archive.st_size
+            while remaining:
+                data = os.read(fd, min(remaining, 1024 * 1024))
+                if not data:
+                    raise ValueError('Truncated subtitle archive')
+                digest.update(data)
+                remaining -= len(data)
+        if (generation(observed()) != generation(archive) or generation(os.fstat(folder)) != generation(info)
+                or generation(path.lstat()) != generation(info)):
+            raise ValueError('Subtitle directory changed during verification')
+        return [*base, digest.hexdigest()]
+
+
+def publication_names(mapping):
+    names = {component(old): component(new) for old, new in mapping.items()}
+    if not names or len(names) > 128 or len(set(names.values())) != len(names):
+        raise ValueError('Invalid package mapping')
+    for old, new in names.items():
+        if old == new:
+            continue
+        if 'Subs' in (old, new):
+            raise ValueError('Subtitle directory must be preserved in place')
+        if new in names:
+            raise ValueError('Overlapping package renames require a different plan')
+    return names
+
+
 def publish_package(source, destination, journal, names, assert_owner, checkpoint=lambda _: None):
     """Resume one exact plan, never overwrite or undo an already published package.
 
@@ -74,11 +136,7 @@ def publish_package(source, destination, journal, names, assert_owner, checkpoin
         raise ValueError('Transaction journal must remain outside the package')
     for path in (source, destination, journal):
         component(path.name)
-    names = {component(old): component(new) for old, new in names.items()}
-    if not names or len(names) > 128 or len(set(names.values())) != len(names):
-        raise ValueError('Invalid package mapping')
-    if any(new in names and new != old for old, new in names.items()):
-        raise ValueError('Overlapping package renames require a different plan')
+    names = publication_names(names)
     hidden = destination.parent / ('.publication-' + journal.name)
     if hidden in (source, destination):
         raise ValueError('Package conflicts with the transaction staging name')
@@ -111,7 +169,7 @@ def publish_package(source, destination, journal, names, assert_owner, checkpoin
                 raise ValueError('Source package is not a canonical directory')
             if set(entry.name for entry in source.iterdir()) != set(names):
                 raise ValueError('Package inventory differs from its plan')
-            files = {name: identity(source / name) for name in names}
+            files = {name: publication_entry(source / name) for name in names}
             if source.stat().st_dev != destination.parent.stat().st_dev:
                 raise OSError(errno.EXDEV, 'Cross-filesystem publication is not supported')
             for name in names:
@@ -147,7 +205,7 @@ def publish_package(source, destination, journal, names, assert_owner, checkpoin
             for old, new in names.items():
                 candidates = [name for name in dict.fromkeys((old, new))
                               if (location / name).exists() or (location / name).is_symlink()]
-                if len(candidates) != 1 or identity(location / candidates[0]) != record['files'][old]:
+                if len(candidates) != 1 or publication_entry(location / candidates[0]) != record['files'][old]:
                     raise ValueError('Package file changed or has an ambiguous recovery name')
                 expected.add(candidates[0])
             if set(entry.name for entry in location.iterdir()) != expected:

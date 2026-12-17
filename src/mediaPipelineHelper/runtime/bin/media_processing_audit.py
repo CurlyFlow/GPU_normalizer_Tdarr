@@ -45,7 +45,16 @@ def processing_audit(request, read_staged, *, min_file_size_bytes=0):
     if evidence.get('reason') != 'processing':
         raise ValueError('Not an original processing audit')
     original_id = evidence['details']['originalId']
-    authority = FlowAuthority(original_id, evidence['details']['libraryId'], root, read_staged,
+    staged_id = original_id
+    if action['stage'] == 'published':
+        # A committed result retargets both file objects to the published path.
+        # Only the live flow can supply a distinct staged replacement identity.
+        supplied = objects['originalLibraryFile']['_id']
+        if supplied != current['_id']:
+            staged_id = supplied
+        if staged_id != original_id and staged_id != str(Path(original_id).with_suffix('.mp4')):
+            raise ValueError('Published job does not identify this original')
+    authority = FlowAuthority(staged_id, evidence['details']['libraryId'], root, read_staged,
                               min_file_size_bytes=min_file_size_bytes, allow_sibling_jobs=True)
     with authority.acquire(Path(original_id).parent, request['stagingRoot'], request['completedRoot']):
         if action['stage'] == 'beforeReplace':
@@ -73,6 +82,8 @@ def processing_audit(request, read_staged, *, min_file_size_bytes=0):
                  'audioExpectation': action['audioExpectation'], 'audioOutcome': action['audioOutcome']})
             return {'audited': True, 'beforeEvidence': str(before), 'afterEvidence': str(after)}
         path, plan, publication = committed_publication_for_file(root, current['_id'], action.get('publicationPlan'))
+        if staged_id != original_id and (plan['source'] != staged_id or publication['originalSource'] != original_id):
+            raise ValueError('Rescanned publication does not identify this original')
         if Path(publication['originalSource']).parent != Path(original_id).parent:
             raise ValueError('Published outcome belongs to another original package')
         proof = private_json(path.with_suffix('.history-verified'))

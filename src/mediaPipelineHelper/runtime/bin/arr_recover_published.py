@@ -6,8 +6,8 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from arr_import_recovery import (IDENTITY_REJECTION, arr_get, arr_scan, recover_import,
-                                 import_receipt_path, read_import_receipt, validate_import_records)
+from arr_import_recovery import (IDENTITY_REJECTION, arr_get, arr_scan, clear_superseded_queue_items,
+                                 recover_import, import_receipt_path, read_import_receipt, validate_import_records)
 from media_history_store import committed_publication_for_file
 
 
@@ -26,7 +26,10 @@ def recover_from_queue(inputs, file, receipt_directory, publication_directory, p
             or root.parent.resolve(strict=True) != root.parent
             or root == media.parent or media.parent in root.parents):
         raise ValueError('Require canonical media and an independent persistent receipt directory')
-    committed_publication_for_file(publication_directory, file, publication_path)
+    path, plan, _ = committed_publication_for_file(publication_directory, file, publication_path)
+    original_folder_name = Path(plan['source']).parent.name
+    renamed_without_history = (media.parent.name != original_folder_name
+                               and not path.with_suffix('.history-registration').exists())
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         queue = arr_get(inputs, 'queue?page=1&pageSize=1000')
@@ -49,23 +52,39 @@ def recover_from_queue(inputs, file, receipt_directory, publication_directory, p
                 lambda endpoint: arr_get(inputs, endpoint), lambda command: arr_scan(inputs, command), receipt)
         if not media.exists():
             return {'imported': False, 'recoveryRequired': False, 'status': 'published-source-no-longer-present'}
+        if renamed_without_history and not matches:
+            break
         time.sleep(2)
-    path, _, _ = committed_publication_for_file(publication_directory, file, publication_path)
+    path, plan, _ = committed_publication_for_file(publication_directory, file, publication_path)
     if path.with_suffix('.history-registration').exists():
         return {'imported': False, 'recoveryRequired': False, 'status': 'no-identity-rejection-observed'}
-    # The ordinary queue grace expired. A proved publication without a native
-    # attempt can use its release-folder scan only with one accepted primary.
-    # Observe the concrete old file-scan ACK before starting the distinct
-    # package-scoped command; unknown or active submissions never get retried.
+    # The ordinary queue grace expired (or the folder was renamed without a
+    # downloader history rewrite). Notify Arr directly on the renamed release
+    # folder using normal import decisions, then clear any exact superseded
+    # completed queue entry after the import is verified.
     legacy = import_receipt_path(inputs, file, None, root, legacy=True)
     if legacy.exists():
         _, _, terminal = validate_import_records(read_import_receipt(legacy), inputs['arr'], file, None)
         if terminal is None or terminal['imported']:
-            return recover_import(inputs['arr'], file, None,
+            result = recover_import(inputs['arr'], file, None,
                 lambda endpoint: arr_get(inputs, endpoint), lambda command: arr_scan(inputs, command), legacy)
-    return recover_import(inputs['arr'], file, None,
+            if result.get('imported'):
+                try:
+                    clear_superseded_queue_items(inputs, original_folder_name, media.parent, result.get('entityIds') or [],
+                                                 read=lambda endpoint: arr_get(inputs, endpoint))
+                except Exception:
+                    pass
+            return result
+    result = recover_import(inputs['arr'], file, None,
         lambda endpoint: arr_get(inputs, endpoint), lambda command: arr_scan(inputs, command),
         import_receipt(inputs, file, None, root))
+    if result.get('imported'):
+        try:
+            clear_superseded_queue_items(inputs, original_folder_name, media.parent, result.get('entityIds') or [],
+                                         read=lambda endpoint: arr_get(inputs, endpoint))
+        except Exception:
+            pass
+    return result
 
 
 def recover_request(request):

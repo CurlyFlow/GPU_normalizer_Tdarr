@@ -8,11 +8,22 @@ import traceback
 
 from media_flow_authority import FlowAuthority, FlowOwnershipError, parse_min_file_size_bytes
 from media_publication import publish_finished_media, retarget_file_objects
-from media_finished_checkpoint import retain_finished, finished_checkpoint, validate_processing_audit
-from media_verified_replacement import require_retained_installation, admit_restart
+from media_finished_checkpoint import finished_checkpoint
+from media_private_state import private_json
+from media_verified_replacement import (require_retained_installation, admit_restart, active_replacement_pair,
+                                        is_legacy_sanity_admission, replacement_paths, restore_legacy_replacement,
+                                        verified_continuation, rescanned_origin)
 
 
-def finalize_move(request, read_staged, read_file=None, *, min_file_size_bytes=0, remove_file=None):
+def deferred(objects, file, reason):
+    return {'deferredPublication': True, 'deferredReason': reason,
+            'fileObjects': retarget_file_objects(objects, file),
+            'moveDestination': str(file), 'notifyPath': str(file),
+            'originalSource': objects['originalLibraryFile']['_id']}
+
+
+def finalize_move(request, read_staged, read_file=None, *, min_file_size_bytes=0, remove_file=None,
+                  preserve_directory_name=False):
     required = {'fileObjects', 'stagingRoot', 'completedRoot', 'stateRoot', 'ffmpeg', 'ffprobe'}
     resume = request.get('resumeOnly') is True if isinstance(request, dict) else False
     if resume:
@@ -46,33 +57,61 @@ def finalize_move(request, read_staged, read_file=None, *, min_file_size_bytes=0
     scope = {'original': job_file, 'library': library,
              **{key: request[key] for key in ('stagingRoot', 'completedRoot', 'stateRoot', 'ffmpeg', 'ffprobe')}}
     with authority.acquire(Path(job_file).parent, request['stagingRoot'], request['completedRoot']):
-        if resume:
+        authority.bind_publication(request['completedRoot'])
+        origin = rescanned_origin(authority, file)
+        if origin:
+            if resume and active_replacement_pair(authority, origin):
+                return {'awaitOriginal': True}
+            rescan_published = (authority.load_plan() is not None
+                                or authority.journal_path.exists() or authority.result_path.exists())
+            authority.bind_rescanned_original(origin)
+            scope['original'] = str(origin)
+            paths = replacement_paths(authority, create=False)
+            if (resume and not rescan_published and paths['acceptance'].exists()
+                    and is_legacy_sanity_admission(private_json(paths['acceptance']))):
+                return restore_legacy_replacement(authority, scope, paths, file)
+            result = verified_continuation(authority, scope, paths)
+            if resume:
+                return {'resumeFinished': True, **result}
+            if any(request[key] != result[key] for key in ('processingAudit', 'replacement')):
+                raise ValueError('Rescanned continuation evidence changed')
+            objects = {**objects, 'originalLibraryFile': {**original, '_id': str(origin)}}
+        elif resume:
             result = admit_restart(authority, scope, file)
             if result:
                 return {'resumeFinished': True, **result}
             if finished_checkpoint(authority, file):
                 raise ValueError('Legacy finished bytes lack admitted-original integrity proof')
             return {'resumeFinished': False}
-        authority.bind_publication(request['completedRoot'])
-        installed = require_retained_installation(authority, scope, request['replacement'], file)
-        audit = validate_processing_audit(authority, request['processingAudit'], installed['retainedIdentity'])
-        if Path(file).exists():
-            retain_finished(authority, file, audit, installed['retainedIdentity'])
+        else:
+            _, audit = require_retained_installation(authority, scope, request['replacement'], file)
+            if request['processingAudit'] != audit:
+                raise ValueError('Publication processing context differs from replacement')
+        if not origin and Path(file).exists():
             if authority.load_plan() is None:
                 authority.prune_below_min_companions(file, remove_file=remove_file)
                 if authority.sibling_media(file):
                     authority.mark_sibling_ready(file)
                     _, pending = authority.partition_siblings(file, read_file)
                     if pending:
-                        return {'deferredPublication': True,
-                                'fileObjects': retarget_file_objects(objects, file),
-                                'moveDestination': str(file), 'notifyPath': str(file),
-                                'originalSource': job_file}
+                        return deferred(objects, file, 'sibling')
     authority.package_exclusive = True
-    return publish_finished_media(file, request['stagingRoot'], request['completedRoot'],
-                                  authority.journal_path, objects, authority,
-                                   ffprobe=request['ffprobe'], ffmpeg=request['ffmpeg'], read_file=read_file,
-                                   publication_owner=authority.publication_owner)
+    try:
+        return publish_finished_media(file, request['stagingRoot'], request['completedRoot'],
+                                      authority.journal_path, objects, authority,
+                                      ffprobe=request['ffprobe'], ffmpeg=request['ffmpeg'], read_file=read_file,
+                                      publication_owner=authority.publication_owner,
+                                      preserve_directory_name=preserve_directory_name)
+    except FlowOwnershipError as error:
+        if origin or error.code != 'TDARR_OWNER_CONFLICT' or authority.installed_identity is None:
+            raise
+        # A scanner can start during the unlocked naming pass. Recheck both
+        # claims under the namespace lease. Only the rescan may continue later.
+        authority.package_exclusive = False
+        with authority.acquire(Path(job_file).parent, request['stagingRoot'], request['completedRoot']):
+            if not active_replacement_pair(authority, Path(job_file)):
+                raise
+            return deferred(objects, file, 'rescan')
 
 
 def main():
@@ -106,35 +145,69 @@ def main():
 
         if 'decisionAudit' in request:
             from media_processing_audit import processing_audit
+            application = request.pop('enrollCleanup', None)
+            connection = request.pop('cleanup', None)
+            if connection is not None:
+                from media_retirement import sweep
+                probe = request.pop('ffprobe')
+                if request['decisionAudit']['stage'] != 'beforeReplace':
+                    raise ValueError('Cleanup requires a verified finish')
             result = processing_audit(request, read_staged, min_file_size_bytes=min_file_size_bytes)
+            if connection is not None:
+                retired = sweep({**request, 'cleanup': connection, 'ffprobe': probe}, read_staged, read_file)
+                if retired is not None:
+                    result['retired'] = retired
+            if application is not None and request['decisionAudit']['stage'] == 'published':
+                from media_retirement import enroll
+                enroll(Path(request['decisionAudit']['publicationPlan']), Path(result['afterEvidence']), application)
         elif 'completedRejection' in request:
             from media_completed_rejection import try_completed_rejection
-            from arr_import_recovery import arr_get
+            from arr_import_recovery import arr_get, inspect_rejected_arr_queue
             connection = request.pop('completedRejection')
             if (set(connection) != {'application', 'host', 'apiKey'}
                     or connection['application'] != request.get('application')):
                 raise ValueError('Exact Arr decision connection is required')
             inputs = {'arr': connection['application'], 'arr_host': connection['host'], 'arr_api_key': connection['apiKey']}
-            result = try_completed_rejection(request, read_staged, lambda endpoint: arr_get(inputs, endpoint),
-                                             read_file, configured_file_remover(config))
+            result = try_completed_rejection(
+                request, read_staged, lambda endpoint: arr_get(inputs, endpoint),
+                read_file, configured_file_remover(config),
+                inspect_arr=lambda sab, message: inspect_rejected_arr_queue(inputs, sab, message),
+            )
         elif 'inputRecovery' in request:
             from media_input_recovery_audit import record_input_recovery
             result = record_input_recovery(request, read_staged, min_file_size_bytes=min_file_size_bytes)
         elif 'rejection' in request:
             from media_rejection_step import reject_download
+            from arr_import_recovery import inspect_rejected_arr_queue
             prepare = request.pop('prepareRejection', False)
-            if type(prepare) is not bool:
-                raise ValueError('Invalid rejection preparation phase')
+            require_ack = request.pop('requireDownloaderAck', False)
+            if type(prepare) is not bool or type(require_ack) is not bool:
+                raise ValueError('Invalid rejection configuration')
+            arr_connection = request.pop('arrConnection', None)
+            inspect_arr = None
+            if arr_connection is not None:
+                if not isinstance(arr_connection, dict) or set(arr_connection) != {'application', 'host', 'apiKey'}:
+                    raise ValueError('Exact Arr rejection inspection connection is required')
+                if not prepare:
+                    inputs = {'arr': arr_connection['application'], 'arr_host': arr_connection['host'],
+                              'arr_api_key': arr_connection['apiKey']}
+                    inspect_arr = lambda sab, message: inspect_rejected_arr_queue(inputs, sab, message)
             result = reject_download(request, read_staged, prepare_only=prepare,
                                      min_file_size_bytes=min_file_size_bytes,
-                                     remove_file=configured_file_remover(config))
+                                     remove_file=configured_file_remover(config),
+                                     inspect_arr=inspect_arr,
+                                     require_downloader_ack=require_ack)
         elif 'retainOriginal' in request:
             from media_verified_replacement import replacement_request
             result = replacement_request(request, read_staged, min_file_size_bytes=min_file_size_bytes)
         else:
+            preserve_dir = request.pop('preserveDirectoryName', False)
+            if type(preserve_dir) is not bool:
+                raise ValueError('Invalid directory naming option')
             result = finalize_move(request, read_staged, read_file,
                                    min_file_size_bytes=min_file_size_bytes,
-                                   remove_file=configured_file_remover(config))
+                                   remove_file=configured_file_remover(config),
+                                   preserve_directory_name=preserve_dir)
         print(json.dumps(result))
     except Exception as error:
         location = traceback.extract_tb(error.__traceback__)[-1]

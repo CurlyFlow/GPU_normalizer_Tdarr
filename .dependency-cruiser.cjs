@@ -49,7 +49,6 @@ module.exports = {
   ],
   options: {
     doNotFollow: { path: "node_modules" },
-    exclude: "(^|/)runtime/",
     moduleSystems: ["cjs", "es6"],
   },
 };

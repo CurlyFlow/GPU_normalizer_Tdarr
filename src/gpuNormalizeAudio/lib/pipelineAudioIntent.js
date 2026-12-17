@@ -2,24 +2,16 @@
 
 const path = require("node:path");
 const { audioSelectionInputs } = require("./audioValueSelection");
-const { fileDigest, sameFileGeneration, retainedReceipt, writePrivateReceipt } = require("./mediaEvidenceFiles");
+const { confirmFileDigest, sameFileGeneration, retainedReceipt, writePrivateReceipt } = require("./mediaEvidenceFiles");
 
 function retainAudioIntent(args, inputId, result) {
   const prepared = args.variables.mediaPipelinePreparationIntent;
-  if (prepared?.schema === "media-preparation-sanity.v1" && prepared.status === "pass"
-      && prepared.preparedId === inputId) {
-    return {
-      schema: "media-audio-intent.sanity.v1",
-      status: "pass",
-      source: { file: inputId },
-      candidate: { file: result.outputFileObj._id },
-    };
-  }
   if (!prepared || prepared.schema !== "media-preparation-intent.v1" || prepared.status !== "pass"
       || prepared.preparedId !== inputId) throw Error("Audio outcome lacks its admitted preparation intent");
   const preparation = retainedReceipt(prepared);
-  const source = { file: inputId, identity: fileDigest(inputId) };
-  if (!sameFileGeneration(prepared.inputs.find(input => input.file === inputId)?.identity, source.identity)) {
+  const expectedSource = prepared.inputs.find(input => input.file === inputId)?.identity;
+  const source = { file: inputId, identity: confirmFileDigest(inputId, expectedSource) };
+  if (!sameFileGeneration(expectedSource, source.identity)) {
     throw Error("Prepared audio input changed before outcome retention");
   }
   const outputId = result.outputFileObj._id;
@@ -27,7 +19,8 @@ function retainAudioIntent(args, inputId, result) {
   if (outputId !== inputId && (!handoff || handoff.source?.file !== inputId || handoff.candidate?.file !== outputId)) {
     throw Error("Changed audio output lacks its verified rename handoff");
   }
-  const candidate = { file: outputId, identity: fileDigest(outputId) };
+  const expectedCandidate = outputId === inputId ? source.identity : handoff.candidate.identity;
+  const candidate = { file: outputId, identity: confirmFileDigest(outputId, expectedCandidate) };
   if (outputId !== inputId && (!sameFileGeneration(handoff.source.identity, source.identity)
       || !sameFileGeneration(handoff.candidate.identity, candidate.identity))) throw Error("Audio handoff generation changed");
   // Passthrough may still point at the download itself. Evidence belongs to

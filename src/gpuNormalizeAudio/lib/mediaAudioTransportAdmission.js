@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { readRetainedReceipt, fileDigest, sameFileGeneration } = require("./mediaEvidenceFiles");
+const { readRetainedReceipt, confirmFileDigest, sameFileGeneration } = require("./mediaEvidenceFiles");
 const { validateTransportReceipt } = require("./mediaAudioTransportProtocol");
 const { requireStageProducer } = require("./mediaStageProducer");
 const { encodeClockPlan } = require("./audioClockPlan");
@@ -22,7 +22,7 @@ function requireAudioTransport(handoff, clock, tools) {
   assert.deepEqual(transport.request.audioMap.map(({ rate, ...map }) => map), clock.audioMap.map(({ rate, ...map }) => map));
   for (const input of transport.inputs) {
     if (input.file === transport.output.file) continue; // This exact generation was renamed by the handoff.
-    assert.ok(sameFileGeneration(input.identity, fileDigest(input.file)), "Transport input changed before finish");
+    assert.ok(sameFileGeneration(input.identity, confirmFileDigest(input.file, input.identity)), "Transport input changed before finish");
   }
   if (transport.operation === "retimed") {
     requireCarrierEvidence(transport.carrier, transport.plan, transport.producer, encodeClockPlan(transport.plans));

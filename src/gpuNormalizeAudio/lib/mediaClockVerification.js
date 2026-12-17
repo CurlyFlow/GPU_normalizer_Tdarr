@@ -4,10 +4,10 @@ const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const { fileDigest } = require("./mediaEvidenceFiles");
-const { framehash, framehashCacheKey, framehashToFileAsync } = require("./mediaFrameEvidence");
-const { copiedVideoShift, compareAudioTimelines } = require("./mediaClockEvidence");
-const { probeAudioTimeline, probeAudioTimelineAsync, audioTimelineCacheKey } = require("./mediaNativeAudioClock");
+const { fileDigest, confirmFileDigest } = require("./mediaEvidenceFiles");
+const { framehash, framehashCacheKey, framehashToFileAsync, pairedDecodedShift, videoCopyMode } = require("./mediaFrameEvidence");
+const { videoEvidence, compareAudioTimelines } = require("./mediaClockEvidence");
+const { probeAudioTimeline, probeAudioTimelineAsync, probeAudioTimelinesBatchAsync, audioTimelineCacheKey } = require("./mediaNativeAudioClock");
 const { resolveVideoMap } = require("./mediaClockProtocol");
 const { audioPresentation } = require("./mediaAudioWindow");
 const { promotedVideoPackets } = require("./mediaVideoPresentation");
@@ -65,12 +65,14 @@ async function prewarmClockEvidence(spec, evidenceCache, extraFramehashes = []) 
       }
     });
   };
+  const timelinesByFile = new Map();
   const enqueueTimeline = (file, index, stream, tick = null) => {
     if (!file || !stream || !Number.isSafeInteger(index) || index < 0) return;
     const key = audioTimelineCacheKey(file, index, tick);
     if (evidenceCache.timelines.has(key) || queuedTimeline.has(key)) return;
     queuedTimeline.add(key);
-    tasks.push(() => probeAudioTimelineAsync(file, index, stream, ffprobePath, directory, tick, evidenceCache));
+    if (!timelinesByFile.has(file)) timelinesByFile.set(file, []);
+    timelinesByFile.get(file).push({ index, stream, tick });
   };
   const sourceVideos = sourceStreams.filter(stream => stream.type === "video");
   const candidateVideos = candidateStreams.filter(stream => stream.type === "video");
@@ -78,7 +80,8 @@ async function prewarmClockEvidence(spec, evidenceCache, extraFramehashes = []) 
   for (const map of mappedVideos) {
     const srcStream = sourceVideos[map.sourceIndex];
     const candStream = candidateVideos[map.candidateIndex];
-    if (srcStream) enqueueFramehash(sourceFile, `0:v:${map.sourceIndex}`, "copy", [`0:${srcStream.index}`]);
+    if (srcStream) enqueueFramehash(sourceFile, `0:v:${map.sourceIndex}`,
+      videoCopyMode(sourceFile, srcStream, candStream), [`0:${srcStream.index}`]);
     if (candStream) enqueueFramehash(candidateFile, `0:v:${map.candidateIndex}`, "copy", [`0:${candStream.index}`]);
   }
   for (const extra of extraFramehashes) {
@@ -104,6 +107,14 @@ async function prewarmClockEvidence(spec, evidenceCache, extraFramehashes = []) 
     const candTick = map.compareSamples ? expectedCoarseTick(src, sourceTick) : null;
     if (cand) enqueueTimeline(candidateFile, map.candidateIndex, cand, candTick);
   }
+  for (const [file, entries] of timelinesByFile.entries()) {
+    if (entries.length > 1) {
+      tasks.push(() => probeAudioTimelinesBatchAsync(file, entries, ffprobePath, directory, evidenceCache));
+    } else {
+      const [{ index, stream, tick }] = entries;
+      tasks.push(() => probeAudioTimelineAsync(file, index, stream, ffprobePath, directory, tick, evidenceCache));
+    }
+  }
   await runTasksWithConcurrency(tasks, 6);
 }
 
@@ -117,7 +128,7 @@ function readStreamExtradata(file, selector, ffprobePath) {
   for (const line of String(result.stdout || "").split(/\r?\n/)) {
     if (line === "extradata=") { inExtradata = true; continue; }
     if (!inExtradata) continue;
-    const match = line.match(/^[0-9a-fA-F]{8}:\s+([0-9a-fA-F ]{1,40})/);
+    const match = line.slice(0, 49).match(/^[0-9a-fA-F]{8}:\s+([0-9a-fA-F ]{1,39})/);
     if (!match) break;
     const hex = match[1].replace(/\s+/g, "");
     for (let offset = 0; offset + 1 < hex.length; offset += 2) {
@@ -125,41 +136,6 @@ function readStreamExtradata(file, selector, ffprobePath) {
     }
   }
   return bytes.length ? Buffer.from(bytes) : null;
-}
-
-function stripMovTextBtrt(raw) {
-  if (!raw || raw.length === 0) return null;
-  let end = raw.length;
-  // FFmpeg movenc appends an optional 20-byte `btrt` bitrate box when remuxing
-  // `mov_text` (`tx3g`) tracks without `-write_btrt 0`; strip trailing `btrt`
-  // boxes and require exact byte identity of the underlying `tx3g` header.
-  while (end >= 20 && raw.readUInt32BE(end - 20) === 20
-      && raw.subarray(end - 16, end - 12).toString("ascii") === "btrt") {
-    end -= 20;
-  }
-  return end > 0 ? raw.subarray(0, end) : null;
-}
-
-function equivalentMovTextExtradata(sourceFile, sourceStreamIndex, candidateFile, candidateStreamIndex, ffprobePath) {
-  if (!ffprobePath) return false;
-  const before = stripMovTextBtrt(readStreamExtradata(sourceFile, String(sourceStreamIndex), ffprobePath));
-  const after = stripMovTextBtrt(readStreamExtradata(candidateFile, String(candidateStreamIndex), ffprobePath));
-  return Boolean(before && after && Buffer.compare(before, after) === 0);
-}
-
-function movTextShiftOptions(sourceFile, sourceStream, candidateFile, candidateStream, ffprobePath) {
-  const srcType = sourceStream?.codec_type || sourceStream?.type;
-  const candType = candidateStream?.codec_type || candidateStream?.type;
-  if (srcType !== "subtitle" || candType !== "subtitle"
-      || sourceStream?.codec_name !== "mov_text" || candidateStream?.codec_name !== "mov_text") {
-    return {};
-  }
-  return {
-    allowEquivalentExtradata: () => equivalentMovTextExtradata(
-      sourceFile, sourceStream.index, candidateFile, candidateStream.index, ffprobePath,
-    ),
-    allowZeroDurationMovTextEnd: true,
-  };
 }
 
 function normalizeHvccCompleteness(raw) {
@@ -192,6 +168,40 @@ function equivalentHevcExtradata(sourceFile, sourceIndex, candidateFile, candida
   const before = normalizeHvccCompleteness(readStreamExtradata(sourceFile, sourceIndex, ffprobePath));
   const after = normalizeHvccCompleteness(readStreamExtradata(candidateFile, candidateIndex, ffprobePath));
   return Boolean(before && after && Buffer.compare(before, after) === 0);
+}
+
+// Reconstruct only the hvcC arrays carried in the original first access unit.
+// All packets (including this one) still require identical payloads and clocks.
+function verifyInBandConfiguration(source, index, output, ordinal, ffprobe, ffmpeg) {
+  const before = normalizeHvccCompleteness(readStreamExtradata(source, index, ffprobe));
+  const after = normalizeHvccCompleteness(readStreamExtradata(output, ordinal, ffprobe));
+  assert.ok(before?.length === 23 && before[22] === 0 && (before[21] & 3) === 3 && after?.length > 23,
+    "Invalid in-band HEVC configuration");
+  const first = spawnSync(ffmpeg, ["-v", "error", "-nostdin", "-xerror", "-fflags", "+nofillin", "-i", source,
+    "-map", `0:v:${index}`, "-c", "copy", "-frames:v", "1", "-f", "data", "pipe:1"],
+  { timeout: 30000, maxBuffer: 32 * 1024 * 1024 });
+  assert.ok(!first.error && first.status === 0 && !first.stderr.length, "Missing first HEVC access unit");
+  const packet = first.stdout, arrays = new Map();
+  for (let cursor = 0; cursor < packet.length;) {
+    const size = packet.readUInt32BE(cursor);
+    cursor += 4;
+    assert.ok(size >= 2 && cursor + size <= packet.length, "Invalid HEVC access unit length");
+    const type = (packet[cursor] >> 1) & 63;
+    if ([32, 33, 34, 39, 40].includes(type)) {
+      assert.ok(size <= 65535, "Oversized HEVC configuration unit");
+      if (!arrays.has(type)) arrays.set(type, []);
+      arrays.get(type).push(packet.subarray(cursor - 2, cursor + size));
+    }
+    cursor += size;
+  }
+  assert.ok([32, 33, 34].every(type => arrays.has(type)), "Incomplete in-band HEVC parameter sets");
+  before[22] = arrays.size;
+  const expected = [before];
+  for (const [type, units] of [...arrays].sort(([a], [b]) => a - b)) {
+    assert.ok(units.length <= 256, "Excessive HEVC configuration inventory");
+    expected.push(Buffer.from([type, units.length >> 8, units.length & 255]), ...units);
+  }
+  assert.ok(Buffer.concat(expected).equals(after), "HEVC configuration differs from original parameter sets");
 }
 
 function verifyMappedAudioClocks({ sourceFile, candidateFile, sourceStreams, candidateStreams, audioMap, ffprobePath, directory, eofContext = null, sourceClockTick = null, evidenceCache = null }, offset) {
@@ -250,11 +260,21 @@ function verifyVideoClocks({ sourceFile, candidateFile, sourceStreams, candidate
     try {
       const srcStream = sourceVideos[map.sourceIndex], candStream = candidateVideos[index];
       const hevc = srcStream?.codec_name === "hevc" && candStream?.codec_name === "hevc";
+      const mode = videoCopyMode(sourceFile, srcStream, candStream);
+      const inBand = mode === "copy-inband-hevc";
+      if (inBand) verifyInBandConfiguration(sourceFile, map.sourceIndex, candidateFile, index, ffprobePath, ffmpegPath);
       const packets = promotedVideoPackets(sourceFile, candidateFile, map.sourceIndex, index,
-        framehash(sourceFile, `0:v:${map.sourceIndex}`, "copy", ffmpegPath, directory, null, evidenceCache),
+        framehash(sourceFile, `0:v:${map.sourceIndex}`, mode, ffmpegPath, directory, null, evidenceCache),
         framehash(candidateFile, `0:v:${index}`, "copy", ffmpegPath, directory, null, evidenceCache));
-      const shift = copiedVideoShift(packets.source, packets.output,
-        hevc ? { allowEquivalentExtradata: () => equivalentHevcExtradata(sourceFile, map.sourceIndex, candidateFile, index, ffprobePath) } : {});
+      const { offset: shift, count: accessUnits } = videoEvidence(packets.source, packets.output, true,
+        hevc ? { allowEquivalentExtradata: () => inBand || equivalentHevcExtradata(sourceFile, map.sourceIndex, candidateFile, index, ffprobePath) } : {});
+      if (inBand) {
+        assert.ok(srcStream.pix_fmt && srcStream.pix_fmt === candStream.pix_fmt, "Changed in-band HEVC pixel format");
+        const decoded = pairedDecodedShift([sourceFile, candidateFile], [map.sourceIndex, index],
+          [srcStream, candStream], ffmpegPath, directory, accessUnits);
+        assert.equal(decoded.numerator * shift.denominator, shift.numerator * decoded.denominator,
+          "Decoded frame clock differs from HEVC packet clock");
+      }
       if (index > 0 && shift.numerator * offset.denominator !== offset.numerator * shift.denominator) {
         throw new Error("Video streams do not share one timeline translation");
       }
@@ -282,7 +302,7 @@ function verifyClockFiles(spec) {
   errors.push(...clocks.errors);
   if (!spec.deferPostDigest) {
     for (const input of inputs) {
-      if (JSON.stringify(fileDigest(input.file)) !== JSON.stringify(input.identity)) errors.push("Media input changed during A/V comparison");
+      if (JSON.stringify(confirmFileDigest(input.file, input.identity)) !== JSON.stringify(input.identity)) errors.push("Media input changed during A/V comparison");
     }
   }
   return { inputs, ...video, audio: clocks.audio,
@@ -290,4 +310,4 @@ function verifyClockFiles(spec) {
 }
 
 module.exports = { verifyClockFiles, verifyVideoClocks, verifyMappedAudioClocks, createEvidenceCache, prewarmClockEvidence,
-  equivalentHevcExtradata, equivalentMovTextExtradata, movTextShiftOptions, normalizeHvccCompleteness, stripMovTextBtrt };
+  equivalentHevcExtradata, normalizeHvccCompleteness };

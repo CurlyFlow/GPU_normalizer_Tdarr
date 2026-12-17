@@ -7,12 +7,12 @@ const prepareOnlyDisplay = {
 
 const detailsForInputDefaults = (inputDefaults) => ({
   name: "Media Pipeline Helper",
-  description: "Explicit prepare/finish stages around GPU Normalize Audio. Owns media admission, repair, video/subtitles, publication, application handoff and acknowledged audited download rejection.",
+  description: "Explicit prepare/finish stages around GPU Normalize Audio. Owns media admission, repair, video/subtitles, atomic publication, application handoff and audited download rejection.",
   style: { borderColor: "#a78bfa" }, tags: "video,media,prepare,publish,helper",
   isStartPlugin: false, pType: "", requiresVersion: "2.31.01", sidebarPosition: -1, icon: "faCogs",
   inputs: [
     { label: "Phase", name: "phase", type: "string", defaultValue: "prepare", inputUI: { type: "dropdown", options: ["prepare", "finish"] }, tooltip: "Use prepare before GPU Normalize Audio and finish after both its outputs. Connect prepare output3 directly to finish to resume a verified finished checkpoint." },
-    { label: "Minimum File Size (MB)", name: "minFileSizeMB", type: "string", defaultValue: "0", inputUI: { type: "text" }, tooltip: "Prepare: inclusive original input size in decimal MB. 0 disables this bound. Rejection records evidence and confirms native downloader failure before cleanup." },
+    { label: "Minimum File Size (MB)", name: "minFileSizeMB", type: "string", defaultValue: "0", inputUI: { type: "text" }, tooltip: "Prepare: inclusive original input size in decimal MB. 0 disables this bound. Out-of-bounds files route to Output 2 with durable decision evidence." },
     { label: "Maximum File Size (MB)", name: "maxFileSizeMB", type: "string", defaultValue: "50000", inputUI: { type: "text" }, tooltip: "Prepare: inclusive maximum original input size in decimal MB. 0 disables this bound." },
     { label: "Keep Audio and Subtitle Languages", name: "keepLanguages", type: "string", defaultValue: "eng,und", inputUI: { type: "text" }, tooltip: "Prepare: comma-separated language codes kept during cleanup. Audio normalization has a separate explicit language selection in GPU Normalize Audio." },
     { label: "Remove Commentary Tracks", name: "removeCommentary", type: "boolean", defaultValue: true, inputUI: { type: "switch" }, tooltip: "Prepare: remove identified commentary audio and subtitles." },
@@ -34,10 +34,13 @@ const detailsForInputDefaults = (inputDefaults) => ({
     { label: "Arr Host", name: "arr_host", type: "string", defaultValue: "", inputUI: { type: "text" }, tooltip: "Finish: existing application API origin." },
     { label: "Arr API Key", name: "arr_api_key", type: "string", defaultValue: "", inputUI: { type: "text" }, tooltip: "Finish only: existing credential. Kept node-local, never included in the prepare/audio continuation or logs." },
     { label: "Import Receipt Directory", name: "recovery_receipt_directory", type: "string", defaultValue: "", inputUI: { type: "directory" }, tooltip: "Finish: existing private normal import receipt directory." },
+    { label: "Preserve Release Directory Name", name: "preserveReleaseDirectoryName", type: "boolean", defaultValue: false, inputUI: { type: "switch" }, tooltip: "Finish: keep the original release folder name inside Completed Directory while updating the media filename (recommended for standard downloaders using Arr Completed Download Handling)." },
+    { label: "Require External Downloader Rejection Ack", name: "requireDownloaderRejectionAck", type: "boolean", defaultValue: false, inputUI: { type: "switch" }, tooltip: "Optional: wait for an external downloader receiver to acknowledge rejection requests before cleaning rejected packages. Leave off for standard Tdarr and Arr setups." },
+    { label: "Verify Audio With CPU Oracle", name: "verifyAudioWithCpuOracle", type: "boolean", defaultValue: false, inputUI: { type: "switch" }, tooltip: "Optional diagnostic audit: re-run CPU FFmpeg loudnorm after GPU normalization to compare decoded PCM bit-for-bit. Leave off for normal GPU speed." },
   ],
   outputs: [
     { number: 1, tooltip: "Prepare: verified prepared media for the audio node. Finish: committed publication with separately recorded application-import outcome." },
-    { number: 2, tooltip: "Confirmed rejection: durable decision evidence, native downloader Failed acknowledgment and owned package/Tdarr cleanup completed." },
+    { number: 2, tooltip: "Confirmed rejection: durable decision evidence and owned rejected package/Tdarr cleanup completed (with optional external downloader acknowledgment when enabled)." },
     { number: 3, tooltip: "Prepare only: verified finished checkpoint. Connect directly to helper finish; do not normalize or encode again." },
   ],
 });

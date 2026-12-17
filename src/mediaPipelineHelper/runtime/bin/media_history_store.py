@@ -12,7 +12,7 @@ import stat
 import logging
 
 from media_history_projection import project_history, validate_category
-from media_package_transaction import identity as entry_identity
+from media_package_transaction import publication_entry
 from media_private_state import private_json, retain_private
 from tdarr_media_names import package_identity
 
@@ -41,14 +41,15 @@ def package_metadata(parent):
     result = {}
     for path in [parent, *parent.iterdir()]:
         info = path.lstat()
+        nested = []
         if path == parent:
             valid = stat.S_ISDIR(info.st_mode)
         else:
-            entry_identity(path)
+            nested = publication_entry(path)[4:]
             valid = True
         if not valid:
             raise ValueError('Committed package has unsafe entries')
-        result[str(path)] = [getattr(info, field) for field in fields]
+        result[str(path)] = [getattr(info, field) for field in fields] + nested
     return result
 
 

@@ -1,12 +1,18 @@
 "use strict";
 
-const { fileDigest, sameFileGeneration } = require("./mediaEvidenceFiles");
+const { confirmFileDigest, sameFileGeneration } = require("./mediaEvidenceFiles");
 const { audioReferenceInputs } = require("./mediaAudioReference");
 
-function finishInputs(request, chain) {
+function finishInputs(request, chain, digestCache = null) {
   const collected = new Map();
   function add(input) {
-    if (!input?.file || !sameFileGeneration(input.identity, fileDigest(input.file))) throw Error("Finish evidence generation changed");
+    if (!input?.file) throw Error("Finish evidence generation changed");
+    let actual = digestCache?.get(input.file);
+    if (!actual) {
+      actual = confirmFileDigest(input.file, input.identity);
+      digestCache?.set(input.file, actual);
+    }
+    if (!sameFileGeneration(input.identity, actual)) throw Error("Finish evidence generation changed");
     if (collected.has(input.file) && !sameFileGeneration(collected.get(input.file).identity, input.identity)) throw Error("Contradictory finish generations");
     collected.set(input.file, input);
   }

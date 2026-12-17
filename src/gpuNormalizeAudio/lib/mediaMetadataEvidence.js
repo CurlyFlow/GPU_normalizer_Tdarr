@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const { isOutOfDurationMp4Chapter } = require("./mediaIsoCarriers");
 
 // Complete ISO-639-1 -> ISO-639-2/T table from FFmpeg libavformat/avlanguage.c.
 const ISO639_1_TO_2 = Object.fromEntries((
@@ -81,8 +82,11 @@ function verifyMetadataCarriers(before, after, offset, options = {}) {
     }
   }
   assert.deepEqual(actualGlobal, expectedGlobal, "Global metadata changed");
-  const source = before.chapters || [], candidate = after.chapters || [];
-  if (!Array.isArray(source) || !Array.isArray(candidate)) throw Error("Chapter coverage changed");
+  const rawSource = before.chapters || [], candidate = after.chapters || [];
+  if (!Array.isArray(rawSource) || !Array.isArray(candidate)) throw Error("Chapter coverage changed");
+  const source = containerPromotion
+    ? rawSource.filter(chapter => !isOutOfDurationMp4Chapter(chapter, before))
+    : rawSource;
   let candidateChapters = candidate;
   if (containerPromotion && source.length > 0 && candidate.length === source.length + 1) {
     const firstSourceStart = rational(source[0].start, source[0].time_base);

@@ -9,6 +9,7 @@ import stat
 from itertools import islice
 
 from media_package_transaction import package_namespace, sync_directory
+from media_finished_checkpoint import file_checkpoints, has_retained_source, retention_root
 from media_private_state import private_json, retain_private, replace_private
 from tdarr_media_names import VIDEO
 
@@ -44,6 +45,7 @@ class FlowAuthority:
     def __init__(self, job_file, library_id, state_root, read_staged, min_file_size_bytes=0,
                  allow_sibling_jobs=False):
         self.job_file = Path(job_file)
+        self.staged_file = self.job_file
         if (not self.job_file.is_absolute() or '..' in self.job_file.parts
                 or not isinstance(library_id, str) or not library_id):
             raise ValueError('Exact Tdarr job and library identities are required')
@@ -61,6 +63,18 @@ class FlowAuthority:
         self.journal_path = self.state_root / (identity + '.journal')
         self.legacy_plan_path = self.plan_path
         self.publication_owner = None
+        self.installed_identity = None
+
+    def bind_rescanned_original(self, origin):
+        """Keep the staged owner and bind the original only under sole ownership."""
+        if (self.publication_owner is None or self.job_file != self.staged_file
+                or origin == self.staged_file or origin.with_suffix('.mp4') != self.staged_file):
+            raise ValueError('Rescanned replacement lacks a matching publication generation')
+        self.package_exclusive = True
+        self.allow_sibling_jobs = False
+        self.min_file_size_bytes = 0
+        self.assert_owner()
+        self.job_file = origin
 
     def bind_publication(self, completed_root):
         self.assert_owner()
@@ -224,41 +238,43 @@ class FlowAuthority:
                 return False
         return False
 
-    def assert_owner(self, package_exclusive=None):
+    def staged_package(self):
         if not self.active:
             raise PermissionError('Terminal rename lease is not held')
-        exclusive = self.package_exclusive if package_exclusive is None else bool(package_exclusive)
         staged = self.read_staged()
         if not isinstance(staged, list):
             raise ValueError('Complete staged-job evidence is required')
         same_package = []
-        staged_self = None
         for item in staged:
             original = item.get('originalLibraryFile', {})
             name = original.get('_id') if isinstance(original, dict) else None
-            if not isinstance(name, str) or not Path(name).is_absolute():
+            if not isinstance(name, str) or not Path(name).is_absolute() or '..' in Path(name).parts:
                 raise ValueError('Staged job has an unknown file identity')
             if Path(name).parent == self.job_file.parent:
                 same_package.append((Path(name), original, item))
-                if Path(name) == self.job_file and staged_self is None:
-                    staged_self = original
+        return same_package
+
+    def assert_owner(self, package_exclusive=None):
+        same_package = self.staged_package()
+        exclusive = self.package_exclusive if package_exclusive is None else bool(package_exclusive)
         if exclusive:
+            staged_self = next((record for path, record, _ in same_package if path == self.staged_file), None)
             matching = [
                 item for path, original, item in same_package
-                if not (path != self.job_file and (
+                if path == self.staged_file or path == self.job_file.with_suffix('.mp4') or not (
                     self._is_below_min_staged_companion(path, original, staged_self)
                     or (self.allow_sibling_jobs and self._is_draining_settled_sibling(path))
-                ))
+                )
             ]
         else:
-            matching = [item for path, _, item in same_package if path == self.job_file]
+            matching = [item for path, _, item in same_package if path == self.staged_file]
         if not matching:
             raise FlowOwnershipError('TDARR_OWNER_MISSING')
         if len(matching) > 1:
             raise FlowOwnershipError('TDARR_OWNER_CONFLICT')
         current = matching[0]
         original = current['originalLibraryFile']
-        if (original['_id'] != str(self.job_file) or original.get('DB') != self.library_id
+        if (original['_id'] != str(self.staged_file) or original.get('DB') != self.library_id
                 or current.get('status') != 'processing'):
             raise FlowOwnershipError('TDARR_OWNER_MISMATCH')
         return True
@@ -290,6 +306,14 @@ class FlowAuthority:
                 continue
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size >= self.min_file_size_bytes:
                 continue
+            # A valid input can shrink below the input minimum during Finish.
+            # The replacement can already be installed before its checkpoint.
+            if entry.suffix == '.mp4' and (file_checkpoints(self, entry) or retention_root(self, entry).exists()
+                                           or has_retained_source(self, entry)):
+                continue
+            self.assert_owner()
+            if entry.lstat() != info:
+                raise ValueError('Companion changed before pruning')
             try:
                 entry.unlink()
             except FileNotFoundError:
@@ -324,6 +348,9 @@ class FlowAuthority:
     def save_plan(self, plan):
         # JSON is also the retry contract (tuples become lists).
         self.assert_owner()
+        if (self.installed_identity is not None
+                and list(plan['evidence']['finishedIdentity']) != self.installed_identity):
+            raise ValueError('Publication preview differs from the admitted installed generation')
         retain_private(self.plan_path, json.loads(json.dumps(plan)), before_commit=self.assert_owner)
 
     def commit(self, result):

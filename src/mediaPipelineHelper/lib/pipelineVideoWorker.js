@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { runVerificationProcess, serveVerificationWorker } = require("./mediaVerificationProcess");
 const { decoderIdentity } = require("./mediaEvidenceTools");
-const { fileDigest, fileDigestAsync } = require("./mediaEvidenceFiles");
+const { fileDigest, fileDigestAsync, confirmFileDigestAsync } = require("./mediaEvidenceFiles");
 const { verifyVideoStage } = require("./pipelineVideoEvidence");
 const { moduleEvidence } = require("./mediaReferenceProof");
 const { finishProducer } = require("./mediaStageProducer");
@@ -17,14 +17,17 @@ async function verifyRequest(request) {
   const decoder = decoderIdentity(request.ffmpegPath), prober = decoderIdentity(request.ffprobePath);
   const files = [...new Set([request.sourceFile, request.candidateFile, ...request.sidecars.map(sidecar => sidecar.file)])];
   const inputs = await Promise.all(files.map(async file => ({ file, identity: await fileDigestAsync(file) })));
+  const initialDigests = new Map(inputs.map(input => [input.file, input.identity]));
   let proof = { errors: [] };
   try {
     proof = await verifyVideoStage(request, directory, { ffmpeg: (decoder.native || decoder).executable,
-      ffprobe: (prober.native || prober).executable });
+      ffprobe: (prober.native || prober).executable }, { initialDigests });
   } catch (error) { proof.errors.push(error.message); }
   const postArtifacts = [proof.output, proof.transport?.carrier.snapshot, proof.transport?.plan].filter(Boolean);
+  const expectedPost = new Map(initialDigests);
+  for (const artifact of postArtifacts) expectedPost.set(artifact.file, artifact.identity);
   const postUnique = [...new Set([...postArtifacts.map(artifact => artifact.file), ...inputs.map(input => input.file)])];
-  const postMap = new Map(await Promise.all(postUnique.map(async file => [file, await fileDigestAsync(file)])));
+  const postMap = new Map(await Promise.all(postUnique.map(async file => [file, await confirmFileDigestAsync(file, expectedPost.get(file))])));
   postArtifacts.forEach((artifact) => {
     if (JSON.stringify(postMap.get(artifact.file)) !== JSON.stringify(artifact.identity)) proof.errors.push("Video transport generation changed");
   });

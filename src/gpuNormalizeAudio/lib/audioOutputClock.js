@@ -5,6 +5,7 @@ const { mediaTools } = require("./mediaTools");
 const { verifyClockInWorker } = require("./mediaClockWorker");
 const { audioClockMaps } = require("./audioClockMaps");
 const { decoderIdentity } = require("./mediaEvidenceTools");
+const { retainedReceipt } = require("./mediaEvidenceFiles");
 const { sourceClockTickForPreparation } = require("./pipelinePreparationMap");
 
 async function verifyAudioOutputClock(args, candidateFile, audioSpecs, outputContract, eofContext = null) {
@@ -13,11 +14,15 @@ async function verifyAudioOutputClock(args, candidateFile, audioSpecs, outputCon
     const tools = mediaTools(args);
     const prober = decoderIdentity(tools.ffprobe);
     const sourceClockTick = sourceClockTickForPreparation(args, (prober.native || prober).executable);
+    const transport = args.variables?.gpuNormalizeAudioTransport;
+    const verifiedTransport = transport && transport.status === "pass" && transport.output?.file === candidateFile
+      ? retainedReceipt(transport) : null;
     args.jobLog("Verifying original-relative clocks, copied video and copied audio samples before output handoff.");
     const receipt = await verifyClockInWorker({ sourceFile: args.inputFileObj._id, candidateFile,
       directory: path.dirname(candidateFile), ffmpegPath: tools.ffmpeg, ffprobePath: tools.ffprobe, audioMap, videoMap: null,
       ...(eofContext ? { eofContext } : {}),
-      ...(sourceClockTick ? { sourceClockTick } : {}) },
+      ...(sourceClockTick ? { sourceClockTick } : {}),
+      ...(verifiedTransport ? { verifiedTransport } : {}) },
     { onProgress: () => args.jobLog("Original-relative clock verification is still running; output remains unpublished.") });
     args.variables = { ...args.variables, gpuNormalizeAudioClock: receipt };
     const preparation = args.variables.mediaPipelinePreparationEvidence;

@@ -7,7 +7,7 @@ import stat
 from media_history_store import canonical_root
 from media_private_state import private_json, retain_private
 from media_package_transaction import move_exclusive, sync_directory
-from media_file_observation import path_identity, regular_file_observation
+from media_file_observation import path_identity, regular_file_descriptor, regular_file_observation
 
 
 def private_child(root, name):
@@ -43,6 +43,17 @@ def write_candidate_chunks(chunks, pending, expected_bytes, checkpoint=lambda _:
         os.fsync(output.fileno())
 
 
+def retained_copy_identity(record, source, target, expected):
+    """The copy has a new inode but must contain exactly the admitted bytes."""
+    retained = private_json(record)
+    actual = retained.get('identity')
+    if (retained.get('source') != str(source) or retained.get('target') != str(target)
+            or retained.get('expected') != expected or not isinstance(actual, list) or len(actual) != 8
+            or actual[4] != expected[4] or actual[7] != expected[7]):
+        raise ValueError('Retained candidate copy differs from admission')
+    return actual
+
+
 def copy_candidate(source, target, record, expected, assert_owner, checkpoint=lambda _: None):
     source, target, record = map(Path, (source, target, record))
     pending = target.with_suffix(target.suffix + '.pending')
@@ -50,12 +61,10 @@ def copy_candidate(source, target, record, expected, assert_owner, checkpoint=la
     if list(path_identity(source)) != expected:
         raise ValueError('Admitted candidate changed before transport')
     if record.exists():
-        retained = private_json(record)
-        if (retained.get('source') != str(source) or retained.get('expected') != expected
-                or retained.get('target') != str(target)
-                or retained.get('identity') != list(path_identity(target))):
+        identity = retained_copy_identity(record, source, target, expected)
+        if identity != list(path_identity(target)):
             raise ValueError('Retained candidate copy changed')
-        return retained['identity']
+        return identity
     if not target.exists():
         available = os.statvfs(target.parent)
         if available.f_bavail * available.f_frsize < expected[4] + 64 * 1024 * 1024:
@@ -72,9 +81,10 @@ def copy_candidate(source, target, record, expected, assert_owner, checkpoint=la
             sync_directory(pending.parent)
         with regular_file_observation(source, expected[:7]) as chunks:
             write_candidate_chunks(chunks, pending, expected[4], checkpoint)
-        if list(path_identity(source)) != expected:
-            raise ValueError('Admitted candidate changed during transport')
-        actual = list(path_identity(pending))
+        # Settle the copy first, then pin the same generation through pending
+        # readback. Both source and promoted bytes are rehashed for the receipt.
+        with regular_file_descriptor(source, expected[:7]):
+            actual = list(path_identity(pending))
         if actual[4] != expected[4] or actual[7] != expected[7]:
             raise ValueError('Candidate transport changed complete bytes')
         assert_owner()

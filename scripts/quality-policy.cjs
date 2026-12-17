@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { productSourceRoots, maintainedToolingFiles } = require("./source-inventory.cjs");
+const { productSourceRoots, maintainedToolingFiles, sourceFilesBelow } = require("./source-inventory.cjs");
 
 function filesIn(root, directory, pattern) {
   const location = path.join(root, directory);
@@ -47,20 +47,33 @@ function buildQualityTasks(root, { skipLocal = false } = {}) {
     [...targets, "--config", ".dependency-cruiser.cjs", "--output-type", "err"]);
   arch("architecture-release", [release]);
   if (products.length) arch("architecture-products", products);
+  if (products.length && exists("work/tdarr.d/plugin_artifacts.py")) {
+    add("architecture-artifacts", "architecture", "python3",
+      ["-B", "work/tdarr.d/test_plugin_ownership.py"]);
+  }
   if (javascript.length) arch("architecture-operators", javascript);
-  const clones = (id, targets, formats, lines, tokens, extra = []) => add(id, "duplication", bin("jscpd"),
-    [...targets, "--no-gitignore", "--format", formats, "--min-lines", String(lines), "--min-tokens", String(tokens),
-      "--threshold", "0", "--noTips", ...extra]);
+  const clones = (id, targets, formats, lines, tokens, extra = []) => {
+    if (!targets.length) throw Error(`Missing clone inputs: ${id}`);
+    const args = [...targets, "--no-gitignore", "--format", formats, "--min-lines", String(lines),
+      "--min-tokens", String(tokens), "--no-tips", "--fail-on-empty", "--workers", "1", ...extra];
+    if (id === "dup-release-js") {
+      add(id, "duplication", process.execPath, ["scripts/release-clones.cjs", ...args]);
+    } else add(id, "duplication", bin("jscpd"), [...args, "--threshold", "0"]);
+  };
   for (const [id, roots] of [["release", [release]], ["products", products]]) {
     if (!roots.length) continue;
-    clones(`dup-${id}-js`, roots, "javascript", 10, 80, ["--ignore", "**/runtime/**,**/FlowHelpers/**"]);
-    const runtimes = roots.map(item => `${item}/runtime`).filter(exists);
-    if (runtimes.length) clones(`dup-${id}-runtime`, runtimes, "python,c,shell", 30, 250,
-      ["--ignore", "**/*.ptx,**/*.so"]);
-    const cuda = roots.map(item => `${item}/runtime/cuda`).filter(exists);
-    if (cuda.length) clones(`dup-${id}-cuda`, cuda, "cpp", 180, 2500, ["--ignore", "**/*.ptx", "--formats-exts", "cpp:cu,cuh"]);
+    // v5 directory walks honor .ignore even with --no-gitignore. Name the
+    // files explicitly so local search preferences cannot hide a product.
+    const files = roots.flatMap(item => sourceFilesBelow(root, item));
+    const js = files.filter(file => /\.[cm]?js$/.test(file) && !file.includes("/FlowHelpers/"));
+    clones(`dup-${id}-js`, js, "javascript", 10, 80, ["--formats-exts", "javascript:js,mjs,cjs"]);
+    const runtimes = files.filter(file => file.includes("/runtime/") && /(\.(py|c|h|sh)|\/loudnorm-gpu-source-port)$/.test(file));
+    if (runtimes.length) clones(`dup-${id}-runtime`, runtimes, "python,c,bash", 30, 250,
+      ["--formats-exts", "c:c,h", "--formats-names", "python:loudnorm-gpu-source-port"]);
+    const cuda = files.filter(file => file.includes("/runtime/cuda/") && /\.(cu|cuh|cpp|cc|hpp)$/.test(file));
+    if (cuda.length) clones(`dup-${id}-cuda`, cuda, "cpp", 180, 2500, ["--formats-exts", "cpp:cu,cuh,cpp,cc,hpp"]);
   }
-  clones("dup-tooling", tooling, "python,shell,javascript", 20, 150,
+  clones("dup-tooling", tooling, "python,bash,javascript", 20, 150,
     ["--ignore", "**/_runner.mjs", "--formats-exts", "javascript:js,mjs,cjs"]);
   const shells = ["scripts/quality-check", "scripts/quality-owner", "install.sh", "work/tdarr", "work/tdarr-owner"]
     .filter(exists).concat(filesIn(root, "work/tdarr.d", /\.sh$/));
@@ -112,6 +125,21 @@ function selectQualityTasks(tasks, options) {
   return selected.map(task => ({ ...task, needs: task.needs.filter(id => ids.has(id)) }));
 }
 
+function checkedTestCount(task, { stdout, stderr }, { releaseOnly = false } = {}) {
+  if (task.args[0] === "--test") {
+    const summary = /(?:^|\n)# tests (\d+)\n# suites \d+\n# pass (\d+)\n# fail 0\n# cancelled 0\n# skipped (\d+)\n# todo 0\n# duration_ms [\d.]+\s*$/.exec(stdout);
+    if (summary) {
+      const [, tests, passed, skipped] = summary.map(Number);
+      if (passed > 0 && passed + skipped === tests && (skipped === 0 || (releaseOnly && task.id === "contracts-quality"))) return passed;
+    }
+  } else if (task.args.includes("unittest") || task.id === "architecture-artifacts" || task.id.startsWith("py-test_")) {
+    const summary = /(?:^|\n)Ran ([1-9]\d*) tests? in [\d.]+s\n\nOK\s*$/.exec(stderr);
+    if (summary) return Number(summary[1]);
+  } else return 0;
+  throw Error(`${task.id}: empty, incomplete or skipped test result`);
+}
+
 exports.buildQualityTasks = buildQualityTasks;
 exports.parseQualityOptions = parseQualityOptions;
 exports.selectQualityTasks = selectQualityTasks;
+exports.checkedTestCount = checkedTestCount;

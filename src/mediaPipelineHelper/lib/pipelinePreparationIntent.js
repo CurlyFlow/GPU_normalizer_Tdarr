@@ -1,7 +1,7 @@
 "use strict";
 
 const path = require("node:path");
-const { fileDigest, sameFileGeneration, retainedReceipt, writePrivateReceipt } = require("./mediaEvidenceFiles");
+const { confirmFileDigest, sameFileGeneration, retainedReceipt, writePrivateReceipt } = require("./mediaEvidenceFiles");
 const { requirePreparationEvidence } = require("./pipelinePreparationEvidence");
 const { inspectStreams } = require("./mediaSourceProbe");
 const { decoderIdentity } = require("./mediaEvidenceTools");
@@ -20,7 +20,8 @@ function retainPreparationIntent(args, settings, directory) {
     throw Error("Preparation lacks its executed policy manifest");
   }
   const prober = decoderIdentity(mediaTools(args).ffprobe);
-  const sourceInput = { file: mapping.sourceId, identity: fileDigest(mapping.sourceId) };
+  const expectedSource = proof.inputs.find(input => input.file === mapping.sourceId)?.identity;
+  const sourceInput = { file: mapping.sourceId, identity: confirmFileDigest(mapping.sourceId, expectedSource) };
   if (JSON.stringify(prober) !== JSON.stringify(proof.prober)
       || JSON.stringify(decoderIdentity(mediaTools(args).ffmpeg)) !== JSON.stringify(proof.decoder)) {
     throw Error("Preparation tools changed before policy retention");
@@ -34,7 +35,7 @@ function retainPreparationIntent(args, settings, directory) {
   if (JSON.stringify(plan.retainedStreamIndices) !== JSON.stringify(mapping.streams.map(stream => stream.sourceIndex))) {
     throw Error("Prepared streams differ from the admitted cleanup policy");
   }
-  if ([...proof.inputs, sourceInput].some(input => !sameFileGeneration(input.identity, fileDigest(input.file)))) {
+  if ([...proof.inputs, sourceInput].some(input => !sameFileGeneration(input.identity, confirmFileDigest(input.file, input.identity)))) {
     throw Error("Preparation changed before intent retention");
   }
   const receipt = writePrivateReceipt(directory, "media-preparation-intent", {

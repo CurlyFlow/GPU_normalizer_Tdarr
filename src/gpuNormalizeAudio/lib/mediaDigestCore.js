@@ -3,6 +3,9 @@
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 
+const STAMP_CONFIRM_MIN_BYTES = 32 * 1024 * 1024;
+const STAMP_CONFIRM_MIN_AGE_NS = 250_000_000n;
+
 function fileStamp(stat) {
   return ["dev", "ino", "size", "mtimeNs", "ctimeNs"].map(key => String(stat[key])).join(":");
 }
@@ -60,4 +63,33 @@ function fileDigest(file, options) {
   }
 }
 
-module.exports = { fileStamp, fileDigest, openEvidenceFile, assertStableEvidenceFile, readEvidenceBuffer };
+function tryConfirmStamp(file, expectedIdentity, options) {
+  if (!expectedIdentity || options?.renamed
+      || typeof expectedIdentity.stamp !== "string"
+      || typeof expectedIdentity.sha256 !== "string"
+      || !Number.isSafeInteger(expectedIdentity.bytes)
+      || expectedIdentity.bytes < STAMP_CONFIRM_MIN_BYTES) {
+    return null;
+  }
+  const { fd, before } = openEvidenceFile(file, options);
+  try {
+    assertStableEvidenceFile(file, fd, before, before.size);
+    const stamp = fileStamp(before);
+    const nowNs = BigInt(Date.now()) * 1_000_000n;
+    if (before.size === BigInt(expectedIdentity.bytes)
+        && stamp === expectedIdentity.stamp
+        && nowNs - before.ctimeNs > STAMP_CONFIRM_MIN_AGE_NS
+        && nowNs - before.mtimeNs > STAMP_CONFIRM_MIN_AGE_NS) {
+      return { sha256: expectedIdentity.sha256, bytes: expectedIdentity.bytes, stamp };
+    }
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function confirmFileDigest(file, expectedIdentity, options) {
+  return tryConfirmStamp(file, expectedIdentity, options) || fileDigest(file, options);
+}
+
+module.exports = { fileStamp, fileDigest, confirmFileDigest, tryConfirmStamp, openEvidenceFile, assertStableEvidenceFile, readEvidenceBuffer };

@@ -3,28 +3,38 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { isoBoxes } = require('./mediaIsoBoxes');
-const { fileDigest, fileStamp } = require('./mediaEvidenceFiles');
+const { fileDigest, fileStamp, openEvidenceFile, assertStableEvidenceFile } = require('./mediaEvidenceFiles');
+
+const FAST_MOVIE_STAMP_MIN_BYTES = 32 * 1024 * 1024;
 
 function withMovie(file, inspect) {
   assert.equal(fs.realpathSync(file), file, 'Movie path is not canonical');
-  const before = fileDigest(file), fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  const { fd, before: statBefore } = openEvidenceFile(file);
+  const large = statBefore.size >= BigInt(FAST_MOVIE_STAMP_MIN_BYTES);
+  let before = null;
   try {
-    assert.equal(fileStamp(fs.fstatSync(fd, { bigint: true })), before.stamp, 'Movie changed before inspection');
+    if (!large) {
+      before = fileDigest(file);
+      assert.equal(fileStamp(fs.fstatSync(fd, { bigint: true })), before.stamp, 'Movie changed before inspection');
+    }
+    const bytes = large ? Number(statBefore.size) : before.bytes;
+    const expectedStamp = large ? fileStamp(statBefore) : before.stamp;
     let cached = Buffer.alloc(0), page = -1;
     const reader = isoBoxes((offset, length) => {
       const start = Math.floor(offset / 65536) * 65536;
       if (offset + length <= start + 65536) {
         if (page !== start) {
-          cached = Buffer.alloc(Math.min(65536, before.bytes - start));
+          cached = Buffer.alloc(Math.min(65536, bytes - start));
           assert.equal(fs.readSync(fd, cached, 0, cached.length, start), cached.length); page = start;
         }
         return cached.subarray(offset - start, offset - start + length);
       }
       const value = Buffer.alloc(length); assert.equal(fs.readSync(fd, value, 0, length, offset), length); return value;
-    }, before.bytes);
+    }, bytes);
     const result = inspect(reader, reader.boxes(0, reader.size));
-    assert.equal(fileStamp(fs.fstatSync(fd, { bigint: true })), before.stamp, 'Open movie changed during inspection');
-    assert.deepEqual(fileDigest(file), before, 'Movie changed during inspection');
+    assert.equal(fileStamp(fs.fstatSync(fd, { bigint: true })), expectedStamp, 'Open movie changed during inspection');
+    if (large) assertStableEvidenceFile(file, fd, statBefore, statBefore.size);
+    else assert.deepEqual(fileDigest(file), before, 'Movie changed during inspection');
     return result;
   } finally { fs.closeSync(fd); }
 }

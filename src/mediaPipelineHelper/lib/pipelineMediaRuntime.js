@@ -6,7 +6,12 @@ const { randomUUID } = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { ownProcessLifetime } = require("./ownedProcessLifetime");
 const { runTerminalWorker } = require("./pipelineTerminalWorker");
+const { processingContext } = require("./pipelineDecisionAudit");
 const { mediaTools } = require("./mediaTools");
+const { verifyPreparationEvidence } = require("./pipelinePreparationEvidence");
+const { retainPreparationIntent } = require("./pipelinePreparationIntent");
+const { verifySubtitleExtractions } = require("./pipelineSubtitleEvidence");
+const { verifyVideoInWorker } = require("./pipelineVideoWorker");
 const { verifyMediaSanity } = require("./mediaSanityProbe");
 const { verifyFinish } = require("./pipelineFinish");
 const { retainedReceipt } = require("./mediaEvidenceFiles");
@@ -69,6 +74,16 @@ async function readableInput(args) {
   });
 }
 
+function probeDiagnostic(text) {
+  if (/no start code is found/i.test(text)) return "start-code-missing";
+  if (/moov atom not found/i.test(text)) return "moov-missing";
+  if (/no such file or directory/i.test(text)) return "file-missing";
+  if (/permission denied/i.test(text)) return "access-denied";
+  if (/input\/output error/i.test(text)) return "io-error";
+  if (/invalid data found/i.test(text)) return "invalid-data";
+  return "unknown";
+}
+
 async function probeWorkingFile(file, previous, ffprobe = "ffprobe") {
   const metadata = await new Promise((resolve, reject) => {
     const child = spawn(ffprobe, ["-v", "error", "-show_streams", "-show_format", "-of", "json", file],
@@ -85,9 +100,11 @@ async function probeWorkingFile(file, previous, ffprobe = "ffprobe") {
       output += text;
     });
     child.stdout.on("error", stop);
-    // Warnings do not invalidate readable streams. Drain without retaining
-    // unbounded diagnostics; exit status, JSON and the deadline own admission.
-    child.stderr.resume();
+    // Preserve only a fixed diagnostic category on refusal, never paths or raw stderr.
+    let diagnostic = "";
+    child.stderr.on("data", data => {
+      if (!failed) diagnostic = (diagnostic + data.toString()).slice(-16384);
+    });
     child.stderr.on("error", stop);
     child.on("error", () => { startFailed = true; stop(); });
     child.on("close", async (code) => {
@@ -95,10 +112,13 @@ async function probeWorkingFile(file, previous, ffprobe = "ffprobe") {
       catch { failed = true; }
       clearTimeout(timer);
       if (startFailed) return reject(new Error("Working media probe could not start"));
-      if (failed || code !== 0) return reject(probeFailure(
-        `Media could not be read by FFprobe (${failed ? "deadline/output bound" : `exit ${code}`}); original retained`,
-        failed ? "MEDIA_PROBE_BOUND" : "MEDIA_PROBE_UNREADABLE",
-        { status: failed ? "bounded-probe-incomplete" : "unreadable", exitCode: code }));
+      if (failed || code !== 0) {
+        const category = failed ? "probe-bound" : probeDiagnostic(diagnostic);
+        return reject(probeFailure(
+          `Media could not be read by FFprobe (${failed ? "deadline/output bound" : `exit ${code}, ${category}`}); original retained`,
+          failed ? "MEDIA_PROBE_BOUND" : "MEDIA_PROBE_UNREADABLE",
+          { status: failed ? "bounded-probe-incomplete" : "unreadable", exitCode: code, category }));
+      }
       try { return resolve(JSON.parse(output)); }
       catch { return reject(new Error("Working media probe returned invalid metadata")); }
     });
@@ -131,37 +151,17 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
     probe: (file, previous) => probeWorkingFile(file, previous, tools.ffprobe),
     readableInput,
     verifyFinish: (args, settings) => verifyFinish(args, settings, getPluginWorkDir(args), tools),
-    async verifyPreparation(args) {
+    async verifyPreparation(args, settings) {
       try {
-        const originalId = args.originalLibraryFile._id;
-        const preparedId = args.inputFileObj._id;
-        const expectsAudio = Boolean(
-          args.variables?.mediaPipelinePreparation?.streams?.some(stream => stream.type === "audio"),
+        const directory = getPluginWorkDir(args);
+        const proof = await verifyPreparationEvidence(args, directory);
+        const intent = retainPreparationIntent(args, settings, directory);
+        const sourceStreams = inspectMedia(args.originalLibraryFile._id, tools.ffprobe).streams;
+        verifySubtitleExtractions(
+          { originalFile: args.originalLibraryFile._id },
+          { intent, source: { ffProbeData: { streams: sourceStreams } } },
+          tools,
         );
-        const sanity = verifyMediaSanity({
-          file: preparedId,
-          referenceFile: originalId,
-          ffprobePath: tools.ffprobe,
-          requireVideo: true,
-          requireAudio: expectsAudio,
-        });
-        const proof = {
-          schema: "media-preparation-sanity.v1",
-          status: "pass",
-          originalId,
-          preparedId,
-          sanity,
-        };
-        args.variables = {
-          ...args.variables,
-          mediaPipelinePreparationEvidence: proof,
-          mediaPipelinePreparationIntent: {
-            schema: "media-preparation-sanity.v1",
-            status: "pass",
-            originalId,
-            preparedId,
-          },
-        };
         return proof;
       } catch (error) {
         error.code = "MEDIA_PREPARATION_HELD";
@@ -169,16 +169,19 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
         throw error;
       }
     },
-    async verifyVideo(args, output) {
+    async verifyVideo(args, output, settings, sidecars, encoder) {
       try {
-        verifyMediaSanity({
-          file: output._id,
-          referenceFile: args.inputFileObj._id,
-          ffprobePath: tools.ffprobe,
-          requireVideo: true,
-          requireAudio: true,
-        });
-        return output;
+        // Reject obviously broken muxes before the expensive stage comparison.
+        verifyMediaSanity({ file: output._id, referenceFile: args.inputFileObj._id,
+          ffprobePath: tools.ffprobe, requireMp4: true });
+        const receipt = await verifyVideoInWorker({ sourceFile: args.inputFileObj._id, candidateFile: output._id,
+          directory: getPluginWorkDir(args), settings: { videoPreset: settings.videoPreset, videoQuality: settings.videoQuality },
+          sidecars, encoder: encoder ? { encoder: encoder.encoder, outputArgs: encoder.outputArgs || [] } : null,
+          ffmpegPath: tools.ffmpeg, ffprobePath: tools.ffprobe },
+        { onProgress: () => args.jobLog("Final video verification is still running; original remains unchanged.") });
+        args.variables.mediaPipelineVideo = [...(args.variables.mediaPipelineVideo || []), receipt];
+        if (receipt.status !== "pass") throw Error(`Video stage held: ${receipt.errors.slice(0, 3).join("; ")}`);
+        return receipt.output.file === output._id ? output : await probeWorkingFile(receipt.output.file, output, tools.ffprobe);
       } catch (error) {
         error.code = "MEDIA_VIDEO_HELD";
         error.preserveMediaEvidence = true;
@@ -216,15 +219,17 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
         await fs.rm(temporary, { force: true });
       }
     },
-    async execute(args, { label, container, inputs, outputs, extraOutputs = [] }) {
+    async execute(args, { label, container, inputs, outputs, carrierSource, extraOutputs = [] }) {
       const directory = path.join(getPluginWorkDir(args), `media-${randomUUID()}`);
       await fs.mkdir(directory, { recursive: true });
       const original = args.originalLibraryFile._id;
       const output = path.join(directory, `${path.basename(original, path.extname(original))}.${container}`);
       const activeTools = mediaTools(args);
       let execInputs = inputs, execOutputs = outputs, sourceMedia = null, chapterMetaPath = null;
-      if (container === "mp4" && inputs[0] === "-i" && typeof inputs[1] === "string") {
-        sourceMedia = inspectMedia(inputs[1], activeTools.ffprobe);
+      // Only admitted preparation/video inputs can supply carriers. Input
+      // repair must reach stream copy even when the source probe failed.
+      if (container === "mp4" && carrierSource) {
+        sourceMedia = inspectMedia(carrierSource, activeTools.ffprobe);
         const chapterMeta = buildMp4LeadingChapterMetadata(sourceMedia);
         if (chapterMeta) {
           chapterMetaPath = path.join(directory, `.chapters-${randomUUID()}.ffmeta`);
@@ -255,6 +260,7 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
           stagingRoot: args.librarySettings.folder, completedRoot: args.inputs.outputDirectory,
           stateRoot: args.inputs.namingStateDirectory, ...tools,
           integrity: retainedReceipt(args.variables.mediaPipelineIntegrity), retainOriginal: true,
+          processingAudit: processingContext(args),
         }, "replacement");
         if (!result.replacement || typeof result.output !== "string") throw Error("Invalid retained replacement result");
         args.variables.mediaPipelineReplacement = result.replacement;

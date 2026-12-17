@@ -30,7 +30,7 @@ def retarget_file_objects(file_objects, target):
 
 def publish_finished_media(file, staging_root, completed_root, journal, file_objects,
                            authority, ffprobe='ffprobe', ffmpeg='ffmpeg', read_file=None,
-                           publication_owner=None):
+                           publication_owner=None, preserve_directory_name=False):
     """The workflow authority owns admission, evidence approval and durable plans.
 
     Resume uses its saved plan, never rescans an already moved source. Read-only
@@ -54,7 +54,7 @@ def publish_finished_media(file, staging_root, completed_root, journal, file_obj
         plan = lease.load_plan()
         companions = lease.companion_media(file, read_file) if plan is None else None
     preview = process(file, staging_root, ffprobe=ffprobe, ffmpeg=ffmpeg,
-                      companions=companions) if plan is None else None
+                      companions=companions, preserve_directory_name=preserve_directory_name) if plan is None else None
 
     with authority.acquire(file.parent, staging_root, completed_root) as lease:
         plan = lease.load_plan()

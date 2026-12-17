@@ -2,6 +2,23 @@
 
 const { runTerminalWorker } = require("./pipelineTerminalWorker");
 const { mediaTools } = require("./mediaTools");
+const { processingContext } = require("./pipelineDecisionAudit");
+
+function configuredArrConnection(inputs) {
+  const application = String(inputs?.arr || "").trim();
+  const host = String(inputs?.arr_host || "").trim();
+  const key = String(inputs?.arr_api_key || "").trim();
+  if (!["radarr", "sonarr"].includes(application) || !host || !key) return null;
+  return { application, host, "apiKey": key };
+}
+
+function logArrQueueObservation(jobLog, observation) {
+  if (observation?.status === "held") {
+    jobLog(`Rejected download still in Arr queue; left unchanged (${observation.matchedIds.length} rows).`);
+  } else if (observation && !["absent", "unconfigured"].includes(observation.status)) {
+    jobLog("Arr queue state after rejection could not be verified.");
+  }
+}
 
 function publicationRequest(args, rejection, resumeOnly, prepareRejection) {
   const beforeEvidence = args.variables?.mediaPipelineAudit?.beforeEvidence;
@@ -12,16 +29,19 @@ function publicationRequest(args, rejection, resumeOnly, prepareRejection) {
   if (rejection && args.variables.removeFromTdarr !== false) {
     throw Error("Download rejection requires deferred Tdarr removal");
   }
+  const arrConnection = rejection && !prepareRejection ? configuredArrConnection(args.inputs) : null;
+  const requireAck = Boolean(args.inputs?.requireDownloaderRejectionAck);
+  const preserveDir = Boolean(args.inputs?.preserveReleaseDirectoryName);
   return {
     fileObjects: { inputFileObj: args.inputFileObj, originalLibraryFile: args.originalLibraryFile },
     stagingRoot: args.librarySettings.folder, completedRoot: args.inputs.outputDirectory,
     stateRoot: args.inputs.namingStateDirectory,
     ...(rejection ? { rejection: boundRejection } : mediaTools(args)),
+    ...(rejection && !prepareRejection && requireAck ? { requireDownloaderAck: true } : {}),
+    ...(!rejection && !resumeOnly && preserveDir ? { preserveDirectoryName: true } : {}),
+    ...(arrConnection ? { arrConnection } : {}),
     ...(!rejection && !resumeOnly ? { replacement: args.variables?.mediaPipelineReplacement,
-      processingAudit: args.variables?.mediaPipeline?.state === "finished" ? args.variables?.mediaPipelineAudit?.processingAudit
-        : { beforeEvidence: args.variables?.mediaPipelineAudit?.beforeEvidence,
-        audioExpectation: args.variables?.mediaPipelineAudioExpectation || null,
-        audioOutcome: args.variables?.mediaPipelineAudio || null } } : {}),
+      processingAudit: processingContext(args) } : {}),
     ...(resumeOnly ? { resumeOnly: true } : {}),
     ...(prepareRejection ? { prepareRejection: true } : {}),
   };
@@ -30,17 +50,26 @@ function publicationRequest(args, rejection, resumeOnly, prepareRejection) {
 async function publishPackage(args, { resumeOnly = false, prepareRejection = false } = {}) {
   const rejection = args.variables?.gpuNormalizeAudioRejection;
   const request = publicationRequest(args, rejection, resumeOnly, prepareRejection);
-  args.jobLog(prepareRejection ? "Recording full input fingerprint and rejection evidence before downloader handoff."
-    : rejection ? "Reporting rejected download before package and Tdarr removal."
+  args.jobLog(prepareRejection ? "Recording full input fingerprint and rejection evidence before cleanup."
+    : rejection ? (request.requireDownloaderAck
+      ? "Reporting rejected download before package and Tdarr removal."
+      : "Recording rejection evidence and cleaning rejected package.")
       : "Verifying finished media and package ownership before rename and Move.");
   const result = await runTerminalWorker(args, request,
     prepareRejection ? "rejectionAudit" : rejection ? "rejection" : "publication");
+  if (resumeOnly && result.awaitOriginal === true && Object.keys(result).length === 1) return result;
+  const restoredOriginal = resumeOnly && result.restoredOriginal === true && typeof result.originalSource === "string";
   const valid = prepareRejection ? result.rejectionPrepared === true : rejection
-    ? result.rejected === true && ((result.removedPackage === true && result.nativeStatus === "Failed")
+    ? result.rejected === true && ((result.removedPackage === true && ["Failed", "LocalCleanup"].includes(result.nativeStatus))
       || (result.removedEpisode === true && result.nativeStatus === "SiblingDeferred"))
-    : resumeOnly ? typeof result.resumeFinished === "boolean" : Boolean(result.fileObjects?.inputFileObj?._id);
+    : resumeOnly ? restoredOriginal || typeof result.resumeFinished === "boolean" : Boolean(result.fileObjects?.inputFileObj?._id);
   if (!valid) throw Error("Finished package worker returned an invalid result");
   if (prepareRejection) return result;
+  if (restoredOriginal) {
+    args.jobLog("Restored intact original from unpublished legacy replacement; awaiting fresh full-integrity processing.");
+    return { outputFileObj: args.originalLibraryFile, outputNumber: 2,
+      variables: { ...args.variables, removeFromTdarr: true } };
+  }
   if (resumeOnly) {
     if (result.resumeFinished && (typeof result.output !== "string" || !result.replacement || !result.processingAudit)) {
       throw Error("Finished continuation lacks verified original retention");
@@ -53,11 +82,14 @@ async function publishPackage(args, { resumeOnly = false, prepareRejection = fal
         mediaPipelineAudit: { beforeEvidence: result.processingAudit.beforeEvidence,
           processingAudit: result.processingAudit } } : args.variables };
   }
-  if (rejection) return { outputFileObj: args.originalLibraryFile, outputNumber: 2,
-    variables: { ...args.variables, removeFromTdarr: true,
-      ...(result.auditAfter ? { mediaPipelineRejectionAudit: { before: result.auditBefore, after: result.auditAfter } } : {}) } };
+  if (rejection) {
+    logArrQueueObservation(args.jobLog, result.arrQueueObservation);
+    return { outputFileObj: args.originalLibraryFile, outputNumber: 2,
+      variables: { ...args.variables, removeFromTdarr: true,
+        ...(result.auditAfter ? { mediaPipelineRejectionAudit: { before: result.auditBefore, after: result.auditAfter } } : {}) } };
+  }
   return { outputFileObj: result.fileObjects.inputFileObj, outputNumber: 1,
     variables: { ...args.variables, gpuNormalizeAudioNaming: result } };
 }
 
-module.exports = { publishPackage };
+module.exports = { publishPackage, logArrQueueObservation };

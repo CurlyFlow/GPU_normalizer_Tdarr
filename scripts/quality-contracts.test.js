@@ -220,7 +220,7 @@ test("dependency owner rules reject reverse imports but allow shared policy", { 
       fs.writeFileSync(ownerPath, `module.exports = require("./${dependency}");\n`);
       fs.writeFileSync(dependencyPath, "module.exports = {};\n");
       const result = spawnSync(process.execPath, [
-        path.join(repoRoot, "node_modules/dependency-cruiser/bin/dependency-cruise.mjs"),
+        path.join(repoRoot, "node_modules/.bin/depcruise"),
         "src/gpuNormalizeAudio/lib", "--config", path.join(repoRoot, ".dependency-cruiser.cjs"),
         "--output-type", "err",
       ], { cwd: root, encoding: "utf8", timeout: 15000 });
@@ -234,10 +234,12 @@ test("dependency owner rules reject reverse imports but allow shared policy", { 
     fs.mkdirSync(helper, { recursive: true });
     fs.writeFileSync(path.join(lib, "sharedPolicy.js"), "module.exports = {};\n");
     fs.writeFileSync(path.join(helper, "ordinaryPolicy.js"), "module.exports = require('../../gpuNormalizeAudio/lib/sharedPolicy');\n");
-    const owner = path.join(lib, "ordinaryConsumer.js");
+    const runtime = path.join(root, "src/gpuNormalizeAudio/runtime");
+    fs.mkdirSync(runtime);
+    const owner = path.join(runtime, "ordinaryConsumer.js");
     fs.writeFileSync(owner, "module.exports = require('../../mediaPipelineHelper/lib/ordinaryPolicy');\n");
     const inspect = () => spawnSync(process.execPath, [
-      path.join(repoRoot, "node_modules/dependency-cruiser/bin/dependency-cruise.mjs"),
+      path.join(repoRoot, "node_modules/.bin/depcruise"),
       "src", "--config", path.join(repoRoot, ".dependency-cruiser.cjs"), "--output-type", "err",
     ], { cwd: root, encoding: "utf8", timeout: 15000 });
     const rejected = inspect();

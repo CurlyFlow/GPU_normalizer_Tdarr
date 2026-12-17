@@ -68,9 +68,13 @@ async function publishOutputPackage({
   }), { label: verifyLabel });
   validateOutputStreams(outputContract, parseOutputProbe(verifyRes.output));
   const deferVerify = externalVerifyDeferred(args);
-  const strictClock = Boolean(requireCpuAudit || process.env.LOUDNORM_GPU_STRICT_CLOCK_TRANSPORT === "1");
-  const standaloneIsoClockTransport = !directClockUsed && !hasMediaPipelineContext(args) && isMovieContainer(container);
-  const runCpuValueAudit = Boolean(requireCpuAudit && !deferVerify);
+  const wrapped = hasMediaPipelineContext(args);
+  const strictCpuAudit = args?.variables?.mediaPipelineCpuValueAudit === true
+    || (wrapped && args?.variables?.mediaPipelineCpuValueAudit === undefined)
+    || process.env.LOUDNORM_GPU_STRICT_CPU_AUDIT === "1";
+  const runCpuValueAudit = (wrapped && strictCpuAudit) || (requireCpuAudit && !deferVerify);
+  const strictClock = wrapped || requireCpuAudit || process.env.LOUDNORM_GPU_STRICT_CLOCK_TRANSPORT === "1";
+  const standaloneIsoClockTransport = !directClockUsed && !wrapped && isMovieContainer(container);
   if (deferVerify) {
     args.jobLog("GPU normalize deferred post-publish verification to external comparator.");
     args.variables = { ...args.variables, gpuNormalizeExternalVerifyDeferred: true };

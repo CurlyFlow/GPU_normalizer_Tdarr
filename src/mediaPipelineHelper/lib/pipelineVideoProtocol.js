@@ -83,11 +83,16 @@ function validateVideoReceipt(value, request) {
       || !Array.isArray(value.videos) || !value.videos.length || value.videos.some((video, index) => video.index !== index || video.status !== "pass")
       || !Array.isArray(value.audio) || !value.audio.length || value.audio.some(audio => audio.status !== "pass")
       || !Array.isArray(value.copiedAudio) || value.copiedAudio.length !== value.audio.length
-      || value.copiedAudio.some(audio => audio.status !== "pass" || audio.source.sha256 !== audio.candidate.sha256 || audio.source.bytes !== audio.candidate.bytes)
+      || value.copiedAudio.some(audio => audio.status !== "pass"
+        || (audio.packetCopyFallback !== true && (audio.source?.sha256 !== audio.candidate?.sha256 || audio.source?.bytes !== audio.candidate?.bytes)))
       || !Array.isArray(value.referencePackets) || !value.referencePackets.length
       || value.referencePackets.some((item, index) => item.index !== index || item.status !== "pass")) throw Error("Incomplete video transform proof");
   value.copiedAudio.forEach((audio, index) => {
     if (audio.map_id !== value.audio[index].map_id || !Array.isArray(audio.errors) || audio.errors.length) throw Error("Invalid video-stage audio verdict");
+    if (audio.packetCopyFallback === true) {
+      if (!Number.isSafeInteger(audio.packets) || audio.packets < 1) throw Error("Invalid copied audio packet fallback");
+      return;
+    }
     validateNativePcmPair(audio);
   });
 }

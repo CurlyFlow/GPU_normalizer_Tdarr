@@ -41,34 +41,53 @@ function shiftChapterTick(tick, base, shift, targetDen) {
   return scaled / denom;
 }
 
+function isOutOfDurationMp4Chapter(chapter, media) {
+  const duration = Number(media?.format?.duration);
+  if (!Number.isFinite(duration) || duration <= 0) return false;
+  const base = parseTimeBase(chapter?.time_base);
+  if (!base || !/^-?\d+$/.test(String(chapter?.start)) || !/^-?\d+$/.test(String(chapter?.end))) return false;
+  const startSec = Number(chapter.start) * Number(base.num) / Number(base.den);
+  const endSec = Number(chapter.end) * Number(base.num) / Number(base.den);
+  // Chapters strictly past media EOF or zero-length EOF markers cannot be represented
+  // in ISO MP4 chapter tracks without corrupting playable chapter spans.
+  return startSec > duration + 1 || (startSec >= duration - 0.001 && endSec <= startSec);
+}
+
 // FFmpeg movenc.c (`mov_create_chapter_track`) anchors chapter sample 0 at dts=0,
 // clamping or shifting `chapters[0]` when `chapters[0].start > 0` (moving a single
 // trailing Credits chapter to 00:00:00). Prepending an explicit untitled `[0..start]`
-// pre-chapter preserves every source chapter's exact boundary in QuickTime/MP4/Plex.
+// pre-chapter preserves every playable source chapter's exact boundary in MP4/Plex,
+// while dropping unplayable chapters past media EOF.
 function buildMp4LeadingChapterMetadata(media) {
   const formats = String(media?.format?.format_name || "").split(",");
   if (formats.includes("mov")) return null;
   const chapters = media?.chapters;
   if (!Array.isArray(chapters) || chapters.length === 0) return null;
-  const firstBase = parseTimeBase(chapters[0].time_base);
-  if (!firstBase || !/^-?\d+$/.test(String(chapters[0].start))) return null;
-  const firstStart = BigInt(chapters[0].start);
-  if (firstStart <= 0n) return null;
+  const playable = chapters.filter(chapter => !isOutOfDurationMp4Chapter(chapter, media));
+  const droppedOutOfDuration = playable.length < chapters.length;
+  const firstChapter = playable[0] || null;
+  const firstBase = firstChapter ? parseTimeBase(firstChapter.time_base) : null;
+  const firstStart = firstChapter && firstBase && /^-?\d+$/.test(String(firstChapter.start))
+    ? BigInt(firstChapter.start)
+    : 0n;
+  const needsLeadingPreChapter = Boolean(firstChapter && firstBase && firstStart > 0n);
+  if (!droppedOutOfDuration && !needsLeadingPreChapter) return null;
 
   const shift = makeZeroOriginShift(media);
   const lcmDen = (a, b) => reduceRational(a, b).numerator * b;
-  const firstDen = lcmDen(firstBase.den, shift.den);
-  const shiftedFirstStart = shiftChapterTick(firstStart, firstBase, shift, firstDen);
-
-  const lines = [
-    ";FFMETADATA1",
-    "[CHAPTER]",
-    `TIMEBASE=1/${firstDen}`,
-    "START=0",
-    `END=${shiftedFirstStart}`,
-    "title=",
-  ];
-  for (const chapter of chapters) {
+  const lines = [";FFMETADATA1"];
+  if (needsLeadingPreChapter) {
+    const firstDen = lcmDen(firstBase.den, shift.den);
+    const shiftedFirstStart = shiftChapterTick(firstStart, firstBase, shift, firstDen);
+    lines.push(
+      "[CHAPTER]",
+      `TIMEBASE=1/${firstDen}`,
+      "START=0",
+      `END=${shiftedFirstStart}`,
+      "title=",
+    );
+  }
+  for (const chapter of playable) {
     const base = parseTimeBase(chapter.time_base);
     assert.ok(base && /^-?\d+$/.test(String(chapter.start)) && /^-?\d+$/.test(String(chapter.end)),
       "Invalid source chapter timing");
@@ -302,5 +321,6 @@ module.exports = {
   buildMp4LeadingChapterMetadata,
   encodeDoviConfigBox,
   ensureMp4Av1DoviBoxes,
+  isOutOfDurationMp4Chapter,
   wireMp4ChapterMetadataInput,
 };

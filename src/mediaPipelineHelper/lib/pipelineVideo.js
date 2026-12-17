@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { pushChapterCarrierExclusions, pushMp4ConvertibleSubtitleArgs } = require("./outputAudioSpecs");
+const { pushChapterCarrierExclusions, pushMp4CleanSubtitleArgs, pushMp4ConvertibleSubtitleArgs } = require("./outputAudioSpecs");
 const { movieHeaderTimescale } = require("./movieTimescale");
 const { isRegeneratedChapterCarrier } = require("./audioChannelHelpers");
 const {
@@ -74,6 +74,7 @@ function planVideo(file, settings, sidecars, encoder = { encoder: "hevc_nvenc", 
   const retainedStreams = streams.filter(stream => !isRegeneratedChapterCarrier("mp4", stream));
   pushCanonicalMp4StreamLanguageArgs(outputs, retainedStreams);
   const retainedSubCount = pushMp4ConvertibleSubtitleArgs(outputs, streams);
+  pushMp4CleanSubtitleArgs(outputs, "mp4", streams);
   if (sidecars.length) {
     sidecars.forEach((sidecar, index) => {
       const outputIndex = retainedSubCount + index;
@@ -89,7 +90,7 @@ function planVideo(file, settings, sidecars, encoder = { encoder: "hevc_nvenc", 
   if (movieTimescale !== null && movieTimescale > 0n && movieTimescale <= 2147483647n) {
     outputs.push("-movie_timescale", String(movieTimescale));
   }
-  return { inputs, outputs, container: "mp4", label: "Preparing final video container and subtitle tracks" };
+  return { inputs, outputs, container: "mp4", carrierSource: file._id, label: "Preparing final video container and subtitle tracks" };
 }
 
 function preservedMovieTimescale(file) {
@@ -106,7 +107,7 @@ async function processVideo(args, settings, runtime, runPhase) {
     const result = await runtime.execute(working, planVideo(working.inputFileObj, settings, companions, selectedEncoder, scale));
     return await runtime.verifyVideo(working, result, settings, companions, selectedEncoder);
   });
-  const finished = await executeVerified(args, [], encoder, convert ? "gpu" : "cpu");
+  const finished = await executeVerified(args, [], encoder, convert ? "nvenc" : "cpu");
   if (!sidecars.length) return finished;
   try {
     return await executeVerified({ ...args, inputFileObj: finished }, sidecars, undefined, "cpu");

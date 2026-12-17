@@ -4,22 +4,57 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { inspectMedia, inspectStreams } = require("./mediaSourceProbe");
 const { runVerificationProcess, serveVerificationWorker } = require("./mediaVerificationProcess");
-const { fileDigest } = require("./mediaEvidenceFiles");
+const { fileDigestAsync, confirmFileDigest, confirmFileDigestAsync, readRetainedReceipt, sameFileGeneration } = require("./mediaEvidenceFiles");
 const { decoderIdentity } = require("./mediaEvidenceTools");
 const { verifyClockFiles, createEvidenceCache, prewarmClockEvidence } = require("./mediaClockVerification");
 const { verifyCopiedAudio } = require("./mediaCopiedAudio");
 const { moduleEvidence } = require("./mediaReferenceProof");
-const { finishProducer } = require("./mediaStageProducer");
+const { finishProducer, requireStageProducer } = require("./mediaStageProducer");
 const { SCHEMA, SCOPE, validateRequest, validateReceipt } = require("./mediaClockProtocol");
+const { validateTransportReceipt } = require("./mediaAudioTransportProtocol");
 const { readNormalizedEofContextForWorker, assertAudioMapMatchesEofContext } = require("./mediaAudioEofContext");
 
+async function tryReuseVerifiedTransportClock(request, { audioMap, decoder, prober, hasEof, hasTick }) {
+  if (!Object.hasOwn(request, "verifiedTransport")) return null;
+  try {
+    const transport = readRetainedReceipt(request.verifiedTransport);
+    validateTransportReceipt(transport, transport.request);
+    requireStageProducer(transport, "./mediaAudioTransportWorker");
+    if (transport.status !== "pass" || !transport.clock || transport.clock.errors.length
+        || transport.request.sourceFile !== request.sourceFile
+        || transport.output?.file !== request.candidateFile
+        || JSON.stringify(transport.decoder) !== JSON.stringify(decoder)
+        || JSON.stringify(transport.prober) !== JSON.stringify(prober)
+        || JSON.stringify(transport.request.eofContext ?? null) !== JSON.stringify(hasEof ? request.eofContext : null)
+        || JSON.stringify(transport.request.sourceClockTick ?? null) !== JSON.stringify(hasTick ? request.sourceClockTick : null)
+        || JSON.stringify(transport.request.videoMap) !== JSON.stringify(request.videoMap)
+        || JSON.stringify(transport.request.audioMap.map(({ rate, ...map }) => map))
+          !== JSON.stringify(audioMap.map(({ rate, ...map }) => map))) {
+      return null;
+    }
+    const expectedMap = new Map(transport.clock.inputs.map(item => [item.file, item.identity]));
+    const uniqueFiles = [...new Set([request.sourceFile, request.candidateFile])];
+    const confirmed = await Promise.all(uniqueFiles.map(async file => {
+      const expected = expectedMap.get(file);
+      if (!expected) throw Error("Missing transport input identity");
+      const actual = await confirmFileDigestAsync(file, expected);
+      if (!sameFileGeneration(expected, actual)) throw Error("Transport input generation changed");
+      return { file, identity: actual };
+    }));
+    const confirmedMap = new Map(confirmed.map(item => [item.file, item.identity]));
+    const before = [request.sourceFile, request.candidateFile].map(file => ({ file, identity: confirmedMap.get(file) }));
+    return { before, clock: { ...transport.clock, inputs: confirmed, errors: [] } };
+  } catch {
+    return null;
+  }
+}
+
 async function verifyRequest(request) {
-  validateRequest(request);
+  validateRequest(request, { allowVerifiedTransport: true });
   const producer = moduleEvidence([module.filename]);
   const directory = fs.mkdtempSync(path.join(request.directory, ".media-clock-"));
   const decoder = decoderIdentity(request.ffmpegPath), prober = decoderIdentity(request.ffprobePath);
   const native = decoder.native || decoder;
-  const before = [request.sourceFile, request.candidateFile].map(file => ({ file, identity: fileDigest(file) }));
   const sourceStreams = inspectStreams(request.sourceFile, (prober.native || prober).executable);
   const candidateStreams = inspectStreams(request.candidateFile, (prober.native || prober).executable);
   const candidateAudio = candidateStreams.filter(stream => stream.type === "audio");
@@ -28,31 +63,44 @@ async function verifyRequest(request) {
   const audioMap = request.audioMap.map(map => ({ ...map,
     rate: map.rate === null ? Number(candidateAudio[map.candidateIndex]?.sample_rate) : map.rate }));
   const hasEof = Object.hasOwn(request, "eofContext");
-  const eofContext = hasEof ? readNormalizedEofContextForWorker(request.eofContext, {
-    sourceFile: request.sourceFile, directory: request.directory, decoder, prober, ffprobePath: request.ffprobePath,
-  }) : null;
-  if (eofContext) assertAudioMapMatchesEofContext(audioMap, eofContext);
   const hasTick = Object.hasOwn(request, "sourceClockTick");
+  const reused = await tryReuseVerifiedTransportClock(request, { audioMap, decoder, prober, hasEof, hasTick });
   const evidenceCache = createEvidenceCache(directory);
-  const initialDigests = new Map(before.map(item => [item.file, item.identity]));
-  let clock, clockErrors, copiedAudio;
+  let before, clock, clockErrors, copiedAudio;
   try {
-    const clockSpec = { ...request, directory, ffmpegPath: native.executable, ffprobePath: (prober.native || prober).executable,
-      sourceStreams, candidateStreams, audioMap, eofContext, sourceClockTick: hasTick ? request.sourceClockTick : null,
-      evidenceCache, initialDigests, deferPostDigest: true };
-    [, copiedAudio] = await Promise.all([
-      prewarmClockEvidence(clockSpec, evidenceCache),
-      verifyCopiedAudio({ ...request, audioMap, sourceStreams, candidateStreams, ffmpegPath: native.executable, directory, evidenceCache }),
-    ]);
-    clock = verifyClockFiles(clockSpec);
-    clockErrors = [...clock.errors];
+    if (reused) {
+      before = reused.before;
+      clock = reused.clock;
+      clockErrors = [];
+      copiedAudio = await verifyCopiedAudio({ ...request, audioMap, sourceStreams, candidateStreams, ffmpegPath: native.executable, directory, evidenceCache, allowPacketCopyFastPath: true });
+    } else {
+      const uniqueFiles = [...new Set([request.sourceFile, request.candidateFile])];
+      const beforePromise = Promise.all(uniqueFiles.map(async file => [file, await fileDigestAsync(file)]));
+      const eofContext = hasEof ? readNormalizedEofContextForWorker(request.eofContext, {
+        sourceFile: request.sourceFile, directory: request.directory, decoder, prober, ffprobePath: request.ffprobePath,
+      }) : null;
+      if (eofContext) assertAudioMapMatchesEofContext(audioMap, eofContext);
+      const clockSpec = { ...request, directory, ffmpegPath: native.executable, ffprobePath: (prober.native || prober).executable,
+        sourceStreams, candidateStreams, audioMap, eofContext, sourceClockTick: hasTick ? request.sourceClockTick : null,
+        evidenceCache, deferPostDigest: true };
+      const [resolvedBefore, , resolvedCopied] = await Promise.all([
+        beforePromise,
+        prewarmClockEvidence(clockSpec, evidenceCache),
+        verifyCopiedAudio({ ...request, audioMap, sourceStreams, candidateStreams, ffmpegPath: native.executable, directory, evidenceCache, allowPacketCopyFastPath: true }),
+      ]);
+      const initialDigests = new Map(resolvedBefore);
+      before = [request.sourceFile, request.candidateFile].map(file => ({ file, identity: initialDigests.get(file) }));
+      copiedAudio = resolvedCopied;
+      clock = verifyClockFiles({ ...clockSpec, initialDigests });
+      clockErrors = [...clock.errors];
+    }
   } finally {
     evidenceCache.dispose();
   }
   clock.errors.push(...copiedAudio.flatMap(item => item.errors.map(error => `${item.map_id}: ${error}`)));
   if (before.some(input => !clock.inputs.some(actual => actual.file === input.file
       && JSON.stringify(actual.identity) === JSON.stringify(input.identity))
-      || JSON.stringify(fileDigest(input.file)) !== JSON.stringify(input.identity))) clock.errors.push("Input changed during media verification");
+      || JSON.stringify(confirmFileDigest(input.file, input.identity)) !== JSON.stringify(input.identity))) clock.errors.push("Input changed during media verification");
   if (JSON.stringify(decoderIdentity(request.ffmpegPath)) !== JSON.stringify(decoder)
       || JSON.stringify(decoderIdentity(request.ffprobePath)) !== JSON.stringify(prober)) clock.errors.push("Clock verification tool changed");
   const receipt = { schema: SCHEMA, scope: SCOPE, status: clock.errors.length ? "held" : "pass", clockErrors, copiedAudio,

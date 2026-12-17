@@ -13,6 +13,7 @@ const {
   pushAacEncodeArgs,
   pushBasePackageMaps,
   pushContainerCopyCodecs,
+  pushMp4CleanSubtitleArgs,
   pushMp4MetadataTagsArgs,
   pushPreservedVideoTimescaleArgs,
   pushOutputAudioCodecs,
@@ -37,6 +38,7 @@ function buildCopyOriginalCommand({
   ];
   pushBasePackageMaps(copyArgs, resolvedAudioSpecs, { container, inputStreams });
   pushContainerCopyCodecs(copyArgs);
+  pushMp4CleanSubtitleArgs(copyArgs, container, inputStreams);
   pushOutputAudioCodecs(copyArgs, resolvedAudioSpecs, { audioBitrate, container });
   pushOutputAudioMetadata(copyArgs, resolvedAudioSpecs, inputStreams, container);
   pushMp4MetadataTagsArgs(copyArgs, container);
@@ -72,6 +74,7 @@ function buildFinalMuxCommand({
   }
   pushBasePackageMaps(muxArgs, resolvedAudioSpecs, { container, inputStreams });
   pushContainerCopyCodecs(muxArgs);
+  pushMp4CleanSubtitleArgs(muxArgs, container, inputStreams);
   pushOutputAudioCodecs(muxArgs, resolvedAudioSpecs, { audioBitrate, container });
   pushOutputAudioMetadata(muxArgs, resolvedAudioSpecs, inputStreams, container);
   pushMp4MetadataTagsArgs(muxArgs, container);
@@ -131,6 +134,7 @@ function buildDirectMuxCommand({
   ];
   pushBasePackageMaps(directMuxArgs, audioSpecs, { container, inputStreams });
   pushContainerCopyCodecs(directMuxArgs);
+  pushMp4CleanSubtitleArgs(directMuxArgs, container, inputStreams);
   pushOutputAudioCodecs(directMuxArgs, audioSpecs, {
     audioBitrate,
     container,

@@ -1,5 +1,7 @@
 "use strict";
 
+const fs = require("node:fs");
+const path = require("node:path");
 const {
   boolInput,
 } = require("./common");
@@ -15,6 +17,9 @@ const {
 const { rejectInput } = require("./inputRejection");
 const { inputDefaults } = require("./audioInputDefaults");
 const { installedNormalizerVersion } = require("./outputAudioSpecs");
+const { inspectMedia } = require("./mediaSourceProbe");
+const { mediaTools } = require("./mediaTools");
+const { detectTargetedRefresh, isAlreadyNormalized96kMp4 } = require("./versionRefresh");
 
 function initializePluginRun({ args, details }) {
   const { getContainer, getFileName, getPluginWorkDir } = initializePluginInputs(args, details);
@@ -32,14 +37,41 @@ function initializePluginRun({ args, details }) {
     ? rejectInput(args, "noAudioStreams") : null;
   const currentVersion = installedNormalizerVersion();
   const existingTag = String(args.inputFileObj?.ffProbeData?.format?.tags?.gpu_normalize_version || "").trim();
-  if (!earlyResult && currentVersion !== "dev" && existingTag === currentVersion) {
-    args.jobLog(`GPU Normalize Audio: file already normalized at current revision (${currentVersion}); skipping.`);
+  const container = String(
+    args.inputFileObj?.container
+    || path.extname(String(args.inputFileObj?._id || "")).slice(1)
+    || "",
+  ).toLowerCase();
+  const wrapped = Boolean(
+    args?.variables?.mediaPipeline
+    || args?.variables?.mediaPipelinePreparation
+    || args?.variables?.mediaPipelinePreparationEvidence,
+  );
+  let probeForRefresh = args.inputFileObj?.ffProbeData || null;
+  if (!earlyResult && !wrapped && (existingTag || isAlreadyNormalized96kMp4(streams, container))
+      && !Array.isArray(probeForRefresh?.chapters) && args.inputFileObj?._id && fs.existsSync(args.inputFileObj._id)) {
+    try {
+      probeForRefresh = inspectMedia(args.inputFileObj._id, mediaTools(args).ffprobe);
+    } catch (_) {
+      // Fall back to Tdarr's ffProbeData when live chapter probing is unavailable.
+    }
+  }
+  const refreshDecision = !earlyResult
+    ? detectTargetedRefresh({ probeData: probeForRefresh, streams, container, existingTag, currentVersion, wrapped })
+    : null;
+  let targetedRefresh = null;
+  if (refreshDecision && refreshDecision.action === "skip") {
+    args.jobLog(refreshDecision.reason === "current-version"
+      ? `GPU Normalize Audio: file already normalized at current revision (${currentVersion}); skipping.`
+      : `GPU Normalize Audio: file already normalized (${refreshDecision.fromVersion}) and satisfies ${currentVersion}; skipping.`);
     if (typeof args.updateWorker === "function") args.updateWorker({ percentage: 100, ETA: "0:00:00" });
     earlyResult = { outputFileObj: args.inputFileObj, outputNumber: 1, variables: args.variables };
+  } else if (refreshDecision && refreshDecision.action === "refresh") {
+    targetedRefresh = refreshDecision;
   }
   const requireGpuWorker = boolInput(args.inputs.requireGpuWorker, inputDefaults.requireGpuWorker);
   const workerType = String(args.workerType || "").trim().toLowerCase();
-  if (!earlyResult && requireGpuWorker && workerType && workerType !== "transcodegpu") {
+  if (!earlyResult && !targetedRefresh && requireGpuWorker && workerType && workerType !== "transcodegpu") {
     throw new Error(`GPU Normalize Audio must run on a Transcode GPU worker; Tdarr scheduled workerType=${workerType}. Add a Worker Type gate or disable Transcode CPU workers for this flow.`);
   }
 
@@ -52,6 +84,7 @@ function initializePluginRun({ args, details }) {
     getPluginWorkDir,
     requireGpuWorker,
     streams,
+    targetedRefresh,
     workerType,
   };
 }
@@ -99,6 +132,13 @@ function createPluginMainSetup({
     getFileName: preflight.getFileName,
     getPluginWorkDir: preflight.getPluginWorkDir,
   });
+  if (preflight.targetedRefresh) {
+    return {
+      preflight,
+      runtimeConfig,
+      targetedRefresh: preflight.targetedRefresh,
+    };
+  }
   const planSetup = createPluginPlanSetup(createPlanSetupInput({ args, preflight, runtimeConfig }));
   if (planSetup.earlyResult) return { earlyResult: planSetup.earlyResult };
 

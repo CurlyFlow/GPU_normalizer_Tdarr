@@ -11,6 +11,7 @@ const {
   createRuntimePlanBuilders,
 } = require("./runtimePlans");
 const { buildStereoLoudnormMeasure } = require("./stereoMeasurementCommand");
+const { aacEncodeChannelLayout } = require("./audioChannelHelpers");
 
 function createAudioCommandHelpers({
   args,
@@ -96,11 +97,14 @@ function createAudioCommandHelpers({
     if (plan.channelLayout) return ["-af", `aformat=channel_layouts=${plan.channelLayout}`];
     return ["-ac", String(plan.channels)];
   };
-  const rawInputAudioArgs = (plan, values) => [
-    "-ac", String(plan.channels),
-    ...(plan.channelLayout ? ["-channel_layout", plan.channelLayout] : []),
-    "-ar", String(processingSampleRateFor(plan, values)),
-  ];
+  const rawInputAudioArgs = (plan, values) => {
+    const encodeLayout = aacEncodeChannelLayout(plan.channelLayout);
+    return [
+      "-ac", String(plan.channels),
+      ...(encodeLayout ? ["-channel_layout", encodeLayout] : []),
+      "-ar", String(processingSampleRateFor(plan, values)),
+    ];
+  };
   const gpuSwrDownsample96kEnabled = envFlag("LOUDNORM_GPU_SWR_DOWNSAMPLE_96K_F32", true);
   const usesGpuSwrDownsample96k = (plan, values) => {
     if (!gpuSwrDownsample96kEnabled || !plan || !values) return false;
@@ -124,11 +128,14 @@ function createAudioCommandHelpers({
   const streamingRawOutputFormatFor = (plan, values) => (
     usesGpuSwrDownsample96k(plan, values) ? "f32le" : plan.rawGpuFormat
   );
-  const streamingRawInputAudioArgs = (plan, values) => [
-    "-ac", String(plan.channels),
-    ...(plan.channelLayout ? ["-channel_layout", plan.channelLayout] : []),
-    "-ar", String(usesGpuSwrDownsample96k(plan, values) ? 96000 : processingSampleRateFor(plan, values)),
-  ];
+  const streamingRawInputAudioArgs = (plan, values) => {
+    const encodeLayout = aacEncodeChannelLayout(plan.channelLayout);
+    return [
+      "-ac", String(plan.channels),
+      ...(encodeLayout ? ["-channel_layout", encodeLayout] : []),
+      "-ar", String(usesGpuSwrDownsample96k(plan, values) ? 96000 : processingSampleRateFor(plan, values)),
+    ];
+  };
   const chunkMiBFor = (plan) => (plan.stereoFallback && stereoFallbackChunkMiB ? stereoFallbackChunkMiB : defaultChunkMiB);
   const applyChunkMiBFor = (plan) => {
     if (plan.stereoFallback && stereoFallbackApplyChunkMiB) return stereoFallbackApplyChunkMiB;
