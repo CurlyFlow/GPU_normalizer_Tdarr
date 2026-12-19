@@ -5,7 +5,41 @@ const { withMovie } = require('./mediaMovieFile');
 const { movieTracks, declaredPresentationEnd } = require('./mediaMovieTracks');
 const { inspectFragmentIndex } = require('./mediaFragmentIndex');
 
+const AAC_OBJECT_TYPES = new Set([0x40, 0x66, 0x67, 0x68]);
+
+// 'mp4a' also carries DTS, MP3 and other MPEG-4 systems audio; esds names the codec.
+// Returns null for AAC (or an entry without esds), else the non-AAC sample entry label.
+function mp4aObjectType(reader, entry) {
+  const { read, boxes } = reader, version = Number(read(entry, entry.start + 8, 2));
+  assert.ok(version <= 2, 'Unsupported audio sample description version');
+  const esds = boxes(entry.start + 28 + [0, 16, 36][version], entry.end).filter(box => box.type === 'esds');
+  assert.ok(esds.length <= 1, 'Duplicate audio elementary stream descriptor');
+  if (!esds.length) return null;
+  const box = esds[0];
+  let cursor = box.start + 4;
+  const descriptor = tag => {
+    assert.equal(Number(read(box, cursor, 1)), tag, 'Invalid audio elementary stream descriptor');
+    cursor += 1;
+    let length = 0, byte;
+    for (let count = 0; count < 4; count++) {
+      byte = Number(read(box, cursor++, 1)); length = length * 128 + (byte & 0x7f);
+      if (!(byte & 0x80)) break;
+    }
+    assert.ok(!(byte & 0x80) && cursor + length <= box.end, 'Invalid audio elementary stream descriptor');
+  };
+  descriptor(0x03);
+  const flags = Number(read(box, cursor + 2, 1));
+  cursor += 3 + (flags & 0x80 ? 2 : 0);
+  if (flags & 0x40) cursor += 1 + Number(read(box, cursor, 1));
+  if (flags & 0x20) cursor += 2;
+  descriptor(0x04);
+  const objectType = Number(read(box, cursor, 1));
+  return AAC_OBJECT_TYPES.has(objectType) ? null : `mp4a:0x${objectType.toString(16).padStart(2, '0')}`;
+}
+
 // Stored AAC tables, including admitted non-LC timing runs. This is not a carrier plan.
+// A non-AAC sound track keeps its ordinal as { id, kind, sampleEntry } without a window;
+// every window consumer refuses it through aacWindow().
 function inspectStoredAacWindows(file) {
   return withMovie(file, (reader, top) => {
     const { one, read, full, boxes } = reader, result = [];
@@ -14,7 +48,10 @@ function inspectStoredAacWindows(file) {
       const stsd = one(track.table, 'stsd');
       assert.deepEqual(full(stsd), { version: 0, flags: 0 });
       assert.equal(read(stsd, stsd.start + 4, 4), 1n, 'Multiple audio descriptions are not admitted');
-      one(boxes(stsd.start + 8, stsd.end), 'mp4a');
+      const [entry, ...extra] = boxes(stsd.start + 8, stsd.end);
+      assert.ok(entry && !extra.length, 'Missing or duplicate audio sample entry');
+      const sampleEntry = entry.type === 'mp4a' ? mp4aObjectType(reader, entry) : entry.type;
+      if (sampleEntry) { result.push({ id: track.id, kind: track.kind, sampleEntry }); continue; }
       const stts = one(track.table, 'stts'), entries = Number(read(stts, stts.start + 4, 4));
       assert.deepEqual(full(stts), { version: 0, flags: 0 });
       assert.ok(entries > 0 && entries <= 100000 && stts.start + 8 + 8 * entries === stts.end,
@@ -52,13 +89,18 @@ function inspectStoredAacWindows(file) {
         presentationEnd: String(decode + track.presentationShift), maxPresentationEnd: String(decode + track.presentationShift),
         declaredEnd: declaredPresentationEnd(track, decode + track.presentationShift), durationRuns });
     }
-    assert.ok(result.length > 0, 'Missing AAC sample tables'); return result;
+    assert.ok(result.some(track => !track.sampleEntry), 'Missing AAC sample tables'); return result;
   });
+}
+
+function aacWindow(track) {
+  assert.ok(track && !track.sampleEntry, `Audio window is not stored AAC (${track?.sampleEntry || 'missing'})`);
+  return track;
 }
 
 // Carrier inputs still require complete LC frames, independent of copy-window checks.
 function inspectAudioWindows(file) {
-  const tracks = inspectStoredAacWindows(file);
+  const tracks = inspectStoredAacWindows(file).map(aacWindow);
   for (const track of tracks) track.durationRuns.forEach((run, index) => {
     assert.ok(run.duration === '1024' || (index === track.durationRuns.length - 1 && run.count === '1'
       && BigInt(run.duration) <= 1024n), 'Input AAC sample durations are not a complete LC frame sequence');
@@ -130,8 +172,8 @@ function storedAudioPresentation(file) { return movieAudioPresentation(file, ins
 
 function compareWindowTracks(input, output, tracks) {
   assert.equal(input.length, tracks.length); assert.equal(output.length, tracks.length);
-  return input.map((before, ordinal) => {
-    const after = output[ordinal], track = tracks[ordinal];
+  return input.map((stored, ordinal) => {
+    const before = aacWindow(stored), after = aacWindow(output[ordinal]), track = tracks[ordinal];
     assert.equal(before.id, track.sourceTrackId); assert.equal(after.id, String(track.streamIndex + 1));
     for (const key of ['rate', 'mediaTime']) assert.equal(before[key], after[key], `Preserved audio ${key} changed`);
     assert.equal(BigInt(before.samples), BigInt(after.samples));
@@ -164,4 +206,4 @@ function compareStageAudioWindows(input, output, streamIndexes, offset) {
 }
 
 module.exports = { inspectAudioWindows, compareTransportWindows, audioPresentation, comparePreservedWindows,
-  storedAudioPresentation, compareStageAudioWindows, validateDeclaredWindow };
+  storedAudioPresentation, compareStageAudioWindows, validateDeclaredWindow, aacWindow };

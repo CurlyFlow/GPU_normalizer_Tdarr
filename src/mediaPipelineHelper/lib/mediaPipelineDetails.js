@@ -42,6 +42,7 @@ const detailsForInputDefaults = (inputDefaults) => ({
     { number: 1, tooltip: "Prepare: verified prepared media for the audio node. Finish: committed publication with separately recorded application-import outcome." },
     { number: 2, tooltip: "Confirmed rejection: durable decision evidence and owned rejected package/Tdarr cleanup completed (with optional external downloader acknowledgment when enabled)." },
     { number: 3, tooltip: "Prepare only: verified finished checkpoint. Connect directly to helper finish; do not normalize or encode again." },
+    { number: 4, tooltip: "Prepare only: the library has no Tdarr output folder, so the file is library media replaced in place. Connect to GPU Normalize Audio, then Replace Original File." },
   ],
 });
 

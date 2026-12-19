@@ -263,11 +263,11 @@ function maybeRetainNormalizedEofContext(args, { valueBasis = null, audioSpecs =
       }).decodedSamples;
     }
     let track;
-    if (isOrigMov && origStream.codec_name === "aac") {
+    if (observed.scope === "observed-iso-aac-window-only") {
       if (sourceRate === encodedRate) return false;
       movTracks ??= storedAudioPresentation(originalFile).tracks;
       track = movTracks[ordinals[index]];
-      if (!track) return false;
+      if (!track || track.sampleEntry) return false;
     }
     if (basis) {
       const rawSamples = BigInt(result?.values?.[0]?.source?.samples || 0), channels = BigInt(map.channels);

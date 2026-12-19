@@ -17,6 +17,16 @@ const ISO639_1_TO_2 = Object.fromEntries((
 ).split(" ").map(pair => pair.split(":")));
 
 const MKV_MP4_GENERATED_STREAM_TAG = /^(?:creation_time|encoder|handler_name|vendor_id)$/;
+// movenc.c mov_write_hdlr_tag writes this fixed name when a track has none. An
+// empty source hdlr name carries nothing; a present name must stay exact.
+const MOVENC_DEFAULT_HANDLER = { video: "VideoHandler", audio: "SoundHandler", subtitle: "SubtitleHandler" };
+
+// movenc.c mov_write_moov_tag stamps every track with the movie creation_time, so a
+// distinct source track time has no MP4 carrier. Only that exact movie value is exempt.
+function movencTrackTime(format) {
+  const time = format?.tags?.creation_time;
+  return String(format?.format_name || "").split(",").includes("mov") && typeof time === "string" ? time : undefined;
+}
 // Dispositions absent from FFmpeg libavformat/isom.c dash_role_map have no ISO MP4 carrier.
 const MP4_UNREPRESENTABLE_DISPOSITIONS = new Set([
   "original", "clean_effects", "lyrics", "karaoke", "non_diegetic",
@@ -158,6 +168,13 @@ function verifyStreamMetadata(source, candidate, transformed = false, options = 
   const before = tags(source.tags, generated, pattern), after = tags(candidate.tags, generated, pattern);
   // FFmpeg represents an unspecified language either as absent or `und`.
   // ISO MP4 `mdhd` only stores 3-letter ISO-639-2 codes (2-letter/BCP-47 normalized during promotion).
+  const filledHandler = MOVENC_DEFAULT_HANDLER[source.codec_type || source.type];
+  if (before.handler_name === undefined && filledHandler && after.handler_name === filledHandler) delete after.handler_name;
+  const movieTime = movencTrackTime(options.candidateFormat);
+  if (movieTime !== undefined && after.creation_time === movieTime) {
+    delete before.creation_time;
+    delete after.creation_time;
+  }
   before.language = containerPromotion ? canonicalMp4Language(before.language) : (before.language || "und");
   after.language ||= "und";
   // ISO MP4 (`movenc.c` `mov_write_track_udta_tag`) cannot carry arbitrary Matroska
@@ -262,7 +279,7 @@ function verifyPreparedMediaCarriers(source, candidate, streamMaps, offset) {
     const after = candidate.streams.find(stream => stream.index === map.preparedIndex);
     const promotedSubtitle = containerPromotion && before.codec_type === "subtitle"
       && ["subrip", "ass"].includes(before.codec_name) && after.codec_name === "mov_text";
-    verifyStreamMetadata(before, after, promotedSubtitle, { containerPromotion, allowDefaultPromotion });
+    verifyStreamMetadata(before, after, promotedSubtitle, { containerPromotion, allowDefaultPromotion, candidateFormat: candidate.format });
     verifyCopiedStreamProperties(before, after, { containerPromotion });
     return { map, before, after, promotedSubtitle };
   });

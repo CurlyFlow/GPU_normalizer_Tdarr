@@ -59,7 +59,7 @@ function audioCarriers(request, chain, tools, directory, subtitleCache) {
     prewarmCanonicalSubtitles(request.audioFile, textStreams.map(({ after: target }) => `0:${target.index}`), tools, subtitleCache);
   }
   before.forEach((stream, index) => {
-    verifyStreamMetadata(stream, after[index]);
+    verifyStreamMetadata(stream, after[index], false, { candidateFormat: candidate.format });
     verifyCopiedStreamProperties(stream, after[index]);
     if (isTextSubtitleStream(stream) && isTextSubtitleStream(after[index])) {
       verifyTextSubtitleSemantic(request.preparedFile, `0:${stream.index}`, request.audioFile, `0:${after[index].index}`, offset, tools, undefined, subtitleCache);
@@ -74,7 +74,7 @@ function audioCarriers(request, chain, tools, directory, subtitleCache) {
   const movie = String(candidate.format?.format_name || "").split(",").find(isMovieContainer);
   const dispositions = outputAudioDispositions(outputSources, movie);
   maps.forEach((map, index) => verifyStreamMetadata({ ...outputSources[index], disposition: dispositions[index] },
-    candidateAudio[map.candidateIndex], map.kind !== "copy"));
+    candidateAudio[map.candidateIndex], map.kind !== "copy", { candidateFormat: candidate.format }));
   return { metadata, copies: before.length, primaryAudio: maps.filter(map => !map.stereo).length, generatedStereo: maps.filter(map => map.stereo).length };
 }
 

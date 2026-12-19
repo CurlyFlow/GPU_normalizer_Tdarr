@@ -131,8 +131,15 @@ function renderPerformanceSvg(rows, version, deltaLabel = "vs prev") {
   ].join("\n");
 }
 
+// The chart shows the version the table measured, which a later release without a
+// new benchmark keeps; the release badge names only the latest package.
+function parseMeasuredVersion(readmeText) {
+  const match = /^\|\s*Length\s*\|\s*CPU Reference\s*\|\s*GPU `([0-9.]+)`\s*\|/m.exec(readmeText);
+  return match ? match[1] : parseReleaseVersion(readmeText);
+}
+
 function buildPictureMap(readmeText = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8")) {
-  const version = parseReleaseVersion(readmeText);
+  const version = parseMeasuredVersion(readmeText);
   const perfRows = parsePerformanceRows(readmeText);
   const deltaLabel = parsePerformanceDeltaLabel(readmeText);
   return {
@@ -265,8 +272,11 @@ function main() {
     if (state.missingManifest) {
       errors.push("pictures/ui-manifest.json missing or invalid; capture screenshots and run: node scripts/generate_pictures.js --write-manifest");
     } else {
-      if (state.audioUiChanged) errors.push("GPU Normalize Audio UI schema or release version changed; recapture Tdarr screenshots");
-      if (state.helperUiChanged) errors.push("Media Pipeline Helper UI schema changed; recapture Tdarr screenshots");
+      // Screenshots need the release installed on Dev: freshness is a release gate, not a commit gate.
+      if (args.includes("--release")) {
+        if (state.audioUiChanged) errors.push("GPU Normalize Audio UI schema or release version changed; recapture Tdarr screenshots");
+        if (state.helperUiChanged) errors.push("Media Pipeline Helper UI schema changed; recapture Tdarr screenshots");
+      }
       if (state.missingScreenshots.length) errors.push(`missing Tdarr screenshots (${state.missingScreenshots.join(", ")})`);
       if (state.modifiedScreenshots.length) errors.push(`Tdarr screenshots differ from ui-manifest.json (${state.modifiedScreenshots.join(", ")})`);
     }

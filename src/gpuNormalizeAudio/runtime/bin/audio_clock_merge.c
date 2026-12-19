@@ -7,6 +7,7 @@
 #include "libavutil/mathematics.h"
 #include "audio_clock_mux.h"
 #include "audio_clock_plan.h"
+#define CLOCK_SOURCE "audio_clock_merge.c"
 #include "audio_clock_edits.h"
 #include "audio_clock_io.h"
 
@@ -65,7 +66,7 @@ static int merge_structure(MergeInput *audio, MergeInput *video, AVFormatContext
         if (track->stream != (int)i || !clock_aac_lc(a) || !clock_aac_lc(b) || a->sample_rate != track->rate
             || a->sample_rate != b->sample_rate || av_channel_layout_compare(&a->ch_layout, &b->ch_layout)
             || a->extradata_size != b->extradata_size || memcmp(a->extradata, b->extradata, a->extradata_size))
-            return AVERROR(ENOTSUP);
+            return CLOCK_REFUSED(AVERROR(ENOTSUP));
         if ((result = avcodec_parameters_copy(after->codecpar, a)) < 0) return result;
         after->codecpar->frame_size = 1024; after->time_base = before->time_base;
         after->disposition = before->disposition;
@@ -98,7 +99,7 @@ static int mux_structure(MergeInput *audio, MergeInput *video, AVFormatContext *
         if (ordinal >= plan->count) return AVERROR(EINVAL);
         ClockTrack *track = &plan->tracks[ordinal++];
         if (track->stream != (int)i || !clock_aac_lc(before->codecpar)
-            || before->codecpar->sample_rate != track->rate) return AVERROR(ENOTSUP);
+            || before->codecpar->sample_rate != track->rate) return CLOCK_REFUSED(AVERROR(ENOTSUP));
         if ((result = copy_clock_stream(output, before)) < 0) return result;
         int mapped = (int)output->nb_streams - 1;
         track->stream = mapped;
@@ -216,7 +217,7 @@ static int run_merge_or_mux(char **arguments, int retime_audio)
         : merge_structure(&audio, &video, output, &plan, tracks);
     if (result < 0) goto done;
     timescale = clock_movie_timescale(output, &plan);
-    if (timescale < 1) { result = AVERROR(ENOTSUP); goto done; }
+    if (timescale < 1) { result = CLOCK_REFUSED(AVERROR(ENOTSUP)); goto done; }
     target.bound = (audio.identity.st_size + video.identity.st_size) * 2 + 67108864;
     target.fd = open(arguments[2], O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
     if (target.fd < 0) { result = AVERROR(errno); goto done; }
@@ -250,7 +251,12 @@ static int run_merge_or_mux(char **arguments, int retime_audio)
 done:
     if (result < 0) {
         char text[AV_ERROR_MAX_STRING_SIZE]; av_strerror(result, text, sizeof(text));
-        fprintf(stderr, "%s: %s\n", retime_audio ? "audio-clock-mux-audio" : "audio-clock-merge", text);
+        const char *tool = retime_audio ? "audio-clock-mux-audio" : "audio-clock-merge";
+        if (result == AVERROR(ENOTSUP) && clock_refusal_file) {
+            fprintf(stderr, "%s: %s (%s:%d)\n", tool, text, clock_refusal_file, clock_refusal_line);
+        } else {
+            fprintf(stderr, "%s: %s\n", tool, text);
+        }
     }
     av_dict_free(&options); avformat_free_context(output); clock_free_io(&writer); free_clock_plan(&plan);
     close_merge_input(&audio); close_merge_input(&video);

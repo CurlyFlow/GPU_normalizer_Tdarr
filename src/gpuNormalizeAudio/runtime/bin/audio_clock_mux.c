@@ -9,6 +9,7 @@
 #include "libavutil/intreadwrite.h"
 #include "libavutil/mathematics.h"
 #include "audio_clock_plan.h"
+#define CLOCK_SOURCE "audio_clock_mux.c"
 #include "audio_clock_edits.h"
 #include "audio_clock_io.h"
 #include "audio_clock_mux.h"
@@ -34,7 +35,7 @@ int copy_clock_stream(AVFormatContext *output, const AVStream *before)
     if (!after) return AVERROR(ENOMEM);
     if ((result = avcodec_parameters_copy(after->codecpar, before->codecpar)) < 0) return result;
     if (clock_aac_lc(before->codecpar)) {
-        if (before->codecpar->frame_size && before->codecpar->frame_size != 1024) return AVERROR(ENOTSUP);
+        if (before->codecpar->frame_size && before->codecpar->frame_size != 1024) return CLOCK_REFUSED(AVERROR(ENOTSUP));
         after->codecpar->frame_size = 1024;
     }
     after->codecpar->codec_tag = before->codecpar->codec_tag;
@@ -43,7 +44,7 @@ int copy_clock_stream(AVFormatContext *output, const AVStream *before)
         after->codecpar->sample_aspect_ratio = before->sample_aspect_ratio;
     }
     after->avg_frame_rate = before->avg_frame_rate; after->disposition = before->disposition;
-    if (before->disposition & AV_DISPOSITION_ATTACHED_PIC) return AVERROR(ENOTSUP);
+    if (before->disposition & AV_DISPOSITION_ATTACHED_PIC) return CLOCK_REFUSED(AVERROR(ENOTSUP));
     return av_dict_copy(&after->metadata, before->metadata, 0);
 }
 
@@ -245,7 +246,7 @@ int main(int argc, char **argv)
         if ((unsigned)track->stream >= input->nb_streams) { result = AVERROR(EINVAL); goto done; }
         const AVCodecParameters *parameters = input->streams[track->stream]->codecpar;
         if (parameters->codec_type != AVMEDIA_TYPE_AUDIO || !clock_aac_lc(parameters) || parameters->sample_rate != track->rate) {
-            result = AVERROR(ENOTSUP); goto done;
+            result = CLOCK_REFUSED(AVERROR(ENOTSUP)); goto done;
         }
         tracks[track->stream] = track;
         track->stream = stream_map[track->stream];
@@ -268,7 +269,7 @@ int main(int argc, char **argv)
     int video_scale = clock_video_timescale(output);
     if (video_scale > 0) av_dict_set_int(&options, "video_track_timescale", video_scale, 0);
     int timescale = clock_movie_timescale(input, &plan);
-    if (timescale < 1) { result = AVERROR(ENOTSUP); goto done; }
+    if (timescale < 1) { result = CLOCK_REFUSED(AVERROR(ENOTSUP)); goto done; }
     av_dict_set_int(&options, "movie_timescale", timescale, 0);
     // Starts alone need normal edits. Fragments preserve actual discontinuities
     // or coded packets excluded by the admitted presentation endpoint.
@@ -320,7 +321,11 @@ int main(int argc, char **argv)
 done:
     if (result < 0) {
         char message[AV_ERROR_MAX_STRING_SIZE]; av_strerror(result, message, sizeof(message));
-        fprintf(stderr, "audio-clock-mux: %s\n", message);
+        if (result == AVERROR(ENOTSUP) && clock_refusal_file) {
+            fprintf(stderr, "audio-clock-mux: %s (%s:%d)\n", message, clock_refusal_file, clock_refusal_line);
+        } else {
+            fprintf(stderr, "audio-clock-mux: %s\n", message);
+        }
     }
     av_dict_free(&options); av_packet_free(&packet); avformat_close_input(&input); avformat_free_context(output);
     clock_free_io(&reader); clock_free_io(&writer); free_clock_plan(&plan);

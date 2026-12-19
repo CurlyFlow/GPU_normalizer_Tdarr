@@ -5,6 +5,8 @@ import urllib.request
 
 from arr_import_recovery import bounded_request
 
+READS = {('StagedJSONDB', 'getAll'), ('FileJSONDB', 'getById'), ('LibrarySettingsJSONDB', 'getAll')}
+
 
 def configured_transport(config):
     if (not isinstance(config, dict) or set(config) != {'serverURL', 'apiKey'}
@@ -20,7 +22,7 @@ def configured_transport(config):
     origin = f'{url.scheme}://{host}' + (f':{url.port}' if url.port else '')
 
     def request(collection, mode, doc_id):
-        if (collection, mode) not in {('StagedJSONDB', 'getAll'), ('FileJSONDB', 'getById'), ('FileJSONDB', 'removeOne')}:
+        if (collection, mode) not in READS | {('FileJSONDB', 'removeOne')}:
             raise ValueError('Unsupported runtime database operation')
         body = {'data': {'collection': collection, 'mode': mode, 'docID': doc_id}}
         call = urllib.request.Request(origin + '/api/v2/cruddb', json.dumps(body).encode(),
@@ -33,7 +35,7 @@ def configured_transport(config):
 def configured_reader(config):
     request = configured_transport(config)
     def read(collection, mode, doc_id):
-        if (collection, mode) not in {('StagedJSONDB', 'getAll'), ('FileJSONDB', 'getById')}:
+        if (collection, mode) not in READS:
             raise ValueError('Unsupported runtime read')
         return request(collection, mode, doc_id)
     return read

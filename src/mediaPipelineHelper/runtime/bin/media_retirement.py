@@ -1,9 +1,13 @@
-"""Opt-in, job-driven retirement of a prior independently verified original."""
+"""Job-driven retirement of a prior independently verified original.
+
+Default whenever Media finish has an Arr connection: an original is kept only until
+its ordinary import is proven twice. `.retain` pins a library or one original.
+"""
 from datetime import datetime
 import fcntl
 from itertools import islice
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import stat
 import time
@@ -46,14 +50,13 @@ def retention_clear(original):
             and not original.is_symlink() and original.is_file() and original.lstat().st_nlink == 1)
 
 
-def retained_terminal_proof(path, plan, report, decisions):
+def retained_terminal_proof(path, plan, report, decisions, registration):
     """Reconstruct one completed storage transaction after import, without acquiring a job."""
     from media_integrity_admission import require_retained_finish
     from media_retention_publication import verify_retention_history
     from media_original_retention import same_retained_generation
 
     result = private_json(path.with_suffix('.result'))
-    registration = private_json(path.with_suffix('.history-registration'))
     source = Path(result['originalSource'])
     output = Path(result['notifyPath'])
     owner = plan['publicationOwner']
@@ -111,23 +114,18 @@ def retained_terminal_proof(path, plan, report, decisions):
 
 
 def _policy(root, application):
-    path = root / 'original-cleanup.json'
+    """Retirement scope of one private library state root; pins are checked at retirement."""
     try:
-        if not _private_directory(root) or application not in ('radarr', 'sonarr'):
-            return None
-        generation = list(path_metadata(path))
-        policy = private_json(path)
-        if (stat.S_IMODE(generation[2]) == 0o600 and generation == list(path_metadata(path))
-                and policy == {'deleteVerifiedOriginals': True, 'application': application}
-                and policy['deleteVerifiedOriginals'] is True):
-            return generation
-    except (ValueError, OSError, RecursionError, RuntimeError):
-        return None
+        if application in ('radarr', 'sonarr') and _private_directory(root):
+            return 'verified-import'
+    except (OSError, RuntimeError):
+        pass
+    return None
 
 
 def enroll(plan, after, application):
-    generation = _policy(after.parent, application)
-    if not generation or generation[6] >= plan.lstat().st_ctime_ns:
+    policy = _policy(after.parent, application)
+    if not policy:
         return
     if (application not in ('radarr', 'sonarr') or plan.parent != after.parent
             or not re.fullmatch(r'[a-f0-9]{64}\.plan', plan.name) or after.suffix != '.decision-after'):
@@ -140,7 +138,7 @@ def enroll(plan, after, application):
             or actual['output'] != publication['target'] or not verify_committed(plan, publication)):
         raise ValueError('Unconfirmed publication enrollment')
     retain_private(plan.with_suffix('.cleanup'), {'application': application, 'decision': str(after),
-                   'policy': generation, 'plan': publication_record_digest(publication)})
+                   'policy': policy, 'plan': publication_record_digest(publication)})
 
 
 def _connection_valid(inputs):
@@ -210,8 +208,57 @@ def imported_archive(inputs, read, download, result, now):
     return file, publication_record_digest(events)
 
 
+def download_registration(inputs, read, plan_path, result):
+    """The download behind one publication. A native downloader history registers it;
+    a stock downloader keeps none, so Arr's own import event of the exact published
+    folder names it. The full import proof then binds that download."""
+    registered = private_json(plan_path.with_suffix('.history-registration'), missing_ok=True)
+    if registered is not None:
+        return registered
+    value = read(inputs, 'history?' + urlencode({'page': 1, 'pageSize': 1000, 'sortKey': 'date',
+                                                  'sortDirection': 'descending', 'eventType': 3}))
+    rows = value['records']
+    if (not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)
+            or value.get('page') != 1 or value.get('pageSize') != 1000 or len(rows) > 1000):
+        raise ValueError('Incomplete import observation')
+    ids = {row.get('downloadId') for row in rows
+           if row.get('eventType') == 'downloadFolderImported' and row.get('sourceTitle') == result['publishedName']
+           and isinstance(row.get('data'), dict) and row['data'].get('droppedPath') == result['notifyPath']}
+    if len(ids) != 1:
+        raise ValueError('Unregistered download')
+    return {'nzo_id': next(iter(ids)), 'source': 'arr-import-history'}
+
+
+def archive_view(inputs, read, file, libraries):
+    """Arr and Tdarr may mount one library at different paths. Arr's path is taken
+    relative to its one Arr root folder; the archive is the single regular file of
+    Arr's size at that path or under a Tdarr library folder. Content proof follows."""
+    reported = PurePosixPath(file['path'])
+    roots = [PurePosixPath(row['path']) for row in read(inputs, 'rootfolder')]
+    owners = [root for root in roots if root in reported.parents]
+    if not reported.is_absolute() or '..' in reported.parts or len(owners) != 1:
+        raise ValueError('Archive outside one Arr root folder')
+    relative = reported.relative_to(owners[0])
+    found = []
+    for view in {Path(reported), *(Path(folder) / relative for folder in libraries)}:
+        try:
+            info = view.lstat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_size == file['size']:
+            found.append(view)
+    if len(found) != 1:
+        raise ValueError('Archive view is not unique')
+    return found[0]
+
+
 def _terminal(read_file, output, library):
+    # Tdarr drops a file record once its file is gone, and an imported publication
+    # is gone from completed. The retained decision proves the terminal job; only a
+    # record that still exists can contradict it.
     row = read_file(str(output))
+    if row is None:
+        return None
     if (row['_id'] != str(output) or row['DB'] != library or row['TranscodeDecisionMaker'] != 'Transcode success'
             or row['HealthCheck'] != 'Health check success'):
         raise ValueError('Unconfirmed terminal job')
@@ -234,25 +281,37 @@ def _unique_publication(path, source, output, download):
         raise ValueError('Publication has a correction or rejection')
 
 
+def _retirable(plan):
+    """Fixed facts of one publication; a plan outside them never takes a sweep slot."""
+    try:
+        return (isinstance(plan.get('publicationOwner'), dict) and not plan.get('correctionOf')
+                and plan['evidence'].get('companionMedia') == []
+                and plan['names'].get(Path(plan['source']).name) == Path(plan['target']).name
+                and plan['evidence']['packageIdentity'][plan['source']] == plan['evidence']['finishedIdentity'])
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def _observe(request, authority, plan_path, read_file, read, now):
     inputs = request['cleanup']
     ticket = private_json(plan_path.with_suffix('.cleanup'))
     plan = private_json(plan_path)
     result = private_json(plan_path.with_suffix('.result'))
     source, output = Path(result['originalSource']), Path(result['notifyPath'])
+    if not _retirable(plan):
+        raise ValueError('Publication outside automatic retirement scope')
     owner = plan['publicationOwner']
     if (ticket['application'] != inputs['arr'] or ticket['plan'] != publication_record_digest(plan)
-            or not ticket['policy'] or ticket['policy'] != _policy(authority.state_root, inputs['arr'])
+            or not ticket['policy'] or not _policy(authority.state_root, inputs['arr'])
             or owner['library'] != authority.library_id or source.parent == authority.job_file.parent
-            or source.parent.parent != Path(request['stagingRoot']) or output.parent.parent != Path(request['completedRoot'])
-            or plan.get('correctionOf') or plan['evidence'].get('companionMedia') != []
-            or len(plan['names']) != 1 or plan['evidence']['packageIdentity'][plan['source']] != plan['evidence']['finishedIdentity']):
+            or source.parent.parent != Path(request['stagingRoot']) or output.parent.parent != Path(request['completedRoot'])):
         raise ValueError('Publication outside automatic retirement scope')
     terminal = _terminal(read_file, output, authority.library_id)
-    download = private_json(plan_path.with_suffix('.history-registration'))['nzo_id']
+    registration = download_registration(inputs, read, plan_path, result)
+    download = registration['nzo_id']
     _unique_publication(plan_path, source, output, download)
     file, history = imported_archive(inputs, read, download, result, now)
-    archive = Path(file['path'])
+    archive = archive_view(inputs, read, file, request['libraries']())
     if (archive.resolve(strict=True) != archive or archive.suffix.lower() != '.mp4'
             or any(Path(request[root]) in archive.parents for root in ('stateRoot', 'stagingRoot', 'completedRoot'))):
         raise ValueError('Archive outside canonical library')
@@ -265,7 +324,7 @@ def _observe(request, authority, plan_path, read_file, read, now):
     decisions = list(islice(plan_path.parent.glob('*.decision-after'), 4097))
     if len(decisions) > 4096:
         raise ValueError('Decision inventory exceeds bound')
-    proof = retained_terminal_proof(plan_path, plan, report, decisions)
+    proof = retained_terminal_proof(plan_path, plan, report, decisions, registration)
     if Path(ticket['decision']) != plan_path.parent / (proof['terminal'] + '.decision-after'):
         raise ValueError('Changed terminal decision')
     observed = SimpleNamespace(job_file=source, library_id=owner['library'], state_root=plan_path.parent,
@@ -274,7 +333,7 @@ def _observe(request, authority, plan_path, read_file, read, now):
     digest = publication_record_digest([proof, terminal, history, file, ticket])
     return SimpleNamespace(paths=paths, archive=archive, identity=identity, terminal=terminal, source=source,
                            output=output, download=download, digest=digest, proof=proof, enrollment=ticket,
-                           imported=(file, history))
+                           imported=(file, history), registration=registration)
 
 
 def _check_one(request, authority, ticket, read_file, read, clock):
@@ -284,19 +343,36 @@ def _check_one(request, authority, ticket, read_file, read, clock):
     def lease():
         return authority.acquire(authority.job_file.parent, request['stagingRoot'], request['completedRoot'])
 
-    def sole_owner():
+    def sole_owner(*paths):
+        # Concurrent jobs elsewhere are irrelevant to a private retained original.
+        # Hold while this job is not processing or any staged job touches the
+        # publication's source package, output, archive or private state.
+        scope = {authority.state_root, *paths}
         rows = authority.read_staged()
-        if not isinstance(rows, list) or len(rows) != 1 or rows[0].get('status') != 'processing':
+        if not isinstance(rows, list) or len(rows) > 4096:
             return False
-        original = rows[0].get('originalLibraryFile', {})
-        return original.get('_id') == str(authority.job_file) and original.get('DB') == authority.library_id
+        own = False
+        for row in rows:
+            original = row.get('originalLibraryFile') if isinstance(row, dict) else None
+            if not isinstance(original, dict) or not isinstance(original.get('_id'), str):
+                return False
+            path = Path(original['_id'])
+            if path == authority.job_file and original.get('DB') == authority.library_id:
+                own = own or row.get('status') == 'processing'
+            elif any(path == root or root in path.parents for root in scope):
+                return False
+        return own
+
+    def publication_paths():
+        result = private_json(ticket.with_suffix('.result'))
+        return Path(result['originalSource']).parent, Path(result['notifyPath']).parent
 
     with lease():
         previous = private_json(head, missing_ok=True)
         if previous and (previous['state'] not in ('hold', 'observed') or clock() - previous['at'] < 120):
             return 0
         replace_private(head, {'state': 'hold', 'at': clock()}, before_commit=authority.assert_owner)
-        if not sole_owner():
+        if not sole_owner(*publication_paths()):
             return 0
     # Keep only the per-publication lock across Arr calls and full media reads.
     plan_path = ticket.with_suffix('.plan')
@@ -305,7 +381,7 @@ def _check_one(request, authority, ticket, read_file, read, clock):
     if (not previous or previous['state'] != 'observed' or previous.get('digest') != checked.digest
             or not 120 <= current['at'] - previous['at'] <= 86400):
         with lease():
-            if sole_owner():
+            if sole_owner(checked.source.parent, checked.output.parent, checked.archive):
                 replace_private(head, current, before_commit=authority.assert_owner)
         return 0
     paths, proof, archive, identity = checked.paths, checked.proof, checked.archive, checked.identity
@@ -317,7 +393,8 @@ def _check_one(request, authority, ticket, read_file, read, clock):
         raise ValueError('Import changed during verification')
     record = {'schema': 'media-original-retirement.v1', 'first': previous, 'second': current,
               'plan': plan_path.stem, 'retained': proof['retainedIdentity'],
-              'archive': proof['archiveIdentity'], 'proof': proof['transaction']}
+              'archive': proof['archiveIdentity'], 'proof': proof['transaction'],
+              'registration': checked.registration}
     lock = paths['journal'].with_suffix('.json.lock')
     with (lease(), package_namespace(authority.state_root, authority.state_root),
           regular_file_descriptor(lock) as (descriptor, _), regular_file_descriptor(archive, identity[:7])):
@@ -325,15 +402,17 @@ def _check_one(request, authority, ticket, read_file, read, clock):
         _unique_publication(plan_path, checked.source, checked.output, checked.download)
         transaction = [private_json(paths['acceptance']), private_json(paths['journal'].with_suffix('.json.installed')),
                        private_json(plan_path), private_json(plan_path.with_suffix('.result')),
-                       private_json(plan_path.with_suffix('.history-registration'))]
+                       private_json(plan_path.with_suffix('.history-registration'), missing_ok=True)
+                       or checked.registration]
         if (proof['transaction'] != publication_record_digest(transaction)
                 or not verify_committed(plan_path, transaction[2])
-                or _terminal(read_file, checked.output, authority.library_id) != checked.terminal):
+                or _terminal(read_file, checked.output, authority.library_id) != checked.terminal
+                or not sole_owner(checked.source.parent, checked.output.parent, archive)):
             raise ValueError('Terminal job changed')
         replace_private(head, {'state': 'retiring', **record}, before_commit=authority.assert_owner)
         authority.assert_owner()
-        if (not sole_owner() or checked.enrollment != private_json(ticket)
-                or checked.enrollment['policy'] != _policy(authority.state_root, request['cleanup']['arr'])
+        if (not sole_owner(checked.source.parent, checked.output.parent, archive) or checked.enrollment != private_json(ticket)
+                or not _policy(authority.state_root, request['cleanup']['arr'])
                 or not retention_clear(original)
                 or not _absent(checked.source.parent) or not _absent(checked.output)
                 or archive.resolve(strict=True) != archive
@@ -355,14 +434,23 @@ def _due_tickets(root, now):
             continue
         try:
             head = private_json(ticket.with_suffix('.cleanup-state'), missing_ok=True)
+            if not _retirable(private_json(ticket.with_suffix('.plan'))):
+                continue
         except (ValueError, OSError, RecursionError):
             continue
+        # A first observation expires after 24 hours: finish observed pairs before
+        # new tickets, and retry held ones last so they cannot starve the rest.
         if head is None:
-            due.append((0, ticket))
+            due.append((1, 0, ticket))
         elif (isinstance(head, dict) and head.get('state') in ('hold', 'observed')
               and type(head.get('at')) in (int, float) and 0 < head['at'] <= now - 120):
-            due.append((head['at'], ticket))
-    return sorted(due)[:2]
+            due.append((0 if head['state'] == 'observed' else 2, head['at'], ticket))
+    return [ticket for *_, ticket in sorted(due)]
+
+
+# One Finish spends at most this long on cleanup. Each observation hashes a whole
+# archive, so a fixed ticket count either stalls a full budget or starves the job.
+SWEEP_SECONDS = 900
 
 
 def sweep(request, read_staged, read_file, *, read=arr_get, now=time.time):
@@ -382,8 +470,10 @@ def sweep(request, read_staged, read_file, *, read=arr_get, now=time.time):
         if error.code == 'TDARR_OWNER_CONFLICT':
             return 0
         raise
-    count = 0
-    for _, ticket in due:
+    count, deadline = 0, now() + SWEEP_SECONDS
+    for ticket in due:
+        if now() >= deadline:
+            break
         try:
             with regular_file_descriptor(ticket) as (descriptor, _):
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -391,3 +481,43 @@ def sweep(request, read_staged, read_file, *, read=arr_get, now=time.time):
         except (ValueError, KeyError, TypeError, OSError, AttributeError, IndexError, OverflowError, PolicyError):
             continue
     return count
+
+
+def adopt(root, application):
+    """Enroll publications finished before default retirement through the same proof."""
+    root = Path(root)
+    if not _policy(root, application):
+        raise ValueError('Retirement needs a private state root and radarr or sonarr')
+    receipts = {}
+    for index, after in enumerate(root.glob('*.decision-after')):
+        if index >= 100000:
+            raise ValueError('Decision inventory exceeds bound')
+        try:
+            receipt = read_decision(root, after, '.decision-after')['mediaAfterActual']['publicationReceipt']
+        except (ValueError, KeyError, TypeError, OSError, RecursionError):
+            continue
+        receipts.setdefault(receipt, []).append(after)
+    counts = {'enrolled': 0, 'present': 0, 'held': 0}
+    for index, plan in enumerate(sorted(root.glob('*.plan'))):
+        if index >= 100000:
+            raise ValueError('Publication inventory exceeds bound')
+        if not _absent(plan.with_suffix('.cleanup')):
+            counts['present'] += 1
+            continue
+        afters = receipts.get(str(plan.with_suffix('.result')), [])
+        try:
+            if len(afters) != 1:
+                raise ValueError('No single terminal decision')
+            enroll(plan, afters[0], application)
+            counts['enrolled' if not _absent(plan.with_suffix('.cleanup')) else 'held'] += 1
+        except (ValueError, KeyError, TypeError, OSError, RecursionError):
+            counts['held'] += 1
+    return counts
+
+
+if __name__ == '__main__':
+    import json
+    import sys
+    if len(sys.argv) != 4 or sys.argv[1] != 'adopt':
+        raise SystemExit('usage: media_retirement.py adopt <state-root> <radarr|sonarr>')
+    print(json.dumps(adopt(sys.argv[2], sys.argv[3])))

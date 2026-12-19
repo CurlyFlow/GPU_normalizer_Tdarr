@@ -14,6 +14,7 @@ MANIFEST_NAME = 'release-manifest.json'
 MANIFEST_SCHEMA = 'gpuNormalizeAudio.releaseSnapshot.v1'
 PLUGIN_NAME = 'gpuNormalizeAudio'
 SOURCE_PATH = 'src/gpuNormalizeAudio'
+# Frozen producer label of every tracked release manifest; `./work/tdarr release` writes it.
 GENERATED_BY = './work/tdarr stage-release-version'
 
 

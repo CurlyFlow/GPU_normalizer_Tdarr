@@ -57,18 +57,54 @@ def producer_inventory(owner):
     return inventory
 
 
-def require_producer(value):
+FINISH_WORKER = 'pipelineFinishWorker.js'
+
+
+def _producer_record(value):
     if (value.get('schema') != 'media-finish-integrity.v1' or value.get('status') != 'pass'
             or value.get('scope') != 'admitted-original-intended-transformations' or value.get('errors') != []):
         raise ValueError('Complete admitted-original finish acceptance is required')
-    owner = Path(__file__).resolve().parents[2] / 'lib'
-    worker = 'pipelineFinishWorker.js'
     producer = value.get('producer')
     if not isinstance(producer, dict):
         raise ValueError('Foreign or missing complete-finish producer')
-    modules = producer.get('modules', [])
-    if (producer.get('roots') != [str(owner / worker)]
+    roots, modules = producer.get('roots'), producer.get('modules', [])
+    if (not isinstance(roots, list) or len(roots) != 1 or not isinstance(roots[0], str)
             or not isinstance(modules, list) or not 1 <= len(modules) <= 4096):
+        raise ValueError('Foreign or missing complete-finish producer')
+    return Path(roots[0]), modules
+
+
+def require_recorded_producer(value):
+    """A retained acceptance was admitted by the helper installed at finish time.
+
+    Later deploys replace that helper, so a retained receipt binds its recorded
+    producer inventory instead of today's installed bytes.
+    """
+    root, modules = _producer_record(value)
+    lib = root.parent
+    if (not root.is_absolute() or '..' in root.parts or root.name != FINISH_WORKER or lib.name != 'lib'
+            or 'mediaPipelineHelper' not in (lib.parent.name, lib.parent.parent.name)):
+        raise ValueError('Foreign or missing complete-finish producer')
+    names = set()
+    for entry in modules:
+        if (not isinstance(entry, list) or len(entry) != 2 or not isinstance(entry[0], str)
+                or not isinstance(entry[1], dict) or type(entry[1].get('bytes')) is not int
+                or not 0 < entry[1]['bytes'] <= 1024 * 1024
+                or not isinstance(entry[1].get('sha256'), str) or len(entry[1]['sha256']) != 64):
+            raise ValueError('Incomplete finish producer inventory')
+        file = Path(entry[0])
+        if file.name in names or not file.is_absolute() or '..' in file.parts:
+            raise ValueError('Incomplete finish producer inventory')
+        names.add(file.name)
+    if FINISH_WORKER not in names:
+        raise ValueError('Incomplete finish producer closure')
+
+
+def require_producer(value):
+    root, modules = _producer_record(value)
+    owner = Path(__file__).resolve().parents[2] / 'lib'
+    worker = FINISH_WORKER
+    if root != owner / worker:
         raise ValueError('Foreign or missing complete-finish producer')
     inventory = producer_inventory(owner)
     found = {}
@@ -116,9 +152,9 @@ def admitted_generations(inputs, scope):
     return found
 
 
-def require_finish_record(value, scope):
+def require_finish_record(value, scope, producer=require_producer):
     """Check the durable receipt even when the disposable worker inputs are gone."""
-    require_producer(value)
+    producer(value)
     request = value.get('request', {})
     roles = {'originalFile': scope['original'], 'candidateFile': scope['candidate'],
              'stagingRoot': scope['stagingRoot'], 'completedRoot': scope['completedRoot'],
@@ -148,7 +184,7 @@ def require_finish_record(value, scope):
 
 def require_retained_finish(admitted):
     scope = admitted['scope']
-    _, inputs, _ = require_finish_record(admitted['evidence'], scope)
+    _, inputs, _ = require_finish_record(admitted['evidence'], scope, require_recorded_producer)
     if not isinstance(admitted.get('processingAudit'), dict):
         raise ValueError('Retained finish lacks its original processing context')
     for role in ('original', 'candidate'):

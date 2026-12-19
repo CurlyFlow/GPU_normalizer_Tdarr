@@ -26,7 +26,8 @@ function verifyPreservedPayloads(source, template, output, sourceStreams, templa
     const before = stream.type === "audio" ? audio[ordinal++] : templateStreams[index];
     const input = stream.type === "audio" ? source : template;
     assert.ok(before); assert.equal(stream.type, templateStreams[index].type);
-    verifyStreamMetadata(before, stream); verifyCopiedStreamProperties(before, stream);
+    verifyStreamMetadata(before, stream, false, { candidateFormat: outputMedia.format });
+    verifyCopiedStreamProperties(before, stream);
     if (stream.type !== "audio") {
       const chapter = verifyChapterCarrier(templateMedia, outputMedia, before, stream, { numerator: "0", denominator: "1" });
       if (chapter) return { index, ...chapter };

@@ -76,13 +76,62 @@ function pushPlexFinalMp4Flags(outputs) {
   );
 }
 
+// FFmpeg stream copy rescales audio from a coarse input time base (Matroska 1/1000)
+// to 1/sample_rate through av_rescale_delta(). Its state starts at 0, not
+// AV_NOPTS_VALUE, so a first packet exactly one input tick from the rebased origin
+// is clamped toward 0 (1ms -> 0.5ms; movenc then floors the edit to 0). Translate
+// every input by whole ticks until no copied audio starts at +-1 tick. Relative
+// A/V/subtitle timing stays exact; verifiers measure the translation as common_offset.
+function coarseAudioStartShift(streams, formatStartTime) {
+  const match = String(formatStartTime ?? "0").match(/^(-?)(\d+)(?:\.(\d{1,6}))?$/);
+  if (!match) return null;
+  const originMicros = BigInt(match[1] + match[2]) * 1000000n
+    + (match[1] ? -1n : 1n) * BigInt((match[3] || "").padEnd(6, "0") || "0");
+  let ticksPerSecond = null;
+  const starts = [];
+  for (const stream of streams || []) {
+    if ((stream.codec_type || stream.type) !== "audio") continue;
+    const base = String(stream.time_base || "").match(/^1\/([1-9]\d{0,6})$/);
+    const rate = Number(stream.sample_rate);
+    if (!base || !/^-?\d+$/.test(String(stream.start_pts ?? "")) || !(rate > Number(base[1]))) continue;
+    const scale = BigInt(base[1]);
+    if (ticksPerSecond !== null && ticksPerSecond !== scale) return null;
+    ticksPerSecond = scale;
+    const scaled = originMicros * scale;
+    if (scaled % 1000000n !== 0n || 1000000n % scale !== 0n) return null;
+    starts.push(BigInt(stream.start_pts) - scaled / 1000000n);
+  }
+  if (ticksPerSecond === null) return null;
+  for (let shift = 0n; shift <= 8n; shift += 1n) {
+    if (starts.every(start => start + shift !== 1n && start + shift !== -1n)) {
+      if (shift === 0n) return null;
+      const micros = shift * (1000000n / ticksPerSecond);
+      return `${micros / 1000000n}.${String(micros % 1000000n).padStart(6, "0")}`;
+    }
+  }
+  return null;
+}
+
+// Prefix one uniform translation to every input of a copy plan.
+function shiftedInputs(inputs, shift) {
+  if (shift === null) return inputs;
+  const shifted = [];
+  for (let index = 0; index < inputs.length; index += 1) {
+    if (inputs[index] === "-i") shifted.push("-itsoffset", shift);
+    shifted.push(inputs[index]);
+  }
+  return shifted;
+}
+
 module.exports = {
   HEVC_CHROMA_SAMPLE_LOC,
   PLEX_DIRECT_VIDEO_CODECS,
+  coarseAudioStartShift,
   isPlexDirectVideoCodec,
   pushCanonicalMp4StreamLanguageArgs,
   pushHevcChromaLocationBsfArgs,
   pushPlexFinalMp4Flags,
   pushPlexMp4VideoTagArgs,
+  shiftedInputs,
   sourceVideoTimescale,
 };

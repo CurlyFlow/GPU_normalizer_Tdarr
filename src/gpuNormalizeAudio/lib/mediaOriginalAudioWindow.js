@@ -6,7 +6,7 @@ const path = require("node:path");
 const sourceProbe = require("./mediaSourceProbe");
 const { decoderIdentity } = require("./mediaEvidenceTools");
 const { confirmFileDigest, sameFileGeneration } = require("./mediaEvidenceFiles");
-const { storedAudioPresentation } = require("./mediaAudioWindow");
+const { storedAudioPresentation, aacWindow } = require("./mediaAudioWindow");
 const { probeAudioTimeline } = require("./mediaNativeAudioClock");
 const { reduceRational } = require("./audioClockPlan");
 
@@ -38,7 +38,7 @@ function finishIsoAacWindow(file, audioIndex, ffprobePath, opened) {
   unchanged();
   return { schema: "media-original-audio-window.v1", scope: "observed-iso-aac-window-only", file, identity,
     audioIndex, streamIndex: stream.index, sampleRate: Number(stream.sample_rate), format,
-    window: tables.tracks[audioIndex], prober };
+    window: aacWindow(tables.tracks[audioIndex]), prober };
 }
 
 // Observation only. The caller must bind this file and ordinal to the admitted
@@ -53,7 +53,10 @@ function observeNativeAudioWindow(file, audioIndex, ffprobePath, directory, expe
   assert.ok(formats.includes("mov") || formats.includes("matroska"), "Unsupported original presentation format");
   assert.ok(stream, "Missing original audio ordinal");
   if (formats.includes("mov") && stream.codec_name === "aac") {
-    return finishIsoAacWindow(file, audioIndex, ffprobePath, opened);
+    // A stored AAC table outside the copy-window shape (very long or jittered timing runs,
+    // fractional edits) is still ordinary media: decode its timeline like any other track.
+    // Only an unchanged original may take that path.
+    try { return finishIsoAacWindow(file, audioIndex, ffprobePath, opened); } catch { unchanged(); }
   }
   assert.ok(Number.isSafeInteger(stream.index) && stream.index >= 0
     && Number.isSafeInteger(Number(stream.sample_rate)) && Number(stream.sample_rate) > 0, "Invalid original audio identity");

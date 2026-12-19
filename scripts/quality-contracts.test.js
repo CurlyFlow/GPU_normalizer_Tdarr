@@ -337,4 +337,8 @@ test("performance.svg dynamically renders the README benchmark baseline column l
   const svg = buildPictureMap(sampleReadme)["performance.svg"];
   assert.match(svg, /-38\.0% vs 1\.2\.8 · 100% parity/);
   assert.doesNotMatch(svg, /vs prev/);
+  // A release without a new benchmark keeps the measured version on the chart.
+  const later = buildPictureMap(sampleReadme.replace("release-v1.2.13-", "release-v1.2.14-"))["performance.svg"];
+  assert.match(later, /GPU Normalize Audio v1\.2\.13 vs\. Tdarr CPU/);
+  assert.doesNotMatch(later, /v1\.2\.14/);
 });

@@ -63,27 +63,21 @@ def recover_from_queue(inputs, file, receipt_directory, publication_directory, p
     # folder using normal import decisions, then clear any exact superseded
     # completed queue entry after the import is verified.
     legacy = import_receipt_path(inputs, file, None, root, legacy=True)
+    receipt = None
     if legacy.exists():
         _, _, terminal = validate_import_records(read_import_receipt(legacy), inputs['arr'], file, None)
         if terminal is None or terminal['imported']:
-            result = recover_import(inputs['arr'], file, None,
-                lambda endpoint: arr_get(inputs, endpoint), lambda command: arr_scan(inputs, command), legacy)
-            if result.get('imported'):
-                try:
-                    clear_superseded_queue_items(inputs, original_folder_name, media.parent, result.get('entityIds') or [],
-                                                 read=lambda endpoint: arr_get(inputs, endpoint))
-                except Exception:
-                    pass
-            return result
+            receipt = legacy
     result = recover_import(inputs['arr'], file, None,
         lambda endpoint: arr_get(inputs, endpoint), lambda command: arr_scan(inputs, command),
-        import_receipt(inputs, file, None, root))
+        receipt or import_receipt(inputs, file, None, root))
     if result.get('imported'):
+        # The import is already proven; a failed queue cleanup stays visible, never fatal.
         try:
             clear_superseded_queue_items(inputs, original_folder_name, media.parent, result.get('entityIds') or [],
                                          read=lambda endpoint: arr_get(inputs, endpoint))
-        except Exception:
-            pass
+        except Exception as error:
+            result = {**result, 'queueCleanupError': type(error).__name__}
     return result
 
 

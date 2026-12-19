@@ -43,7 +43,8 @@ async function verifyTransportOutput(spec, output, plans, tools) {
   assert.equal(before.streams.length, after.streams.length, "Transport changed stream coverage");
   const payloads = [];
   before.streams.forEach((stream, index) => {
-    verifyStreamMetadata(stream, after.streams[index]); verifyCopiedStreamProperties(stream, after.streams[index]);
+    verifyStreamMetadata(stream, after.streams[index], false, { candidateFormat: after.format });
+    verifyCopiedStreamProperties(stream, after.streams[index]);
     if (verifyChapterCarrier(before, after, stream, after.streams[index], { numerator: "0", denominator: "1" })) return;
     if (isTextSubtitleStream(stream) && isTextSubtitleStream(after.streams[index])) {
       verifyTextSubtitleSemantic(spec.candidateFile, `0:${stream.index}`, output, `0:${after.streams[index].index}`,

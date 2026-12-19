@@ -84,6 +84,13 @@ async function preparePipeline(args, context, dependencies = {}) {
   delete working.variables.gpuNormalizeAudioTransport;
   delete working.variables.gpuNormalizeAudioHandoff;
   delete working.variables.mediaPipelineVideo;
+  // Tdarr's own library setting decides the job: a library without an output folder
+  // replaces files in place. Its files are settled library media, so only the audio node
+  // and Tdarr's Replace Original File apply: no admission, cleanup, publication or import.
+  if (working.librarySettings?.folderToFolderConversion === false) {
+    working.jobLog("Library replaces files in place: in-place audio normalization only.");
+    return { outputFileObj: working.inputFileObj, outputNumber: 4, variables: working.variables };
+  }
   const prune = dependencies.pruneSmallCompanion || pruneBelowMinimumCompanion;
   const possibleReplacement = (working.originalLibraryFile?._id || working.inputFileObj._id).endsWith(".mp4");
   if (!possibleReplacement) {

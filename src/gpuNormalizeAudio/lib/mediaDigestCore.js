@@ -6,8 +6,11 @@ const crypto = require("node:crypto");
 const STAMP_CONFIRM_MIN_BYTES = 32 * 1024 * 1024;
 const STAMP_CONFIRM_MIN_AGE_NS = 250_000_000n;
 
+// Node reports 64-bit device and inode numbers signed; FUSE unions (mergerfs) use the
+// top bit. Stamps carry them unsigned, as the kernel and Python's os.stat do.
 function fileStamp(stat) {
-  return ["dev", "ino", "size", "mtimeNs", "ctimeNs"].map(key => String(stat[key])).join(":");
+  return ["dev", "ino", "size", "mtimeNs", "ctimeNs"].map(key => String(
+    key === "dev" || key === "ino" ? BigInt.asUintN(64, BigInt(stat[key])) : stat[key])).join(":");
 }
 
 function openEvidenceFile(file, { maxBytes = Infinity, privateFile = false } = {}) {

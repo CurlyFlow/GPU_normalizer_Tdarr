@@ -50,8 +50,13 @@ def _validate_retirement(root, record, retired):
         raise ValueError('Invalid retirement publication')
     path = root.parent / (retired['plan'] + '.plan')
     installed = private_json(root / 'transaction' / 'replacement.json.installed')
+    # A stock downloader leaves no registration; the record then carries Arr's download.
+    registered = private_json(path.with_suffix('.history-registration'), missing_ok=True)
+    registration = retired.get('registration', registered)
+    if registration is None or (registered is not None and registered != registration):
+        raise ValueError('Invalid retirement record')
     transaction = [record, installed, private_json(path), private_json(path.with_suffix('.result')),
-                   private_json(path.with_suffix('.history-registration'))]
+                   registration]
     head = private_json(path.with_suffix('.cleanup-state'))
     first, second = retired['first'], retired['second']
     destination = _expected(installed['destinationIdentity'])

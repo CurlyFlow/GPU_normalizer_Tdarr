@@ -6,11 +6,13 @@ const { pushChapterCarrierExclusions, pushMp4CleanSubtitleArgs, pushMp4Convertib
 const { movieHeaderTimescale } = require("./movieTimescale");
 const { isRegeneratedChapterCarrier } = require("./audioChannelHelpers");
 const {
+  coarseAudioStartShift,
   isPlexDirectVideoCodec,
   pushCanonicalMp4StreamLanguageArgs,
   pushHevcChromaLocationBsfArgs,
   pushPlexFinalMp4Flags,
   pushPlexMp4VideoTagArgs,
+  shiftedInputs,
   sourceVideoTimescale,
 } = require("./mp4ContainerPolicy");
 
@@ -90,7 +92,9 @@ function planVideo(file, settings, sidecars, encoder = { encoder: "hevc_nvenc", 
   if (movieTimescale !== null && movieTimescale > 0n && movieTimescale <= 2147483647n) {
     outputs.push("-movie_timescale", String(movieTimescale));
   }
-  return { inputs, outputs, container: "mp4", carrierSource: file._id, label: "Preparing final video container and subtitle tracks" };
+  const shift = coarseAudioStartShift(streams, file.ffProbeData?.format?.start_time);
+  return { inputs: shiftedInputs(inputs, shift), outputs, container: "mp4", carrierSource: file._id,
+    label: "Preparing final video container and subtitle tracks" };
 }
 
 function preservedMovieTimescale(file) {

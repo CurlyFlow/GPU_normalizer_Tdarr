@@ -154,7 +154,13 @@ def main():
                     raise ValueError('Cleanup requires a verified finish')
             result = processing_audit(request, read_staged, min_file_size_bytes=min_file_size_bytes)
             if connection is not None:
-                retired = sweep({**request, 'cleanup': connection, 'ffprobe': probe}, read_staged, read_file)
+                def libraries():
+                    # Read inside the sweep: an unreadable list skips cleanup, never the job.
+                    return [row['folder'] for row in read_tdarr('LibrarySettingsJSONDB', 'getAll', '')
+                            if isinstance(row, dict) and isinstance(row.get('folder'), str)
+                            and row['folder'].startswith('/')]
+                retired = sweep({**request, 'cleanup': connection, 'ffprobe': probe, 'libraries': libraries},
+                                read_staged, read_file)
                 if retired is not None:
                     result['retired'] = retired
             if application is not None and request['decisionAudit']['stage'] == 'published':

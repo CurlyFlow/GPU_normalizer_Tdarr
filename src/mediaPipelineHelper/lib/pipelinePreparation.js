@@ -5,6 +5,7 @@ const path = require("node:path");
 const { recoverInput } = require("./pipelineInputRecovery");
 const { bindPreparationMap } = require("./pipelinePreparationMap");
 const { bindSubtitleExtractions } = require("./pipelineSubtitleEvidence");
+const { subtitleCues, visibleCues } = require("./mediaSubtitleEvidence");
 const {
   MP4_CONVERTIBLE_SUBTITLE_CODECS,
   pushChapterCarrierExclusions,
@@ -13,8 +14,10 @@ const {
 } = require("./outputAudioSpecs");
 const { isRegeneratedChapterCarrier } = require("./audioChannelHelpers");
 const {
+  coarseAudioStartShift,
   pushCanonicalMp4StreamLanguageArgs,
   pushPlexMp4VideoTagArgs,
+  shiftedInputs,
   sourceVideoTimescale,
 } = require("./mp4ContainerPolicy");
 
@@ -57,6 +60,21 @@ function canPromoteMkvToMp4(file, retained) {
   });
 }
 
+// MP4 mov_text derives each cue end from the next sample and the muxer forces
+// strictly increasing DTS, so overlapping cues cannot survive embedding. Their
+// SRT companion carries them; Finish verifies it exactly against the source
+// stream. Without a readable companion the stream stays embedded and verified.
+function companionOverlaps(target) {
+  try {
+    let end = null;
+    for (const cue of visibleCues(subtitleCues(fs.readFileSync(target, "utf8")))) {
+      if (end !== null && cue.start < end) return true;
+      end = end === null || cue.end > end ? cue.end : end;
+    }
+  } catch { return false; }
+  return false;
+}
+
 function planPreparation(file, original, settings, exists = fs.existsSync) {
   const streams = file.ffProbeData?.streams;
   if (!Array.isArray(streams) || streams.length === 0) {
@@ -73,10 +91,11 @@ function planPreparation(file, original, settings, exists = fs.existsSync) {
     const target = extractionTarget(original, stream);
     if (!targets.has(target)) targets.set(target, stream.index);
   }
+  const companionOnly = [...targets].filter(([target]) => exists(target) && companionOverlaps(target)).map(([, index]) => index);
   const audio = streams.filter((s) => s.codec_type === "audio");
   const keptAudio = audio.filter((s) => !hasUnwantedLanguage(s, settings.keepLanguages)
     && !(settings.removeCommentary && isDescriptive(s, true)));
-  const keep = new Set([...subtitles,
+  const keep = new Set([...subtitles.filter(stream => !companionOnly.includes(stream.index)),
     ...(keptAudio.length ? keptAudio : audio)].map((s) => s.index));
   const removed = streams.filter((s) => {
     if (["audio", "subtitle"].includes(s.codec_type)) return !keep.has(s.index);
@@ -119,7 +138,9 @@ function planPreparation(file, original, settings, exists = fs.existsSync) {
   pushMp4MetadataTagsArgs(outputs, container);
   const extractions = [...targets].filter(([target]) => !exists(target));
   const remuxRequired = removed.length > 0 || promoteMp4;
-  return { changed: remuxRequired || extractions.length > 0, remuxRequired, container, inputs, outputs,
+  const shift = promoteMp4 ? coarseAudioStartShift(retained, file.ffProbeData?.format?.start_time) : null;
+  return { changed: remuxRequired || extractions.length > 0, remuxRequired, container,
+    inputs: shiftedInputs(inputs, shift), outputs,
     retainedStreamIndices: retained.map(stream => stream.index),
     subtitleTargets: [...targets].map(([file, sourceIndex]) => ({ sourceIndex, file })),
     extraOutputs: extractions.flatMap(([target, index]) => ["-map", `0:${index}`, "-c:s", "srt", target]) };
@@ -132,11 +153,11 @@ async function prepareMedia(args, settings, runtime) {
   delete args.variables.mediaPipelinePreparationIntent;
   args.inputFileObj = await recoverInput(args, runtime);
   const source = args.inputFileObj;
-  const plan = planPreparation(args.inputFileObj, args.originalLibraryFile._id, settings);
+  const extraction = planPreparation(source, args.originalLibraryFile._id, settings);
   let extractionFailed = false;
-  for (let offset = 0; offset < plan.extraOutputs.length; offset += 5) {
+  for (let offset = 0; offset < extraction.extraOutputs.length; offset += 5) {
     try {
-      await runtime.extractSubtitle(args, plan.extraOutputs[offset + 1], plan.extraOutputs[offset + 4]);
+      await runtime.extractSubtitle(args, extraction.extraOutputs[offset + 1], extraction.extraOutputs[offset + 4]);
     } catch (error) {
       if (error.code === "PIPELINE_CANCELLED") throw error;
       extractionFailed = true;
@@ -149,6 +170,8 @@ async function prepareMedia(args, settings, runtime) {
     ] };
     args.jobLog("Optional subtitle extraction failed; permitted embedded subtitles retained for final processing.");
   }
+  // Companions now exist; the stream selection reads them like every later planner.
+  const plan = planPreparation(source, args.originalLibraryFile._id, settings);
   const subtitles = bindSubtitleExtractions(plan.subtitleTargets, extractionFailed);
   const prepared = plan.remuxRequired ? await runtime.execute(args, {
     label: "Preparing selected streams and subtitle companions", container: plan.container,
