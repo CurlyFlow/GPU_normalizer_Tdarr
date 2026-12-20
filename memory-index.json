@@ -1,0 +1,10 @@
+{
+  "_comment": "Memory/RAG whitelist owned by this repo: top-level folders indexed by local_llm memory sync. Add new folders that agents should find.",
+  "include_dirs": [
+    "FlowPlugins",
+    "diagnostics",
+    "release-notes",
+    "scripts",
+    "src"
+  ]
+}
