@@ -1,6 +1,6 @@
 # GPU Normalize Audio for Tdarr
 
-[![Latest Release](https://img.shields.io/badge/release-v1.2.14-blue)](release-notes/1.2.14.md)
+[![Latest Release](https://img.shields.io/badge/release-v1.2.15-blue)](release-notes/1.2.15.md)
 [![CPU Parity](https://img.shields.io/badge/CPU%20parity-100%25%20exact-brightgreen)](#performance)
 [![Speed vs CPU](https://img.shields.io/badge/10--60min%20speed-5.1--5.7x%20vs%20CPU-brightgreen)](#performance)
 
@@ -44,7 +44,7 @@ Tested on **i9-9900K @ 5 GHz (fresh CPU reference)** vs. **NVIDIA GTX 1050 Ti (G
 
 </details>
 
-**What's new in `1.2.14`:** One flow per media kind: `Media prepare` sends files of libraries without a Tdarr output folder (archives) to **Output 4** for in-place normalization and **Replace Original File**, so no separate archive flow is needed. Original cleanup is on by default once Media finish has an Arr connection, works with stock downloaders and differing Arr/Tdarr mount paths, and frees the retention budget within a time limit per job. Fixes for DTS and other non-AAC audio in `mp4a`, mergerfs/FUSE file identities, irregular stored AAC timing, long fragmented MP4 edits, Matroska 1 ms audio starts and overlapping SRT subtitles. Normalization speed is unchanged from `1.2.13` (benchmarks below). See [release-notes/1.2.14.md](release-notes/1.2.14.md).
+**What's new in `1.2.15`:** First release bundling **Media Pipeline Helper `0.1.0`** beside **GPU Normalize Audio** (`install.sh` verifies and installs both roots from the release manifest). Cache-relocation-stable file observation and single-open state verification prevent false holds when tiered caches move completed files. Earlier prepared-copy release, `cacheSpace` slot gating, and worker separation lower temporary cache peaks. Helper FFmpeg failures report exit codes and last diagnostic lines, and Arr import recovery reports HTTP status and endpoint path. Normalization speed is unchanged from `1.2.13` (benchmarks below). See [release-notes/1.2.15.md](release-notes/1.2.15.md).
 
 ---
 
@@ -81,11 +81,11 @@ curl -fsSL https://raw.githubusercontent.com/CurlyFlow/GPU_normalizer_Tdarr/main
 
 ### Manual Install
 
-1. Download `GPU_normalize_audio_tdarr-1.2.14.zip` from GitHub Releases.
+1. Download `GPU_normalize_audio_tdarr-1.2.15.zip` from GitHub Releases.
 2. Extract it into your Tdarr plugins directory **keeping the version folder** (do not flatten):
 
    ```text
-   FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.14/index.js
+   FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.15/index.js
    ```
 3. In Tdarr WebUI click **Sync Plugins** (or restart Tdarr Server/Node) and select **GPU Normalize Audio** under **Local** Flow Plugins.
 4. *(Optional 3-Node Pipeline)* The installer above installs **GPU Normalize Audio** only. **Media Pipeline Helper** requires a separate, matching package under `FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/<version>/`. The [helper source](src/mediaPipelineHelper/) alone cannot run as a plugin. Its package includes a generated `index.js`, shared JavaScript modules and the runtime lock and mux tools. Use matching packages on the server and every node.
@@ -200,7 +200,7 @@ It enrolls only publications whose terminal processing evidence verifies and rep
 
 ## Architecture
 
-Active source for both public plugins lives under [`src/`](src/); immutable normalizer release snapshots live under [`FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/`](FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.14/) (older `<= 1.2.8` releases remain available via Git tags and GitHub Releases).
+Active source for both public plugins lives under [`src/`](src/); immutable normalizer release snapshots live under [`FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/`](FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.15/) (older `<= 1.2.8` releases remain available via Git tags and GitHub Releases).
 
 - **GPU Normalize Audio (JS):** [`src/gpuNormalizeAudio/index.js`](src/gpuNormalizeAudio/index.js) & [`lib/`](src/gpuNormalizeAudio/lib/) — stream selection, language ordering, stereo fallback planning, CPU/GPU lock coordination, and direct clock final muxing.
 - **Streaming Runtime & Native Helpers (Python / C):** [`src/gpuNormalizeAudio/runtime/bin/`](src/gpuNormalizeAudio/runtime/bin/) — streaming two-pass orchestration plus native C helpers (`audio_clock_mux`, `aac_encode_mt`, `opx_loudnorm_channel_stats`).
@@ -213,7 +213,7 @@ Active source for both public plugins lives under [`src/`](src/); immutable norm
 
 ## Release History
 
-Use **`1.2.14`** for the latest normalizer (standalone or wrapped with `Media prepare` / `Media finish`): one flow per media kind with in-place archive normalization (Output 4), default original cleanup after verified import, and media robustness fixes, at `1.2.13` speed with exact `100%` CPU parity ([release notes](release-notes/1.2.14.md)).
+Use **`1.2.15`** for the latest normalizer (standalone or wrapped with bundled `Media Pipeline Helper 0.1.0`): dual-root release install, cache-relocation-stable file observation and single-open verification, lower temporary cache peaks, and clearer FFmpeg/Arr diagnostics, at `1.2.13` speed with exact `100%` CPU parity ([release notes](release-notes/1.2.15.md)).
 
 <details>
 <summary>Older versions & timing history (1.2.13 → 0.0.x)</summary>

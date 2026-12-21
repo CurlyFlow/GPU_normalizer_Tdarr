@@ -1,0 +1,161 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+
+const TEXT_SUBTITLE_CODECS = new Set(["mov_text", "subrip", "ass", "ssa", "webvtt"]);
+
+function isTextSubtitleStream(stream) {
+  const type = String(stream?.codec_type || stream?.type || "").toLowerCase();
+  const codec = String(stream?.codec_name || "").toLowerCase();
+  return type === "subtitle" && TEXT_SUBTITLE_CODECS.has(codec);
+}
+
+function canonicalSubtitleSrt(file, selector, tools, cache = null) {
+  const key = `${file}\0${selector}`;
+  if (cache?.has(key)) return cache.get(key);
+  const run = spawnSync(tools.ffmpeg, ["-hide_banner", "-v", "error", "-nostdin", "-xerror", "-copyts", "-i", file,
+    "-map", selector, "-c:s", "text", "-f", "srt", "pipe:1"],
+  { encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  if (run.error || run.status !== 0 || run.stderr.trim()) return null;
+  if (cache) cache.set(key, run.stdout);
+  return run.stdout;
+}
+
+function prewarmCanonicalSubtitles(file, selectors, tools, cache = new Map()) {
+  const unique = [...new Set(selectors)].filter((selector) => !cache.has(`${file}\0${selector}`));
+  if (unique.length <= 1) return cache;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opx-sub-batch-"));
+  try {
+    const args = ["-hide_banner", "-v", "error", "-nostdin", "-xerror", "-copyts", "-i", file];
+    const outputs = unique.map((selector, index) => {
+      const out = path.join(dir, `s${index}.srt`);
+      args.push("-map", selector, "-c:s", "text", "-f", "srt", out);
+      return { selector, out };
+    });
+    const run = spawnSync(tools.ffmpeg, args, { encoding: "utf8", timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+    if (!run.error && run.status === 0 && !run.stderr.trim()) {
+      for (const { selector, out } of outputs) {
+        if (fs.existsSync(out)) cache.set(`${file}\0${selector}`, fs.readFileSync(out, "utf8"));
+      }
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return cache;
+}
+
+// FFmpeg `subrip -> text` leaves leading ASCII space after stripped ASS override
+// tags (e.g. `{\an8} <i>text</i>` -> ` text`), whereas `subrip -> mov_text -> text`
+// trims per-line leading/trailing horizontal whitespace. Normalize only per-line
+// edge spaces/tabs so cue text, line breaks, and exact timings remain strict.
+function normalizeSubtitleCueText(text) {
+  return String(text || "")
+    .split("\n")
+    .map((line) => line.replace(/^[ \t]+|[ \t]+$/g, ""))
+    .join("\n");
+}
+
+function subtitleCues(text) {
+  assert.equal(typeof text, "string", "Subtitle text could not be decoded");
+  if (!text) return [];
+  const normalized = text.replace(/\r\n/g, "\n");
+  const headers = [...normalized.matchAll(/^(\d+)\n(\d{2,}):([0-5]\d):([0-5]\d),(\d{3}) --> (\d{2,}):([0-5]\d):([0-5]\d),(\d{3})\n/gm)];
+  assert.ok(headers.length > 0 && headers[0].index === 0, "Invalid decoded subtitle cues");
+  const millis = (parts, index) => ((BigInt(parts[index]) * 60n + BigInt(parts[index + 1])) * 60n
+    + BigInt(parts[index + 2])) * 1000n + BigInt(parts[index + 3]);
+  return headers.map((header, index) => {
+    assert.equal(BigInt(header[1]), BigInt(index + 1), "Invalid decoded subtitle numbering");
+    const body = normalized.slice(header.index + header[0].length, headers[index + 1]?.index ?? normalized.length);
+    assert.ok(body.endsWith("\n\n"), "Incomplete decoded subtitle cue");
+    const cue = {
+      start: millis(header, 2),
+      end: millis(header, 6),
+      text: normalizeSubtitleCueText(body.slice(0, -2)),
+    };
+    assert.ok(cue.end >= cue.start, "Invalid decoded subtitle duration");
+    return cue;
+  });
+}
+
+function visibleCues(cues) {
+  let previousEnd = null;
+  return cues.filter((cue) => {
+    if (cue.text !== "") {
+      previousEnd = previousEnd === null || cue.end > previousEnd ? cue.end : previousEnd;
+      return true;
+    }
+    // movtextdec drops empty end markers because visible cue durations already
+    // encode their endpoint. An empty event must not truncate an active cue.
+    assert.ok(previousEnd === null || cue.start >= previousEnd, "Subtitle clear overlaps a visible cue");
+    return false;
+  });
+}
+
+function resolveFragmentedMovTextEnds(file, selector, cues, tools) {
+  if (!cues.length || !cues.every((cue) => cue.end === cue.start) || !tools?.ffprobe) return cues;
+  const select = String(selector).replace(/^0:/, "");
+  const run = spawnSync(tools.ffprobe, [
+    "-v", "error", "-select_streams", select, "-show_streams", "-show_packets",
+    "-show_entries", "stream=codec_name,time_base:packet=pts,duration,size",
+    "-of", "compact=p=1:nk=0", file,
+  ], { encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  if (run.error || run.status !== 0 || run.stderr.trim()) return cues;
+  let codec = "", timeBase = "";
+  const packets = [];
+  for (const line of run.stdout.split(/\r?\n/)) {
+    if (line.startsWith("stream|")) {
+      const mCodec = line.match(/\|codec_name=([^|]+)/);
+      const mTb = line.match(/\|time_base=([^|]+)/);
+      if (mCodec) codec = mCodec[1];
+      if (mTb) timeBase = mTb[1];
+    } else if (line.startsWith("packet|")) {
+      const mPts = line.match(/\|pts=(-?\d+)/);
+      const mDur = line.match(/\|duration=([^|]+)/);
+      const mSize = line.match(/\|size=(\d+)/);
+      if (mPts && mSize) {
+        packets.push({ pts: BigInt(mPts[1]), durMissing: !mDur || mDur[1] === "N/A", size: Number(mSize[1]) });
+      }
+    }
+  }
+  if (codec !== "mov_text" || timeBase !== "1/1000" || !packets.length || !packets.every((p) => p.durMissing)) {
+    return cues;
+  }
+  const resolved = [];
+  let cursor = 0;
+  for (const cue of cues) {
+    while (cursor < packets.length && (packets[cursor].size <= 2 || packets[cursor].pts < cue.start)) cursor += 1;
+    if (cursor >= packets.length || packets[cursor].pts !== cue.start) return cues;
+    let nextIdx = cursor + 1;
+    while (nextIdx < packets.length && packets[nextIdx].pts <= cue.start) nextIdx += 1;
+    if (nextIdx >= packets.length) return cues;
+    resolved.push({ ...cue, end: packets[nextIdx].pts });
+    cursor = nextIdx;
+  }
+  return resolved;
+}
+
+function verifyTextSubtitleSemantic(sourceFile, sourceSelector, candidateFile, candidateSelector, offset, tools, message = "Subtitle cues or timestamps changed", cache = null) {
+  const before = resolveFragmentedMovTextEnds(sourceFile, sourceSelector, visibleCues(subtitleCues(canonicalSubtitleSrt(sourceFile, sourceSelector, tools, cache))), tools);
+  const after = resolveFragmentedMovTextEnds(candidateFile, candidateSelector, visibleCues(subtitleCues(canonicalSubtitleSrt(candidateFile, candidateSelector, tools, cache))), tools);
+  const numerator = BigInt(offset.numerator) * 1000n;
+  const denominator = BigInt(offset.denominator);
+  assert.ok(denominator > 0n && numerator % denominator === 0n, "Subtitle offset is not exact milliseconds");
+  const shift = numerator / denominator;
+  assert.deepEqual(after, before.map((cue) => ({ ...cue, start: cue.start + shift, end: cue.end + shift })), message);
+  return { cues: after.length };
+}
+
+module.exports = {
+  TEXT_SUBTITLE_CODECS,
+  isTextSubtitleStream,
+  canonicalSubtitleSrt,
+  prewarmCanonicalSubtitles,
+  normalizeSubtitleCueText,
+  subtitleCues,
+  visibleCues,
+  verifyTextSubtitleSemantic,
+};
