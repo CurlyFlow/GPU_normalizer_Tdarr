@@ -8,7 +8,8 @@ PLUGINS_DIR=""
 
 usage() {
   cat <<'EOF'
-Install or update GPU Normalize Audio into Tdarr's LocalFlowPlugins directory.
+Install or update GPU Normalize Audio, and the Media Pipeline Helper its release
+names, into Tdarr's LocalFlowPlugins directory.
 
 Usage:
   install.sh [--version <ver>] [--channel latest] <tdarr-plugins-dir>
@@ -95,6 +96,7 @@ URL="https://github.com/${REPO}/releases/download/v${VERSION}/${ASSET}"
 TARGET_SUBDIR="${CHANNEL:-$VERSION}"
 DEST_ROOT="${PLUGINS_DIR%/}/FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio"
 DEST_DIR="${DEST_ROOT}/${TARGET_SUBDIR}"
+HELPER_ROOT="${PLUGINS_DIR%/}/FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper"
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
@@ -115,11 +117,12 @@ with open(sys.argv[1], "xb") as output:
     os.fsync(output.fileno())
 ' "${TMP_DIR}/${ASSET}" 134217728
 
-SRC_DIR="$(python3 -I - "${TMP_DIR}/${ASSET}" "${TMP_DIR}/extract" "$VERSION" <<'PY_ARCHIVE'
+SOURCES="$(python3 -I - "${TMP_DIR}/${ASSET}" "${TMP_DIR}/extract" "$VERSION" <<'PY_ARCHIVE'
 import hashlib
 import json
 import os
 import pathlib
+import re
 import stat
 import sys
 import zipfile
@@ -190,6 +193,37 @@ if manifest_path.exists():
     actual = {entry.relative_to(source).as_posix() for entry in source.rglob('*') if entry.is_file()}
     if actual != declared | {'release-manifest.json'}:
         raise SystemExit('ERR: release manifest inventory differs')
+    helper_root = manifest.get('helperRoot')
+    if helper_root is not None:
+        # The helper the audio release was proven with; its own manifest binds every byte.
+        if not isinstance(helper_root, str) or not re.fullmatch(
+                r'FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/[0-9A-Za-z][0-9A-Za-z._-]*', helper_root):
+            raise SystemExit('ERR: release manifest helperRoot is invalid')
+        helper = source.parents[4] / helper_root
+        helper_manifest_path = helper / 'artifact-manifest.json'
+        if not helper_manifest_path.is_file() or helper_manifest_path.stat().st_size > 4 * 1024 * 1024:
+            raise SystemExit('ERR: release lacks its named helper')
+        helper_manifest = json.loads(helper_manifest_path.read_bytes())
+        if (helper_manifest.get('schema') != 'media-pipeline.artifacts.v1' or helper_manifest.get('id') != 'mediaPipelineHelper'
+                or helper_manifest.get('role') != 'helper' or helper_manifest.get('version') != helper.name
+                or not isinstance(helper_manifest.get('files'), list) or not helper_manifest['files']):
+            raise SystemExit('ERR: helper manifest identity differs')
+        helper_declared = set()
+        for row in helper_manifest['files']:
+            name = row.get('path') if isinstance(row, dict) else None
+            if (not isinstance(name, str) or name.startswith('/') or '\\' in name
+                    or any(part in ('', '.', '..') for part in name.split('/'))
+                    or name in helper_declared or name == 'artifact-manifest.json' or row.get('mode') not in ('644', '755')):
+                raise SystemExit('ERR: invalid helper manifest member')
+            member = helper / name
+            if not member.is_file() or hashlib.sha256(member.read_bytes()).hexdigest() != row.get('sha256'):
+                raise SystemExit('ERR: helper manifest content differs')
+            member.chmod(int(row['mode'], 8))
+            helper_declared.add(name)
+        helper_manifest_path.chmod(0o644)
+        if {entry.relative_to(helper).as_posix() for entry in helper.rglob('*') if entry.is_file()} != helper_declared | {'artifact-manifest.json'}:
+            raise SystemExit('ERR: helper manifest inventory differs')
+        print(helper)
 else:
     # Older public archives lack a manifest. Retain their concrete launchers.
     for name in ('loudnorm-gpu-source-port', 'audio_clock_mux', 'aac_encode_mt'):
@@ -199,8 +233,17 @@ else:
 print(source)
 PY_ARCHIVE
 )"
+# Line 1 is the helper root when the release names one; the last line is audio.
+SRC_DIR="${SOURCES##*$'\n'}"
+HELPER_SRC=""
+HELPER_DIR=""
+if [[ "$SOURCES" == *$'\n'* ]]; then
+  HELPER_SRC="${SOURCES%%$'\n'*}"
+  HELPER_DIR="${HELPER_ROOT}/${CHANNEL:-${HELPER_SRC##*/}}"
+fi
 
-python3 -I - "$SRC_DIR" "$DEST_DIR" <<'PY_INSTALL'
+# The helper installs first: a refused helper leaves audio as it was.
+python3 -I - ${HELPER_SRC:+"$HELPER_SRC" "$HELPER_DIR"} "$SRC_DIR" "$DEST_DIR" <<'PY_INSTALL'
 import ctypes
 import fcntl
 import hashlib
@@ -372,10 +415,15 @@ def install_locked(source, destination):
 
 if __name__ == '__main__':
     try:
-        install(sys.argv[1], sys.argv[2])
+        pairs = sys.argv[1:]
+        if len(pairs) not in (2, 4):
+            raise ValueError('Installer needs source and destination pairs')
+        for index in range(0, len(pairs), 2):
+            install(pairs[index], pairs[index + 1])
     except Exception as error:
         raise SystemExit('ERR: installation refused: ' + str(error))
 PY_INSTALL
 
+[[ -z "$HELPER_DIR" ]] || echo "Installed Media Pipeline Helper ${HELPER_SRC##*/} -> ${HELPER_DIR}"
 echo "Installed GPU Normalize Audio v${VERSION} -> ${DEST_DIR}"
 echo "Next step: in Tdarr WebUI click 'Sync Plugins' (or restart Tdarr Server/Node), then select 'GPU Normalize Audio' under Local Flow Plugins."
