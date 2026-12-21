@@ -46,8 +46,10 @@ test("one policy covers both product roots and all maintained tooling", () => {
     assert.ok(structure.args.includes(source), source);
   }
   assert.ok(structure.args.includes("install.sh"));
-  assert.ok(tasks.some(task => task.family === "syntax" && task.args.includes("install.sh")));
-  assert.ok(tasks.filter(task => task.family === "syntax").every(task => task.args.length === 2));
+  const syntaxTasks = tasks.filter(task => task.family === "syntax");
+  assert.ok(syntaxTasks.length >= 1 && syntaxTasks.length <= 4);
+  assert.ok(syntaxTasks.every(task => task.command === "bash" && task.args[0] === "-c" && task.args[2] === "--" && task.args.length > 3));
+  assert.ok(syntaxTasks.some(task => task.args.slice(3).includes("install.sh")));
 });
 
 test("maintained-tooling admission never traverses relocated runtime fixtures", t => {
@@ -74,12 +76,15 @@ test("maintained-tooling admission never traverses relocated runtime fixtures", 
   assert.deepEqual(buildQualityTasks(directory), tasks, "Deleting owned fixture output cannot change static inputs");
 });
 
-test("every expensive quality contract waits for every static admission check", () => {
+test("expensive quality contracts wait for static admission while self-contained contracts-quality starts immediately", () => {
   const tasks = buildQualityTasks(root);
   const staticIds = tasks.filter(task => task.family !== "contracts").map(task => task.id);
   assert.ok(staticIds.length > 0);
-  for (const task of tasks.filter(item => item.family === "contracts")) {
-    assert.deepEqual(task.needs, staticIds);
+  const qualityContract = tasks.find(item => item.id === "contracts-quality");
+  assert.ok(qualityContract);
+  assert.deepEqual(qualityContract.needs, []);
+  for (const task of tasks.filter(item => item.family === "contracts" && item.id !== "contracts-quality")) {
+    assert.deepEqual(task.needs, staticIds, task.id);
   }
   const selected = selectQualityTasks(tasks, parseQualityOptions(["--phase", "contracts"]));
   assert.ok(selected.length);

@@ -270,6 +270,43 @@ def committed_publication_for_file(state_root, file, publication_path=None):
     return path, plan, result
 
 
+def _anonymous_dev_remapped(actual_dev, retained_dev):
+    return (type(actual_dev) is int and type(retained_dev) is int
+            and 0 <= actual_dev < (1 << 64) and 0 <= retained_dev < (1 << 64)
+            and os.major(actual_dev) == 0 and os.major(retained_dev) == 0)
+
+
+def _same_retained_metadata(metadata, retained, parent):
+    if metadata == retained:
+        return True
+    if not isinstance(retained, dict) or parent not in metadata or parent not in retained:
+        return False
+    if not set(metadata) <= set(retained):
+        return False
+    actual_parent, retained_parent = metadata[parent], retained[parent]
+    if (not isinstance(actual_parent, list) or not isinstance(retained_parent, list)
+            or len(actual_parent) < 7 or len(retained_parent) < 7):
+        return False
+    actual_dev, retained_dev = actual_parent[0], retained_parent[0]
+    if actual_dev != retained_dev and not _anonymous_dev_remapped(actual_dev, retained_dev):
+        return False
+    consumed = set(metadata) < set(retained)
+    if consumed:
+        if actual_parent[1:3] != retained_parent[1:3]:
+            return False
+    elif actual_parent[1:] != retained_parent[1:]:
+        return False
+    for name, value in metadata.items():
+        if name == parent:
+            continue
+        expected = retained.get(name)
+        if (not isinstance(expected, list) or len(expected) < 7
+                or value[0] != actual_dev or expected[0] != retained_dev
+                or value[1:] != expected[1:]):
+            return False
+    return True
+
+
 def _committed_evidence(path, plan, filesystem_path, *, retained_required):
     receipt = path.with_suffix('.result')
     if not receipt.exists():
@@ -297,13 +334,10 @@ def _committed_evidence(path, plan, filesystem_path, *, retained_required):
     if verified is not None:
         retained = verified.get('metadata', {})
         parent = str(target.parent)
-        if metadata == retained:
-            return verified
-        # Ordinary import may consume proved entries. No replacement or changed
-        # remaining entry is accepted; metadata uses logical names across mounts.
-        if (not set(metadata) < set(retained)
-                or metadata[parent][:3] != retained.get(parent, [])[:3]
-                or any(value != retained.get(name) for name, value in metadata.items() if name != parent)):
+        # Ordinary import may consume proved entries, and anonymous Linux
+        # mounts (major 0, e.g. btrfs subvolumes / FUSE) may renumber st_dev
+        # across host reboots while preserving inode, mode, size and timestamps.
+        if not _same_retained_metadata(metadata, retained, parent):
             raise ValueError('Verified package changed after publication')
         return verified
     actual = package_identity(parent_path)

@@ -83,18 +83,27 @@ function buildQualityTasks(root, { skipLocal = false } = {}) {
     ["--ignore", "**/_runner.mjs", "--formats-exts", "javascript:js,mjs,cjs"]);
   const shells = ["scripts/quality-check", "scripts/quality-owner", "install.sh", "work/tdarr", "work/tdarr-owner"]
     .filter(exists).concat(filesIn(root, "work/tdarr.d", /\.sh$/));
-  shells.forEach((file, index) => add(`shell-syntax-${index}`, "syntax", "bash", ["-n", file]));
+  const batchCount = Math.min(4, Math.max(1, Math.ceil(shells.length / 8)));
+  const chunkSize = Math.ceil(shells.length / batchCount);
+  for (let index = 0; index < batchCount; index += 1) {
+    const batch = shells.slice(index * chunkSize, (index + 1) * chunkSize);
+    if (!batch.length) continue;
+    add(`shell-syntax-${index}`, "syntax", "bash", [
+      "-c", 'set -euo pipefail; for file in "$@"; do bash -n "$file"; done', "--", ...batch,
+    ]);
+  }
   const abi = "src/gpuNormalizeAudio/runtime/bin/gpu/cuda_abi_validation.py";
   if (!skipLocal && exists(abi)) add("cuda-abi", "cuda-abi", "python3", [abi]);
   if (!skipLocal && exists("scripts/generate_pictures.js")) {
     add("pictures-sync", "pictures", process.execPath, ["scripts/generate_pictures.js", "--check"]);
   }
   const staticIds = tasks.map(task => task.id);
-  const contracts = (id, command, args) => {
+  const contracts = (id, command, args, needs = staticIds) => {
     add(id, "contracts", command, args);
-    tasks.at(-1).needs = [...staticIds];
+    tasks.at(-1).needs = [...needs];
   };
-  contracts("contracts-quality", process.execPath, ["--test", "scripts/quality-contracts.test.js", "scripts/quality-policy.test.cjs"]);
+  // Self-contained policy/contract tests do not wait on unrelated slow static tasks.
+  contracts("contracts-quality", process.execPath, ["--test", "scripts/quality-contracts.test.js", "scripts/quality-policy.test.cjs"], []);
   if (exists("tools/fabrik/_fabrik-tools.test.mjs")) {
     contracts("contracts-fabrik", process.execPath, ["--test", "tools/fabrik/_fabrik-tools.test.mjs"]);
     contracts("fabrik-package-smoke", "tools/fabrik/dev-smoke", []);

@@ -5,8 +5,24 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const { productSourceRoots } = require("./source-inventory.cjs");
+
+function spawnAsync(command, args, { cwd = repoRoot, input, env } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", (status, signal) => resolve({ status, signal, stdout, stderr }));
+    if (input !== undefined) child.stdin.end(input);
+    else child.stdin.end();
+  });
+}
 
 const repoRoot = path.resolve(__dirname, "..");
 const sourceRoot = process.env.QUALITY_SKIP_LOCAL_SOURCE === "1"
@@ -151,32 +167,96 @@ test("owner registry gate refuses unowned, missing and doubly owned sources", ()
   assert.match(ownerFindings(registry({ Bad: { purpose: "", files } }), files)[0], /needs a purpose and files/);
 });
 
-test("source lint rejects unresolved context fields and permits real Node globals", () => {
-  const eslint = path.join(repoRoot, "node_modules/eslint/bin/eslint.js");
-  for (const [input, expected] of [
-    ["module.exports = missingProcessingContext;", 1],
-    ["module.exports = () => clearTimeout(setTimeout(() => {}, 1));", 0],
-  ]) {
-    const result = spawnSync(process.execPath, [eslint, "--stdin", "--stdin-filename", "src/gpuNormalizeAudio/lib/lintFixture.js"],
-      { cwd: repoRoot, input, encoding: "utf8" });
-    assert.equal(result.status, expected, result.stdout + result.stderr);
-    if (expected) assert.match(result.stdout, /no-undef/);
-  }
-});
+test.describe("concurrent static tool contracts", { concurrency: true }, () => {
+  test("source lint rejects unresolved context fields and permits real Node globals", async () => {
+    const eslint = path.join(repoRoot, "node_modules/eslint/bin/eslint.js");
+    const cases = [
+      ["module.exports = missingProcessingContext;", 1],
+      ["module.exports = () => clearTimeout(setTimeout(() => {}, 1));", 0],
+    ];
+    const results = await Promise.all(cases.map(([input]) =>
+      spawnAsync(process.execPath, [eslint, "--stdin", "--stdin-filename", "src/gpuNormalizeAudio/lib/lintFixture.js"],
+        { cwd: repoRoot, input })));
+    results.forEach((result, index) => {
+      const expected = cases[index][1];
+      assert.equal(result.status, expected, result.stdout + result.stderr);
+      if (expected) assert.match(result.stdout, /no-undef/);
+    });
+  });
 
-test("maintained ESM lint rejects unresolved names and permits Node builtins", () => {
-  const eslint = path.join(repoRoot, "node_modules/eslint/bin/eslint.js");
-  for (const file of ["tools/lintFixture.mjs", "scripts/lintFixture.mjs", "work/tdarr.d/lintFixture.mjs"]) {
-    for (const [input, expected] of [
+  test("maintained ESM lint rejects unresolved names and permits Node builtins", async () => {
+    const eslint = path.join(repoRoot, "node_modules/eslint/bin/eslint.js");
+    const files = ["tools/lintFixture.mjs", "scripts/lintFixture.mjs", "work/tdarr.d/lintFixture.mjs"];
+    const inputs = [
       ["export const value = missingOperationContext;", 1],
       ["export const value = new URL('file:///'); clearTimeout(setTimeout(() => {}, 1));", 0],
-    ]) {
-      const result = spawnSync(process.execPath, [eslint, "--stdin", "--stdin-filename", file],
-        { cwd: repoRoot, input, encoding: "utf8" });
+    ];
+    const cases = files.flatMap((file) => inputs.map(([input, expected]) => ({ file, input, expected })));
+    const results = await Promise.all(cases.map(({ file, input }) =>
+      spawnAsync(process.execPath, [eslint, "--stdin", "--stdin-filename", file], { cwd: repoRoot, input })));
+    results.forEach((result, index) => {
+      const { file, expected } = cases[index];
       assert.equal(result.status, expected, `${file}: ${result.stdout}${result.stderr}`);
       if (expected) assert.match(result.stdout, /no-undef/);
+    });
+  });
+
+  test("dependency owner rules reject reverse imports but allow shared policy", { skip: !fs.existsSync(sourceRoot) }, async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "ownership-contract-"));
+    const depcruise = path.join(repoRoot, "node_modules/.bin/depcruise");
+    const config = path.join(repoRoot, ".dependency-cruiser.cjs");
+    const cases = [
+      ["outputMux", "pluginProcessingContext", "output-data-and-command-policy-stay-below-orchestration"],
+      ["outputMux", "audioInputDefaults", null],
+      ["audioInputDefaults", "pluginProcessingContext", "output-data-and-command-policy-stay-below-orchestration"],
+      ["splitStatsCoordinator", "pairedApplyCoordinator", "stats-does-not-own-processing-or-publication"],
+      ["pairedApplyCoordinator", "cpuLoudnormScheduler", "paired-apply-does-not-own-stats-scheduling"],
+      ["pairedApplyMeasurement", "cpuLoudnormTelemetry", null],
+      ["pairedApplySplitStats", "splitStatsPolicy", null],
+    ];
+    try {
+      const caseChecks = cases.map(async ([owner, dependency, violation], index) => {
+        const caseRoot = path.join(root, `case-${index}`);
+        const lib = path.join(caseRoot, "src/gpuNormalizeAudio/lib");
+        fs.mkdirSync(lib, { recursive: true });
+        fs.writeFileSync(path.join(lib, `${owner}.js`), `module.exports = require("./${dependency}");\n`);
+        fs.writeFileSync(path.join(lib, `${dependency}.js`), "module.exports = {};\n");
+        const result = await spawnAsync(process.execPath, [
+          depcruise, "src/gpuNormalizeAudio/lib", "--config", config, "--output-type", "err",
+        ], { cwd: caseRoot });
+        assert.equal(result.status, violation ? 1 : 0, `${result.stdout}\n${result.stderr}`);
+        if (violation) assert.match(`${result.stdout}\n${result.stderr}`, new RegExp(violation));
+      });
+      const helperCheck = async (includeForbidden) => {
+        const caseRoot = path.join(root, includeForbidden ? "helper-rejected" : "helper-accepted");
+        const lib = path.join(caseRoot, "src/gpuNormalizeAudio/lib");
+        const helper = path.join(caseRoot, "src/mediaPipelineHelper/lib");
+        const runtime = path.join(caseRoot, "src/gpuNormalizeAudio/runtime");
+        fs.mkdirSync(lib, { recursive: true });
+        fs.mkdirSync(helper, { recursive: true });
+        fs.mkdirSync(runtime, { recursive: true });
+        fs.writeFileSync(path.join(lib, "sharedPolicy.js"), "module.exports = {};\n");
+        fs.writeFileSync(path.join(helper, "ordinaryPolicy.js"),
+          "module.exports = require('../../gpuNormalizeAudio/lib/sharedPolicy');\n");
+        if (includeForbidden) {
+          fs.writeFileSync(path.join(runtime, "ordinaryConsumer.js"),
+            "module.exports = require('../../mediaPipelineHelper/lib/ordinaryPolicy');\n");
+        }
+        const result = await spawnAsync(process.execPath, [
+          depcruise, "src", "--config", config, "--output-type", "err",
+        ], { cwd: caseRoot });
+        if (includeForbidden) {
+          assert.equal(result.status, 1, result.stdout + result.stderr);
+          assert.match(result.stdout + result.stderr, /normalizer-must-not-import-helper-policy/);
+        } else {
+          assert.equal(result.status, 0, result.stdout + result.stderr);
+        }
+      };
+      await Promise.all([...caseChecks, helperCheck(true), helperCheck(false)]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
-  }
+  });
 });
 
 function filesBelow(root, extension) {
@@ -288,58 +368,7 @@ test("installed Python runtime does not create updater-blocking bytecode", { ski
   assert.ok(firstLocalImport > disableBytecode);
 });
 
-test("dependency owner rules reject reverse imports but allow shared policy", { skip: !fs.existsSync(sourceRoot) }, () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ownership-contract-"));
-  const lib = path.join(root, "src/gpuNormalizeAudio/lib");
-  fs.mkdirSync(lib, { recursive: true });
-  const cases = [
-    ["outputMux", "pluginProcessingContext", "output-data-and-command-policy-stay-below-orchestration"],
-    ["outputMux", "audioInputDefaults", null],
-    ["audioInputDefaults", "pluginProcessingContext", "output-data-and-command-policy-stay-below-orchestration"],
-    ["splitStatsCoordinator", "pairedApplyCoordinator", "stats-does-not-own-processing-or-publication"],
-    ["pairedApplyCoordinator", "cpuLoudnormScheduler", "paired-apply-does-not-own-stats-scheduling"],
-    ["pairedApplyMeasurement", "cpuLoudnormTelemetry", null],
-    ["pairedApplySplitStats", "splitStatsPolicy", null],
-  ];
-  try {
-    for (const [owner, dependency, violation] of cases) {
-      const ownerPath = path.join(lib, `${owner}.js`);
-      const dependencyPath = path.join(lib, `${dependency}.js`);
-      fs.writeFileSync(ownerPath, `module.exports = require("./${dependency}");\n`);
-      fs.writeFileSync(dependencyPath, "module.exports = {};\n");
-      const result = spawnSync(process.execPath, [
-        path.join(repoRoot, "node_modules/.bin/depcruise"),
-        "src/gpuNormalizeAudio/lib", "--config", path.join(repoRoot, ".dependency-cruiser.cjs"),
-        "--output-type", "err",
-      ], { cwd: root, encoding: "utf8" });
-      assert.equal(result.error, undefined);
-      assert.equal(result.status, violation ? 1 : 0, `${result.stdout}\n${result.stderr}`);
-      if (violation) assert.match(`${result.stdout}\n${result.stderr}`, new RegExp(violation));
-      fs.unlinkSync(ownerPath);
-      fs.unlinkSync(dependencyPath);
-    }
-    const helper = path.join(root, "src/mediaPipelineHelper/lib");
-    fs.mkdirSync(helper, { recursive: true });
-    fs.writeFileSync(path.join(lib, "sharedPolicy.js"), "module.exports = {};\n");
-    fs.writeFileSync(path.join(helper, "ordinaryPolicy.js"), "module.exports = require('../../gpuNormalizeAudio/lib/sharedPolicy');\n");
-    const runtime = path.join(root, "src/gpuNormalizeAudio/runtime");
-    fs.mkdirSync(runtime);
-    const owner = path.join(runtime, "ordinaryConsumer.js");
-    fs.writeFileSync(owner, "module.exports = require('../../mediaPipelineHelper/lib/ordinaryPolicy');\n");
-    const inspect = () => spawnSync(process.execPath, [
-      path.join(repoRoot, "node_modules/.bin/depcruise"),
-      "src", "--config", path.join(repoRoot, ".dependency-cruiser.cjs"), "--output-type", "err",
-    ], { cwd: root, encoding: "utf8" });
-    const rejected = inspect();
-    assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
-    assert.match(rejected.stdout + rejected.stderr, /normalizer-must-not-import-helper-policy/);
-    fs.unlinkSync(owner);
-    const accepted = inspect();
-    assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
+
 
 test("source size gate checks explicit files and rejects missing inputs", { skip: !fs.existsSync(sourceRoot) }, () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "source-size-contract-"));

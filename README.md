@@ -1,6 +1,6 @@
 # GPU Normalize Audio for Tdarr
 
-[![Latest Release](https://img.shields.io/badge/release-v1.2.16-blue)](release-notes/1.2.16.md)
+[![Latest Release](https://img.shields.io/badge/release-v1.2.17-blue)](release-notes/1.2.17.md)
 [![CPU Parity](https://img.shields.io/badge/CPU%20parity-100%25%20exact-brightgreen)](#performance)
 [![Speed vs CPU](https://img.shields.io/badge/10--60min%20speed-5.1--5.7x%20vs%20CPU-brightgreen)](#performance)
 
@@ -200,7 +200,7 @@ It enrolls only publications whose terminal processing evidence verifies and rep
 
 ## Architecture
 
-Active source for both public plugins lives under [`src/`](src/); immutable normalizer release snapshots live under [`FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/`](FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.16/) (older `<= 1.2.8` releases remain available via Git tags and GitHub Releases).
+Active source for both public plugins lives under [`src/`](src/); immutable normalizer release snapshots live under [`FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/`](FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.17/) (older `<= 1.2.8` releases remain available via Git tags and GitHub Releases).
 
 - **GPU Normalize Audio (JS):** [`src/gpuNormalizeAudio/index.js`](src/gpuNormalizeAudio/index.js) & [`lib/`](src/gpuNormalizeAudio/lib/) — stream selection, language ordering, stereo fallback planning, CPU/GPU lock coordination, and direct clock final muxing.
 - **Streaming Runtime & Native Helpers (Python / C):** [`src/gpuNormalizeAudio/runtime/bin/`](src/gpuNormalizeAudio/runtime/bin/) — streaming two-pass orchestration plus native C helpers (`audio_clock_mux`, `aac_encode_mt`, `opx_loudnorm_channel_stats`).
@@ -213,7 +213,7 @@ Active source for both public plugins lives under [`src/`](src/); immutable norm
 
 ## Release History
 
-Use **`1.2.16`** for the latest normalizer (standalone or wrapped with bundled `Media Pipeline Helper 0.1.1`): atomic in-place replacement inside `Media finish` (zero `Replace Original File` dependency), safe standalone `.partial.old` recovery, direct `ffprobe` fallback for empty Tdarr `ffProbeData`, and clearer missing-source errors, at `1.2.13` speed with exact `100%` CPU parity ([release notes](release-notes/1.2.16.md)).
+Use **`1.2.17`** for the latest normalizer (standalone or wrapped with bundled `Media Pipeline Helper 0.1.2`): reboot-resilient anonymous `st_dev` handling in publication verification and faster local quality/contract verification, building on `1.2.16` atomic in-place replacement (zero `Replace Original File` dependency), at `1.2.13` speed with exact `100%` CPU parity ([release notes](release-notes/1.2.17.md)).
 
 <details>
 <summary>Older versions & timing history (1.2.13 → 0.0.x)</summary>
