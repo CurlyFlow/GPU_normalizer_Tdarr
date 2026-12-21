@@ -6,7 +6,7 @@ const path = require("node:path");
 const { StringDecoder } = require("node:string_decoder");
 const { Worker } = require("node:worker_threads");
 const { promisify } = require("node:util");
-const { fileStamp, fileDigest, confirmFileDigest, tryConfirmStamp, openEvidenceFile, assertStableEvidenceFile, readEvidenceBuffer } = require("./mediaDigestCore");
+const { fileStamp, fileDigest, confirmFileDigest, tryConfirmStamp, openEvidenceFile, assertStableEvidenceFile, assertOrRelocated, wasAtomicallyRelocated, readEvidenceBuffer } = require("./mediaDigestCore");
 require("./mediaDigestWorker");
 
 const WORKER_DIGEST_MIN_BYTES = 8 * 1024 * 1024;
@@ -27,12 +27,7 @@ function fileDigestInWorker(file) {
   });
 }
 
-async function fileDigestAsync(file) {
-  const probe = await fs.promises.lstat(file, { bigint: true });
-  if (!probe.isFile()) throw new Error("Evidence input is not a regular file");
-  if (probe.size >= BigInt(WORKER_DIGEST_MIN_BYTES)) {
-    return await fileDigestInWorker(file);
-  }
+async function fileDigestAsyncOnce(file, allowRelocation) {
   const { fd, before } = openEvidenceFile(file);
   try {
     const hash = crypto.createHash('sha256'), buffer = Buffer.allocUnsafe(1024 * 1024);
@@ -43,11 +38,26 @@ async function fileDigestAsync(file) {
       hash.update(buffer.subarray(0, bytesRead));
       bytes += bytesRead;
     }
-    assertStableEvidenceFile(file, fd, before, bytes);
-    return { sha256: hash.digest('hex'), bytes, stamp: fileStamp(before) };
+    const settled = assertOrRelocated(file, fd, before, bytes, allowRelocation);
+    return { settled, sha256: hash.digest('hex'), bytes, stamp: fileStamp(before) };
   } finally {
     fs.closeSync(fd);
   }
+}
+
+async function fileDigestAsync(file) {
+  const probe = await fs.promises.lstat(file, { bigint: true });
+  if (!probe.isFile()) throw new Error("Evidence input is not a regular file");
+  if (probe.size >= BigInt(WORKER_DIGEST_MIN_BYTES)) {
+    return await fileDigestInWorker(file);
+  }
+  const first = await fileDigestAsyncOnce(file, true);
+  if (first.settled) return { sha256: first.sha256, bytes: first.bytes, stamp: first.stamp };
+  const second = await fileDigestAsyncOnce(file, false);
+  if (second.bytes !== first.bytes || second.sha256 !== first.sha256) {
+    throw new Error("Evidence input changed while reading");
+  }
+  return { sha256: second.sha256, bytes: second.bytes, stamp: second.stamp };
 }
 
 function* readEvidenceLines(file) {
@@ -155,4 +165,4 @@ async function confirmFileDigestAsync(file, expectedIdentity, options) {
   return tryConfirmStamp(file, expectedIdentity, options) || await fileDigestAsync(file);
 }
 
-module.exports = { fileStamp, fileDigest, fileDigestAsync, confirmFileDigest, confirmFileDigestAsync, openEvidenceFile, assertStableEvidenceFile, readEvidenceLines, sameFileGeneration, sameEvidence, retainedReceipt, writePrivateReceipt, readRetainedReceipt };
+module.exports = { fileStamp, fileDigest, fileDigestAsync, confirmFileDigest, confirmFileDigestAsync, openEvidenceFile, assertStableEvidenceFile, assertOrRelocated, wasAtomicallyRelocated, readEvidenceLines, sameFileGeneration, sameEvidence, retainedReceipt, writePrivateReceipt, readRetainedReceipt };

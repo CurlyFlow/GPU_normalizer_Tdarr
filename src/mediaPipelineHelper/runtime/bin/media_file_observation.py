@@ -101,14 +101,60 @@ def regular_file_observation(path, expected=None):
             yield _file_chunks(handle, metadata[4], on_eof=check_stable)
 
 
-def path_identity(path):
+def _was_atomically_relocated(before, after, current):
+    fd_fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_mode', 'st_uid', 'st_gid')
+    path_fields = ('st_size', 'st_mtime_ns', 'st_mode', 'st_nlink', 'st_uid', 'st_gid')
+    return (stat.S_ISREG(after.st_mode) and stat.S_ISREG(current.st_mode)
+            and after.st_nlink == 0
+            and tuple(getattr(after, f) for f in fd_fields) == tuple(getattr(before, f) for f in fd_fields)
+            and (current.st_dev, current.st_ino) != (before.st_dev, before.st_ino)
+            and tuple(getattr(current, f) for f in path_fields) == tuple(getattr(before, f) for f in path_fields))
+
+
+def _regular_identity_once(path, allow_relocation):
     item = path.lstat()
     metadata = tuple(getattr(item, field) for field in FILE_IDENTITY_FIELDS)
-    digest = None
-    if stat.S_ISREG(item.st_mode):
-        with regular_file_observation(path, metadata) as chunks:
-            content = hashlib.sha256()
-            for chunk in chunks:
+    if not stat.S_ISREG(item.st_mode):
+        return True, (*metadata, None)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        before = os.fstat(descriptor)
+        fd_meta = tuple(getattr(before, field) for field in FILE_IDENTITY_FIELDS)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            raise ValueError('Package file changed before content fingerprinting')
+        if fd_meta != metadata:
+            if not allow_relocation:
+                raise ValueError('Package file changed before content fingerprinting')
+            current = path.lstat()
+            if (not stat.S_ISREG(current.st_mode)
+                    or (before.st_dev, before.st_ino) == (item.st_dev, item.st_ino)
+                    or (before.st_size, before.st_mtime_ns, before.st_mode, before.st_uid, before.st_gid)
+                    != (item.st_size, item.st_mtime_ns, item.st_mode, item.st_uid, item.st_gid)
+                    or tuple(getattr(current, f) for f in FILE_IDENTITY_FIELDS) != fd_meta):
+                raise ValueError('Package file changed before content fingerprinting')
+        content = hashlib.sha256()
+        with os.fdopen(descriptor, 'rb', closefd=False) as handle:
+            for chunk in _file_chunks(handle, before.st_size):
                 content.update(chunk)
-            digest = content.hexdigest()
-    return (*metadata, digest)
+        digest = content.hexdigest()
+        after = os.fstat(descriptor)
+        current = path.lstat()
+        fields = (*FILE_IDENTITY_FIELDS, 'st_uid', 'st_gid')
+        generation = tuple(getattr(before, field) for field in fields)
+        if tuple(getattr(after, field) for field in fields) == generation and tuple(getattr(current, field) for field in fields) == generation:
+            return True, (*fd_meta, digest)
+        if allow_relocation and _was_atomically_relocated(before, after, current):
+            return False, (*fd_meta, digest)
+        raise ValueError('Package file identity changed after content fingerprinting')
+    finally:
+        os.close(descriptor)
+
+
+def path_identity(path):
+    settled, first = _regular_identity_once(path, True)
+    if settled:
+        return first
+    _settled, second = _regular_identity_once(path, False)
+    if second[4] != first[4] or second[7] != first[7]:
+        raise ValueError('Package file identity changed after content fingerprinting')
+    return second
