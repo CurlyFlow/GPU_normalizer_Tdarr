@@ -21,13 +21,100 @@ const { inspectMedia } = require("../media/evidence/mediaSourceProbe");
 const { mediaTools } = require("../media/evidence/mediaTools");
 const { detectTargetedRefresh, isAlreadyNormalized96kMp4 } = require("../versionRefresh");
 
+const UNPROBED_STREAM_ERROR = "GPU Normalize Audio requires probed stream data; refusing to classify an unprobed file as having no audio.";
+
+function isStandaloneReplaceTarget(args, inputPath, wrapped) {
+  return !wrapped && (!args.originalLibraryFile?._id || args.originalLibraryFile._id === inputPath);
+}
+
+function lstatOrNull(filePath) {
+  try {
+    return fs.lstatSync(filePath);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function isCanonicalRegularSingleLink(filePath, stat) {
+  if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size <= 0) {
+    return false;
+  }
+  try {
+    return fs.realpathSync(filePath) === filePath;
+  } catch (_) {
+    return false;
+  }
+}
+
+function restoreInterruptedReplaceBackup({ args, inputPath, wrapped }) {
+  if (!isStandaloneReplaceTarget(args, inputPath, wrapped)) return false;
+  const partialOldPath = `${inputPath}.partial.old`;
+  const backupStat = lstatOrNull(partialOldPath);
+  if (!isCanonicalRegularSingleLink(partialOldPath, backupStat)) return false;
+  try {
+    fs.linkSync(partialOldPath, inputPath);
+    fs.unlinkSync(partialOldPath);
+  } catch (err) {
+    if (err && err.code === "EEXIST") return true;
+    if (err && ["EPERM", "EXDEV", "ENOSYS", "ENOTSUP"].includes(err.code)) {
+      if (lstatOrNull(inputPath) !== null) return true;
+      fs.renameSync(partialOldPath, inputPath);
+    } else {
+      throw err;
+    }
+  }
+  args.jobLog(`GPU Normalize Audio: restored interrupted Replace Original File backup (${path.basename(partialOldPath)}) to original path.`);
+  return true;
+}
+
+function resolveMissingInputStreams({ args, wrapped }) {
+  const inputPath = String(args?.inputFileObj?._id || "");
+  if (!inputPath) throw new Error(UNPROBED_STREAM_ERROR);
+  let inputStat;
+  try {
+    inputStat = fs.lstatSync(inputPath);
+  } catch (err) {
+    if (err && err.code === "ENOENT") {
+      if (!restoreInterruptedReplaceBackup({ args, inputPath, wrapped })) {
+        throw new Error("GPU Normalize Audio requires probed stream data; refusing to classify an unprobed file as having no audio (source file not found on disk).");
+      }
+      inputStat = lstatOrNull(inputPath);
+    } else {
+      throw new Error(`GPU Normalize Audio requires probed stream data; refusing to classify an unprobed file as having no audio (${err?.code || err?.message}).`);
+    }
+  }
+  if (!inputStat || !inputStat.isFile() || inputStat.isSymbolicLink()) {
+    throw new Error(UNPROBED_STREAM_ERROR);
+  }
+  let probed;
+  try {
+    probed = inspectMedia(inputPath, mediaTools(args).ffprobe);
+  } catch (_) {
+    throw new Error(UNPROBED_STREAM_ERROR);
+  }
+  if (!Array.isArray(probed?.streams)) {
+    throw new Error(UNPROBED_STREAM_ERROR);
+  }
+  args.inputFileObj.ffProbeData = probed;
+  args.jobLog("GPU Normalize Audio: probed input streams directly because Tdarr provided no ffProbeData.");
+  return probed.streams;
+}
+
 function initializePluginRun({ args, details }) {
   const { getContainer, getFileName, getPluginWorkDir } = initializePluginInputs(args, details);
   const debugLogging = boolInput(args.inputs.debugLogging, inputDefaults.debugLogging) || args.logFullCliOutput === true;
   args.logFullCliOutput = debugLogging;
 
-  const streams = (((args.inputFileObj || {}).ffProbeData || {}).streams);
-  if (!Array.isArray(streams)) throw new Error("GPU Normalize Audio requires probed stream data; refusing to classify an unprobed file as having no audio.");
+  const wrapped = Boolean(
+    args?.variables?.mediaPipeline
+    || args?.variables?.mediaPipelinePreparation
+    || args?.variables?.mediaPipelinePreparationEvidence,
+  );
+  const existingStreams = (((args.inputFileObj || {}).ffProbeData || {}).streams);
+  const streams = Array.isArray(existingStreams)
+    ? existingStreams
+    : resolveMissingInputStreams({ args, wrapped });
   args.variables = { ...args.variables, mediaPipelineAudioExpectation: {
     schema: "media-audio-expectation.v1", inputId: args.inputFileObj._id, startedAt: new Date().toISOString(),
     requestedInputs: Object.fromEntries(details().inputs.map(input => [input.name, args.inputs[input.name]])),
@@ -42,11 +129,6 @@ function initializePluginRun({ args, details }) {
     || path.extname(String(args.inputFileObj?._id || "")).slice(1)
     || "",
   ).toLowerCase();
-  const wrapped = Boolean(
-    args?.variables?.mediaPipeline
-    || args?.variables?.mediaPipelinePreparation
-    || args?.variables?.mediaPipelinePreparationEvidence,
-  );
   let probeForRefresh = args.inputFileObj?.ffProbeData || null;
   if (!earlyResult && !wrapped && (existingTag || isAlreadyNormalized96kMp4(streams, container))
       && !Array.isArray(probeForRefresh?.chapters) && args.inputFileObj?._id && fs.existsSync(args.inputFileObj._id)) {

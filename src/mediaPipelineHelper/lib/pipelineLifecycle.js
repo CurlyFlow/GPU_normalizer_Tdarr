@@ -14,6 +14,7 @@ const { mediaTools } = require("./media/evidence/mediaTools");
 const { rejectInferiorPublication } = require("./pipelineQualityRejection");
 const { recordProcessingDecision } = require("./pipelineDecisionAudit");
 const { pipelineSettings } = require("./pipelineSettings");
+const { replaceFileInPlaceAtomic } = require("./inPlaceReplacement");
 const { setTimeout: delay } = require("node:timers/promises");
 
 function pipelineContext(args, context, dependencies) {
@@ -66,6 +67,7 @@ async function preparePipeline(args, context, dependencies = {}) {
   const { working, settings, runtime, runPhase } = phase;
   // A new prepare invocation must not borrow any prior job's continuation.
   delete working.variables.mediaPipeline;
+  delete working.variables.mediaPipelineInPlace;
   delete working.variables.mediaPipelineAudio;
   delete working.variables.mediaPipelineAudioIntent;
   delete working.variables.mediaPipelineAudioHop;
@@ -89,11 +91,16 @@ async function preparePipeline(args, context, dependencies = {}) {
   delete working.variables.gpuNormalizeAudioHandoff;
   delete working.variables.mediaPipelineVideo;
   // Tdarr's own library setting decides the job: a library without an output folder
-  // replaces files in place. Its files are settled library media, so only the audio node
-  // and Tdarr's Replace Original File apply: no admission, cleanup, publication or import.
+  // replaces files in place. Keep mediaPipeline unset so GPU Normalize Audio stays in
+  // standalone/in-place mode (skip/targeted refresh), and finish atomically replaces it.
   if (working.librarySettings?.folderToFolderConversion === false) {
-    working.jobLog("Library replaces files in place: in-place audio normalization only.");
-    return { outputFileObj: working.inputFileObj, outputNumber: 4, variables: working.variables };
+    const originalId = working.originalLibraryFile?._id || working.inputFileObj._id;
+    working.variables.mediaPipelineInPlace = {
+      schema: "media-in-place.v1",
+      originalId,
+    };
+    working.jobLog("Library replaces files in place: routing to audio normalization and atomic in-place finish.");
+    return { outputFileObj: working.inputFileObj, outputNumber: 1, variables: working.variables };
   }
   const prune = dependencies.pruneSmallCompanion || pruneBelowMinimumCompanion;
   const possibleReplacement = (working.originalLibraryFile?._id || working.inputFileObj._id).endsWith(".mp4");
@@ -157,6 +164,20 @@ async function preparePipeline(args, context, dependencies = {}) {
 async function finishPipeline(args, context, dependencies = {}) {
   const phase = pipelineContext(args, context, dependencies);
   const { working, settings, runtime, runPhase, publish } = phase;
+  if (working.variables.mediaPipelineInPlace) {
+    const { originalId } = working.variables.mediaPipelineInPlace;
+    if (working.variables.gpuNormalizeAudioRejection) {
+      throw new Error(`In-place library audio rejected (${working.variables.gpuNormalizeAudioRejection.reason}); original file left untouched.`);
+    }
+    if (typeof originalId !== "string" || !originalId) {
+      throw new Error("In-place finish requires original file identity");
+    }
+    return await runPhase("cpu", () => (dependencies.replaceInPlace || replaceFileInPlaceAtomic)({
+      args: working,
+      sourcePath: working.inputFileObj._id,
+      originalPath: originalId,
+    }));
+  }
   if (finishContract(working)) return await finishRejection(phase);
   if (working.variables.mediaPipeline.state === "prepared") {
     working.inputFileObj = await runPhase("cpu", () => runtime.probe(working.inputFileObj._id, working.inputFileObj));

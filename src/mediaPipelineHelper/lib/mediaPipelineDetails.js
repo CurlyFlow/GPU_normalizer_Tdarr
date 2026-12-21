@@ -39,10 +39,9 @@ const detailsForInputDefaults = (inputDefaults) => ({
     { label: "Verify Audio With CPU Oracle", name: "verifyAudioWithCpuOracle", type: "boolean", defaultValue: false, inputUI: { type: "switch" }, tooltip: "Optional diagnostic audit: re-run CPU FFmpeg loudnorm after GPU normalization to compare decoded PCM bit-for-bit. Leave off for normal GPU speed." },
   ],
   outputs: [
-    { number: 1, tooltip: "Prepare: verified prepared media for the audio node. Finish: committed publication with separately recorded application-import outcome." },
+    { number: 1, tooltip: "Prepare: verified prepared media (downloads) or original media (in-place libraries) for GPU Normalize Audio. Finish: committed download publication or atomic in-place library replacement." },
     { number: 2, tooltip: "Confirmed rejection: durable decision evidence and owned rejected package/Tdarr cleanup completed (with optional external downloader acknowledgment when enabled)." },
     { number: 3, tooltip: "Prepare only: verified finished checkpoint. Connect directly to helper finish; do not normalize or encode again." },
-    { number: 4, tooltip: "Prepare only: the library has no Tdarr output folder, so the file is library media replaced in place. Connect to GPU Normalize Audio, then Replace Original File." },
   ],
 });
 
