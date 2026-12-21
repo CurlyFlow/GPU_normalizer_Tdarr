@@ -3,7 +3,7 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
-if [[ ${QUALITY_SERIAL:-0} != 1 && -f "$repo_root/tools/wrapper-quality-runner.mjs" && -f "$repo_root/../../tools/wrapper/scheduler.mjs" ]]; then
+if [[ ${QUALITY_SERIAL:-0} != 1 && -f "$repo_root/tools/wrapper-quality-runner.mjs" && -f "$repo_root/../dashboard/tools/wrapper/scheduler.mjs" ]]; then
   exec node "$repo_root/tools/wrapper-quality-runner.mjs" "$@"
 fi
 exec node "$repo_root/scripts/quality-runner.mjs" "$@"
