@@ -1,12 +1,12 @@
 {
   "schema": "pictures-ui-manifest.v1",
-  "releaseVersion": "1.2.16",
-  "audioUiSha256": "8212fdee1dbfd215262da7ada9923bf0fc28809b36d98b3ec525dc32444f12ee",
+  "releaseVersion": "1.2.17",
+  "audioUiSha256": "559c90cd3dd5dfa7eb6860c33cf97bf5174e099013b25ae433743aff2aa3c1bc",
   "helperUiSha256": "d9f285691b706a28f8ed2dc748e073e7d9c9fa4d25389dc45726ba25388376c9",
   "screenshots": {
-    "tdarr-flow-standalone.png": "5b1c26676be684d360c1effda505f041b4cdd21914f12fe8ab7c5596aac2fb29",
-    "tdarr-flow-3node.png": "ee484b807b053caca86c1a8349ace3fdb77e1371c25a38626c60839513773471",
-    "tdarr-gpu-normalize-audio-ui.png": "576400f2eb01fa161e3f4b6474ddecc0b843caa6d246641b798040c5c06f222a",
+    "tdarr-flow-standalone.png": "4539cd64638d38e9fac8bdf93491b29faaf7d837a59f90f1adcef8568cc63551",
+    "tdarr-flow-3node.png": "2b9aac95a1b6b83c2bb69d3172dcd0e877a762efd3bfad75663625e98bd95eef",
+    "tdarr-gpu-normalize-audio-ui.png": "4da9920005ad0c9b8c6e248d8865bb3c8b50d8f31f20b8f9ad2822c5c065055b",
     "tdarr-media-pipeline-helper-prepare-ui.png": "347b2a8db23ac590117792187885958170451b2c6cd6457b6bbb1b5a816569e5",
     "tdarr-media-pipeline-helper-finish-ui.png": "51d799cf7db2a13aa2b43462339dafc05f78bf02cbe8930c8c222f18b6d64d82"
   }
