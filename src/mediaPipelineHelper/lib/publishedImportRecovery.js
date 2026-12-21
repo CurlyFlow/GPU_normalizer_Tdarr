@@ -1,7 +1,7 @@
 "use strict";
 
 const path = require("path");
-const { runOwnedJsonProcess } = require("./mediaVerificationProcess");
+const { runOwnedJsonProcess } = require("./media/evidence/mediaVerificationProcess");
 
 async function recoverPublishedFile(request) {
   if (Buffer.byteLength(JSON.stringify(request)) > 32768) throw Error("Import recovery request exceeds its bound");

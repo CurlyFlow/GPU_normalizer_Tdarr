@@ -2,7 +2,7 @@
 
 const path = require("node:path");
 const { installedArtifactVersion } = require("./common");
-const { canonicalMp4Language } = require("./mediaMetadataEvidence");
+const { canonicalMp4Language } = require("./media/evidence/mediaMetadataEvidence");
 
 function installedHelperVersion() {
   return installedArtifactVersion(path.resolve(__dirname, ".."));

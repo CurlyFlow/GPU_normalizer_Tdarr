@@ -136,6 +136,18 @@ def _is_allowed_source_rel(rel: str) -> bool:
     return any(fnmatch.fnmatchcase(rel, pattern) for pattern in ALLOWED_SOURCE_PATTERNS)
 
 
+# runtime_artifacts.temp_path_for builds each generated artifact as a sibling mkstemp file
+# and renames it into place. Such a file is a compiler output in flight, not source: a
+# listing made while a build runs leaves it out instead of failing.
+_BUILD_SCRATCH = re.compile(r'^\.(?P<target>.+)\.[a-z0-9_]{8}$')
+
+
+def _is_build_scratch(rel: str) -> bool:
+    directory, _, name = rel.rpartition('/')
+    scratch = _BUILD_SCRATCH.match(name)
+    return bool(scratch and directory and _is_allowed_source_rel(f"{directory}/{scratch['target']}"))
+
+
 def source_files(source_root: str) -> list[str]:
     files: list[str] = []
     for dirpath, dirs, names in os.walk(source_root):
@@ -145,6 +157,8 @@ def source_files(source_root: str) -> list[str]:
             if _is_ignored(path, name):
                 continue
             rel = _norm_rel(os.path.relpath(path, source_root))
+            if _is_build_scratch(rel):
+                continue
             if not _is_allowed_source_rel(rel):
                 fail(f'source file is outside release managed-file policy: {rel}')
             files.append(rel)

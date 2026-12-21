@@ -8,12 +8,24 @@ const tdarrGeneratedArtifacts = Object.freeze([
   'src/gpuNormalizeAudio/runtime/bin/audio_clock_mux',
   'src/gpuNormalizeAudio/runtime/bin/aac_encode_mt',
 ])
-const toolingSourceDirectories = Object.freeze(['scripts', 'tools', 'tools/fabrik', 'work/tdarr.d', 'work/compare'])
+const tdarrToolRoot = 'work/tdarr.d'
+const tdarrLayout = `${tdarrToolRoot}/tdarr_domains.py`
+
+// Domain folders of work/tdarr.d, as its layout owner declares them; none without it.
+function tdarrToolDomains(root) {
+  const layout = path.join(root, tdarrLayout)
+  if (!fs.existsSync(layout)) return []
+  const declared = /^DOMAINS = \(([^)]*)\)/m.exec(fs.readFileSync(layout, 'utf8'))
+  if (!declared) throw Error(`No DOMAINS in ${tdarrLayout}`)
+  return [...declared[1].matchAll(/'([a-z][a-z0-9_-]*)'/g)].map(match => `${tdarrToolRoot}/${match[1]}`)
+}
+
+const toolingSourceDirectories = Object.freeze(['scripts', 'tools', 'tools/fabrik', tdarrToolRoot, 'work/compare'])
 
 function runtimeBuildOutput(file) {
   if (tdarrGeneratedArtifacts.includes(file)) return true
-  // runtime_artifacts.temp_path_for uses these exact sibling mkstemp names.
-  // They are compiler outputs, not source input; release admission stays strict.
+  // runtime_artifacts.temp_path_for uses these exact sibling mkstemp names. They are compiler
+  // outputs in flight, not source input; release_snapshot_policy.py leaves them out the same way.
   return tdarrGeneratedArtifacts.some(output => {
     const prefix = `.${path.posix.basename(output)}.`
     return path.posix.dirname(file) === path.posix.dirname(output)
@@ -23,7 +35,7 @@ function runtimeBuildOutput(file) {
 }
 
 function maintainedToolingFiles(root) {
-  return [...toolingSourceDirectories, 'work'].flatMap(relative => {
+  return [...toolingSourceDirectories, ...tdarrToolDomains(root), 'work'].flatMap(relative => {
     const directory = path.join(root, relative)
     if (!fs.existsSync(directory)) return []
     if (!fs.lstatSync(directory).isDirectory()) throw Error(`Source directory is not a regular directory: ${relative}`)
@@ -50,7 +62,9 @@ function sourceFilesBelow(root, relative) {
 }
 
 function discoverTests(root, definitions) {
-  return definitions.flatMap(([directory, pattern]) => fs.readdirSync(path.join(root, directory), { withFileTypes: true })
+  return definitions.flatMap(([directory, pattern]) => (directory === tdarrToolRoot
+    ? [directory, ...tdarrToolDomains(root)] : [directory]).map(item => [item, pattern]))
+    .flatMap(([directory, pattern]) => fs.readdirSync(path.join(root, directory), { withFileTypes: true })
     .filter(entry => pattern.test(entry.name))
     .map(entry => {
       if (!entry.isFile()) throw Error(`Test is not a regular file: ${directory}/${entry.name}`)
@@ -71,6 +85,7 @@ function discoverLocalPythonTests(root) {
 }
 
 exports.productSourceRoots = productSourceRoots
+exports.tdarrToolDomains = tdarrToolDomains
 exports.tdarrGeneratedArtifacts = tdarrGeneratedArtifacts
 exports.maintainedToolingFiles = maintainedToolingFiles
 exports.sourceFilesBelow = sourceFilesBelow

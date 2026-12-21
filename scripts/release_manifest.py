@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -59,11 +60,19 @@ def _file_entry(root: str, rel: str, path: str) -> dict[str, str]:
     }
 
 
-def write_manifest(version: str, snapshot_path: str, root: str, *, generated_by: str = GENERATED_BY) -> None:
+HELPER_ROOT = re.compile(r'FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/[0-9A-Za-z][0-9A-Za-z._-]*')
+
+
+def write_manifest(version: str, snapshot_path: str, root: str, *, generated_by: str = GENERATED_BY,
+                   helper_root: str | None = None) -> None:
+    # A tuple release names the helper root it was proven with; it never follows a later HELPER_VERSION.
+    if helper_root is not None and not HELPER_ROOT.fullmatch(helper_root):
+        fail(f'invalid helper root {helper_root!r}')
     files = [_file_entry(root, rel, path) for rel, path in _iter_snapshot_files(root)]
     files.sort(key=lambda entry: entry['path'])
     manifest = {
         **_snapshot_metadata(version, snapshot_path, generated_by),
+        **({'helperRoot': helper_root} if helper_root is not None else {}),
         'files': files,
     }
     with open(os.path.join(root, MANIFEST_NAME), 'w', encoding='utf-8') as handle:
@@ -126,6 +135,9 @@ def validate_manifest(manifest_path: str, version: str, root: str, expected_root
     for key, value in _snapshot_metadata(version, expected_root, generated_by).items():
         if manifest.get(key) != value:
             fail(f'release manifest {key} mismatch: got {manifest.get(key)!r}, expected {value!r}')
+    if 'helperRoot' in manifest and not (isinstance(manifest['helperRoot'], str)
+                                         and HELPER_ROOT.fullmatch(manifest['helperRoot'])):
+        fail('release manifest helperRoot is invalid')
 
     entries = manifest.get('files')
     if not isinstance(entries, list) or not entries:
@@ -161,6 +173,7 @@ def main(argv: list[str] | None = None) -> None:
     write_parser.add_argument('version')
     write_parser.add_argument('snapshot_path')
     write_parser.add_argument('root')
+    write_parser.add_argument('--helper-root')
 
     validate_parser = subparsers.add_parser('validate')
     validate_parser.add_argument('manifest_path')
@@ -171,7 +184,7 @@ def main(argv: list[str] | None = None) -> None:
 
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     if args.command == 'write':
-        write_manifest(args.version, args.snapshot_path, args.root)
+        write_manifest(args.version, args.snapshot_path, args.root, helper_root=args.helper_root)
     else:
         validate_manifest(args.manifest_path, args.version, args.root, args.expected_root, args.tracked)
 

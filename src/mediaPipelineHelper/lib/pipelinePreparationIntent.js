@@ -1,16 +1,17 @@
 "use strict";
 
 const path = require("node:path");
-const { confirmFileDigest, sameFileGeneration, retainedReceipt, writePrivateReceipt } = require("./mediaEvidenceFiles");
-const { requirePreparationEvidence } = require("./pipelinePreparationEvidence");
-const { inspectStreams } = require("./mediaSourceProbe");
-const { decoderIdentity } = require("./mediaEvidenceTools");
+const { confirmFileDigest, sameFileGeneration, sameEvidence, retainedReceipt, writePrivateReceipt } = require("./media/evidence/mediaEvidenceFiles");
+const { PREPARATION_INTENT_SCHEMA, requirePreparationEvidence } = require("./pipeline/pipelinePreparationEvidence");
+const { inspectStreams } = require("./media/evidence/mediaSourceProbe");
+const { decoderIdentity } = require("./media/evidence/mediaEvidenceTools");
 const { planPreparation } = require("./pipelinePreparation");
-const { mediaTools } = require("./mediaTools");
+const { mediaTools } = require("./media/evidence/mediaTools");
 const { pipelineSettings } = require("./pipelineSettings");
 const { bindSubtitleExtractions } = require("./pipelineSubtitleEvidence");
+const { verifyPreparationInWorker } = require("./pipelinePreparationWorker");
 
-function retainPreparationIntent(args, settings, directory) {
+async function retainPreparationIntent(args, settings, directory) {
   const contract = { originalId: args.originalLibraryFile._id, preparedId: args.inputFileObj._id };
   const proof = requirePreparationEvidence(args, contract), mapping = args.variables.mediaPipelinePreparation;
   const actual = args.variables.mediaPipelinePreparationPlan;
@@ -29,18 +30,27 @@ function retainPreparationIntent(args, settings, directory) {
   const original = { _id: contract.originalId, container: path.extname(contract.originalId).slice(1),
     ffProbeData: { streams: inspectStreams(contract.originalId, (prober.native || prober).executable) } };
   const plan = planPreparation(original, original._id, settings);
-  if (JSON.stringify(actual.subtitles) !== JSON.stringify(bindSubtitleExtractions(plan.subtitleTargets, actual.extractionFailed))) {
+  if (!sameEvidence(actual.subtitles, bindSubtitleExtractions(plan.subtitleTargets, actual.extractionFailed))) {
     throw Error("Preparation subtitle bindings differ from their executed inventory");
   }
   if (JSON.stringify(plan.retainedStreamIndices) !== JSON.stringify(mapping.streams.map(stream => stream.sourceIndex))) {
     throw Error("Prepared streams differ from the admitted cleanup policy");
   }
+  // The only comparison of this hop, in its own worker; later stages admit its receipt instead of re-reading it.
+  const carriers = await verifyPreparationInWorker({ originalFile: contract.originalId, preparedFile: contract.preparedId,
+    directory, ffmpegPath: mediaTools(args).ffmpeg, ffprobePath: mediaTools(args).ffprobe,
+    clock: retainedReceipt(proof), mapping, actual }, {
+    onProgress: () => args.jobLog("Preparation comparison is still running; original remains unchanged.") });
+  if (carriers.status !== "pass") throw Error(`Preparation comparison held: ${carriers.errors.slice(0, 3).join("; ")}`);
+  if (JSON.stringify(carriers.decoder) !== JSON.stringify(proof.decoder) || JSON.stringify(carriers.prober) !== JSON.stringify(proof.prober)) {
+    throw Error("Preparation tools changed during its comparison");
+  }
   if ([...proof.inputs, sourceInput].some(input => !sameFileGeneration(input.identity, confirmFileDigest(input.file, input.identity)))) {
     throw Error("Preparation changed before intent retention");
   }
   const receipt = writePrivateReceipt(directory, "media-preparation-intent", {
-    schema: "media-preparation-intent.v1", scope: "admitted-policy-and-preparation", status: "pass",
-    originalId: contract.originalId, preparedId: contract.preparedId, settings, actual,
+    schema: PREPARATION_INTENT_SCHEMA, scope: "admitted-policy-and-preparation", status: "pass",
+    originalId: contract.originalId, preparedId: contract.preparedId, settings, actual, carriers: retainedReceipt(carriers),
     mapping, sourceInput, inputs: proof.inputs, evidence: retainedReceipt(proof), decoder: proof.decoder, prober: proof.prober });
   args.variables.mediaPipelinePreparationIntent = receipt;
   return receipt;

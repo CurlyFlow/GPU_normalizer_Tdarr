@@ -3,6 +3,7 @@ import signal
 import sys
 import time
 
+import runtime_domains  # noqa: F401  (domain folders onto the import path)
 from paired_apply_plumbing import DirectMuxFdPlumbing, PairedApplyFifoSet
 from paired_apply_processes import PairedApplyProcessSupervisor
 from paired_apply_topologies import PairedApplyTopologyExecutor

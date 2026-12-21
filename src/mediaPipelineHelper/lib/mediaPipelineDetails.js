@@ -47,6 +47,6 @@ const detailsForInputDefaults = (inputDefaults) => ({
 });
 
 // Tdarr loads the flattened installed closure; source tools inject the data.
-const details = () => detailsForInputDefaults(require("./audioInputDefaults").inputDefaults);
+const details = () => detailsForInputDefaults(require("./audio/audioInputDefaults").inputDefaults);
 
 module.exports = { details, detailsForInputDefaults };

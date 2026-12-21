@@ -7,6 +7,7 @@ sys.dont_write_bytecode = True
 
 import time
 
+import runtime_domains  # noqa: F401  (domain folders onto the import path)
 from cuda_buffers import allocate_runtime_buffers, free_runtime_buffers
 from cuda_driver import chk
 from cuda_kernel_manifest import load_cuda_kernel_set

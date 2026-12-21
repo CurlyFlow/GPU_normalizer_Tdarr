@@ -1,6 +1,7 @@
 """Bounded private JSON files. Callers own namespace leases and business authority."""
 
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -70,14 +71,30 @@ def _unique_fields(pairs):
     return value
 
 
-def _read_private(path):
+def _read_private_raw(path):
     path = _canonical_path(path)
     with _private_stream(path, os.O_RDONLY) as (stream, before):
         data = stream.read(before.st_size + 1)
         _stable(path, stream.fileno(), before)
         if len(data) != before.st_size:
             raise ValueError('Private state payload changed')
-        return json.loads(data, object_pairs_hook=_unique_fields), _generation(before)
+        return path, data, before
+
+
+def _read_private(path):
+    _path, data, before = _read_private_raw(path)
+    return json.loads(data, object_pairs_hook=_unique_fields), _generation(before)
+
+
+def private_json_observation(path):
+    """Read private JSON and its content binding from one stable descriptor observation."""
+    canonical, data, before = _read_private_raw(path)
+    if not data:
+        raise ValueError('Complete regular-file acceptance identity is required')
+    value = json.loads(data, object_pairs_hook=_unique_fields)
+    stamp = ':'.join(str(getattr(before, field)) for field in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns'))
+    return value, {'file': str(canonical), 'identity': {
+        'stamp': stamp, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}}
 
 
 def private_json(path, *, missing_ok=False):

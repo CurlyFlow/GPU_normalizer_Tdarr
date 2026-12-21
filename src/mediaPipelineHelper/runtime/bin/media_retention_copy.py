@@ -7,7 +7,7 @@ import stat
 from media_history_store import canonical_root
 from media_private_state import private_json, retain_private
 from media_package_transaction import move_exclusive, sync_directory
-from media_file_observation import path_identity, regular_file_descriptor, regular_file_observation
+from media_file_observation import path_identity, regular_file_observation, same_generation
 
 
 def private_child(root, name):
@@ -55,10 +55,13 @@ def retained_copy_identity(record, source, target, expected):
 
 
 def copy_candidate(source, target, record, expected, assert_owner, checkpoint=lambda _: None):
+    """The work cache may have moved the candidate since admission: it is admitted by its bytes,
+    then copied through a descriptor bound to exactly that observation."""
     source, target, record = map(Path, (source, target, record))
     pending = target.with_suffix(target.suffix + '.pending')
     assert_owner()
-    if list(path_identity(source)) != expected:
+    observed = list(path_identity(source))
+    if not same_generation(expected, observed):
         raise ValueError('Admitted candidate changed before transport')
     if record.exists():
         identity = retained_copy_identity(record, source, target, expected)
@@ -79,11 +82,10 @@ def copy_candidate(source, target, record, expected, assert_owner, checkpoint=la
                 raise PermissionError('Exact copy ownership is required before discarding partial work')
             pending.unlink()
             sync_directory(pending.parent)
-        with regular_file_observation(source, expected[:7]) as chunks:
-            write_candidate_chunks(chunks, pending, expected[4], checkpoint)
-        # Settle the copy first, then pin the same generation through pending
+        # The source stays pinned to the admitted observation through the pending
         # readback. Both source and promoted bytes are rehashed for the receipt.
-        with regular_file_descriptor(source, expected[:7]):
+        with regular_file_observation(source, observed[:7]) as chunks:
+            write_candidate_chunks(chunks, pending, expected[4], checkpoint)
             actual = list(path_identity(pending))
         if actual[4] != expected[4] or actual[7] != expected[7]:
             raise ValueError('Candidate transport changed complete bytes')
@@ -93,7 +95,7 @@ def copy_candidate(source, target, record, expected, assert_owner, checkpoint=la
         checkpoint('copy-promoted')
     actual = list(path_identity(target))
     if (actual[4] != expected[4] or actual[7] != expected[7]
-            or list(path_identity(source)) != expected):
+            or not same_generation(expected, path_identity(source))):
         raise ValueError('Promoted candidate is not the admitted complete copy')
     retain_private(record, {'source': str(source), 'expected': expected,
                             'target': str(target), 'identity': actual})

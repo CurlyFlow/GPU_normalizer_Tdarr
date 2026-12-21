@@ -4,7 +4,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { inputDefaults } = require("../src/gpuNormalizeAudio/lib/audioInputDefaults");
+const { inputDefaults } = require("../src/gpuNormalizeAudio/lib/audio/audioInputDefaults");
 
 const repoRoot = path.resolve(__dirname, "..");
 const picturesDir = path.join(repoRoot, "pictures");
@@ -156,7 +156,7 @@ function loadFreshDetails(modulePath) {
 function computeUiHashes(versionOverride = null) {
   const readmeText = fs.readFileSync(path.join(repoRoot, "README.md"), "utf8");
   const releaseVersion = versionOverride || parseReleaseVersion(readmeText);
-  const audioDetails = loadFreshDetails(path.join(repoRoot, "src/gpuNormalizeAudio/lib/pluginDetails.js"));
+  const audioDetails = loadFreshDetails(path.join(repoRoot, "src/gpuNormalizeAudio/lib/plugin/pluginDetails.js"));
   const helperDetails = loadFreshDetails(path.join(repoRoot, "src/mediaPipelineHelper/lib/mediaPipelineDetails.js"));
   return {
     releaseVersion,

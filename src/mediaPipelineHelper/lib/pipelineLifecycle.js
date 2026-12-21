@@ -1,6 +1,6 @@
 "use strict";
 
-const { initializePluginInputs } = require("./pluginBootstrap");
+const { initializePluginInputs } = require("./plugin/pluginBootstrap");
 const { createMediaRuntime } = require("./pipelineMediaRuntime");
 const { prepareMedia } = require("./pipelinePreparation");
 const { processVideo } = require("./pipelineVideo");
@@ -9,8 +9,8 @@ const { notifyPublishedPackage } = require("./pipelineImport");
 const { runResourceTask } = require("./concurrencyLock");
 const { rejectInput } = require("./inputRejection");
 const { checkInputSize, pruneBelowMinimumCompanion } = require("./inputSize");
-const { prepareContract, finishContract, holdUnprovenFinishedCheckpoint } = require("./pipelineContract");
-const { mediaTools } = require("./mediaTools");
+const { prepareContract, finishContract, holdUnprovenFinishedCheckpoint } = require("./pipeline/pipelineContract");
+const { mediaTools } = require("./media/evidence/mediaTools");
 const { rejectInferiorPublication } = require("./pipelineQualityRejection");
 const { recordProcessingDecision } = require("./pipelineDecisionAudit");
 const { pipelineSettings } = require("./pipelineSettings");
@@ -28,7 +28,10 @@ function pipelineContext(args, context, dependencies) {
   const settings = pipelineSettings(inputs);
   const runtime = dependencies.runtime || createMediaRuntime(context.pluginRoot, mediaTools(args));
   const working = { ...args, inputs, variables: { ...args.variables, removeFromTdarr: false } };
-  const runPhase = dependencies.runPhase || ((resource, task) => runResourceTask(working, resource, task));
+  // Admitted once per job at the first phase: prepared copy + audio output, then audio output
+  // + finished MP4. Companion embedding and a retimed audio transport each add one full-size
+  // copy, but both are decided later (Media finish video plan, normalizer plan); not reserved.
+  const runPhase = dependencies.runPhase || ((resource, task) => runResourceTask(working, resource, task, { cacheCopies: 2 }));
   return { working, settings, runtime, runPhase, publish: dependencies.publish || publishPackage };
 }
 
@@ -65,6 +68,7 @@ async function preparePipeline(args, context, dependencies = {}) {
   delete working.variables.mediaPipeline;
   delete working.variables.mediaPipelineAudio;
   delete working.variables.mediaPipelineAudioIntent;
+  delete working.variables.mediaPipelineAudioHop;
   delete working.variables.mediaPipelineIntegrity;
   delete working.variables.mediaPipelineReplacement;
   delete working.variables.gpuNormalizeAudioRejection;
@@ -156,6 +160,8 @@ async function finishPipeline(args, context, dependencies = {}) {
   if (finishContract(working)) return await finishRejection(phase);
   if (working.variables.mediaPipeline.state === "prepared") {
     working.inputFileObj = await runPhase("cpu", () => runtime.probe(working.inputFileObj._id, working.inputFileObj));
+    // Proves prepared -> audio and releases the prepared copy before the video step.
+    await runPhase("cpu", () => runtime.verifyAudioHop(working, settings));
     working.inputFileObj = await processVideo(working, settings, runtime, runPhase);
     await runPhase("cpu", () => runtime.verifyFinish(working, settings));
     await runPhase("cpu", () => (dependencies.audit || recordProcessingDecision)(working, "beforeReplace"));

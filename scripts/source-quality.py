@@ -8,7 +8,7 @@ import sys
 
 
 MAX_LINES = int(os.environ.get('SOURCE_QUALITY_MAX_LINES', '1000'))
-MAX_COMPLEXITY = int(os.environ.get('SOURCE_QUALITY_MAX_COMPLEXITY', '50'))
+MAX_COMPLEXITY = int(os.environ.get('SOURCE_QUALITY_MAX_COMPLEXITY', '48'))
 TEXT_SUFFIXES = {'.c', '.h', '.cu', '.cuh', '.js', '.mjs', '.cjs', '.py', '.sh'}
 
 

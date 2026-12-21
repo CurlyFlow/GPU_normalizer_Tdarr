@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const path = require("node:path");
-const { stereoReferenceRecipe } = require("./mediaAudioReferenceRecipe");
+const { stereoReferenceRecipe } = require("./media/audio/mediaAudioReferenceRecipe");
 const { niceCommand } = require("./common");
 const { renderShellCommand } = require("./commandRenderer");
 

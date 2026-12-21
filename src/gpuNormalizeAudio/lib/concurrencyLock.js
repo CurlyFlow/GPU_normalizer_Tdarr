@@ -2,33 +2,21 @@
 
 const fs = require("fs");
 const path = require("path");
-const { spawnSync } = require("child_process");
 const { intNum } = require("./common");
+const { admitCacheSpace, tryKernelLock } = require("./cacheSpace");
 const { sleep } = require("./shell");
-const { inputDefaults } = require("./audioInputDefaults");
+const { inputDefaults } = require("./audio/audioInputDefaults");
 
 function tryAcquireSlot(args, base, slot, maxConcurrent, resource) {
   const file = `${base}.slot${slot}.flock`;
-  const descriptor = fs.openSync(file, fs.constants.O_CREAT | fs.constants.O_RDWR | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, 0o600);
-  let acquired = false;
+  const descriptor = tryKernelLock(file);
+  if (descriptor === null) return null;
   try {
-    const stat = fs.fstatSync(descriptor);
-    if (!stat.isFile() || stat.nlink !== 1) throw new Error("GPU normalize lock must be a regular non-linked file");
-    // flock belongs to the shared open-file description. The helper exits, but
-    // this process's descriptor keeps the kernel lock until close or process exit.
-    const result = spawnSync(String(process.env.PYTHON || "python3"), [
-      path.join(__dirname, "../runtime/bin/gpu_job_lock.py"),
-    ], { stdio: ["ignore", "ignore", "pipe", descriptor], timeout: 5000, maxBuffer: 4096 });
-    if (result.error || result.signal) throw new Error("GPU normalize kernel lock helper failed");
-    if (result.status === 75) return null;
-    if (result.status !== 0) throw new Error("GPU normalize kernel lock is unavailable");
-    const current = fs.lstatSync(file);
-    if (current.dev !== stat.dev || current.ino !== stat.ino) throw new Error("GPU normalize lock path changed during acquisition");
     fs.ftruncateSync(descriptor, 0);
     fs.writeFileSync(descriptor, JSON.stringify({ pid: process.pid, slot, maxConcurrent, acquiredAt: new Date().toISOString() }) + "\n");
-    acquired = true;
-  } finally {
-    if (!acquired) fs.closeSync(descriptor);
+  } catch (err) {
+    fs.closeSync(descriptor);
+    throw err;
   }
   try {
     args.jobLog(`Acquired ${resource} slot ${slot}/${maxConcurrent}`);
@@ -84,8 +72,10 @@ async function acquireConcurrencyLock(args, lockFileInput, maxConcurrentInput, r
   }
 }
 
-async function runResourceTask(args, resource, task) {
+async function runResourceTask(args, resource, task, { cacheCopies = 1 } = {}) {
   if (!["cpu", "gpu", "nvenc"].includes(resource)) throw new Error("Unknown processing resource");
+  // Cache space is admitted once per job, before any processing slot is held.
+  await admitCacheSpace(args, cacheCopies);
   const cpu = resource === "cpu";
   const nvenc = resource === "nvenc";
   const base = cpu

@@ -7,7 +7,7 @@ import stat
 from media_private_state import private_json
 from media_original_retention import same_retained_generation
 from media_package_transaction import move_exclusive, sync_directory
-from media_file_observation import path_identity
+from media_file_observation import path_identity, same_generation
 
 
 def restart_from_original(authority, paths, admitted):
@@ -46,7 +46,8 @@ def restart_from_original(authority, paths, admitted):
     if original.exists() and retained.exists() and is_original(original):
         raise ValueError('Original location is ambiguous; automatic cleanup refused')
     candidate = Path(admitted['scope']['candidate'])
-    if candidate.exists() and list(path_identity(candidate)) != admitted['expected']['candidate']:
+    # The candidate lives in the work cache, which may have moved it: its bytes decide.
+    if candidate.exists() and not same_generation(admitted['expected']['candidate'], path_identity(candidate)):
         raise ValueError('Changed candidate is not owned restart work')
     if destination.exists() and not (destination == original and is_original(original)):
         journal = private_json(paths['journal'])

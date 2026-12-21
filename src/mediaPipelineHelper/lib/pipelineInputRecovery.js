@@ -1,7 +1,7 @@
 "use strict";
 
 const path = require("node:path");
-const { pushMp4MetadataTagsArgs } = require("./outputAudioSpecs");
+const { pushMp4MetadataTagsArgs } = require("./output/outputAudioSpecs");
 
 class UnrecoverableInputError extends Error {
   constructor(evidence) {

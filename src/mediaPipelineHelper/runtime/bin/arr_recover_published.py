@@ -117,5 +117,9 @@ if __name__ == '__main__':
         print(json.dumps(recover_request(json.loads(payload))))
     except Exception as error:
         # API errors and filesystem exceptions can contain private paths or credentials.
-        print(json.dumps({'error': type(error).__name__, 'imported': False}))
+        report = {'error': type(error).__name__, 'imported': False}
+        if isinstance(getattr(error, 'code', None), int) and isinstance(getattr(error, 'url', None), str):
+            # HTTP status and endpoint path only: the query and headers may carry credentials.
+            report.update(status=error.code, endpoint=urlsplit(error.url).path)
+        print(json.dumps(report))
         sys.exit(1)

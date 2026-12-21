@@ -4,18 +4,18 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
-const { inspectStreams, inspectMedia } = require("./mediaSourceProbe");
-const { verifyMappedAudioClocks, equivalentHevcExtradata } = require("./mediaClockVerification");
-const { probeAudioTimeline } = require("./mediaNativeAudioClock");
-const { planAacPreservation, encodeClockPlan } = require("./audioClockPlan");
-const { snapshotCarrier, runPreservingCarrier } = require("./mediaTransportCarrier");
-const { audioPresentation, storedAudioPresentation, comparePreservedWindows, compareStageAudioWindows } = require("./mediaAudioWindow");
-const { fileDigest, confirmFileDigest } = require("./mediaEvidenceFiles");
-const { framehash } = require("./mediaFrameEvidence");
-const { comparePacketPayloads, copiedVideoShift } = require("./mediaClockEvidence");
-const { verifyMetadataCarriers, verifyStreamMetadata, verifyCopiedStreamProperties } = require("./mediaMetadataEvidence");
-const { verifyChapterCarrier } = require("./mediaChapterCarrier");
-const { isTextSubtitleStream, verifyTextSubtitleSemantic } = require("./mediaSubtitleEvidence");
+const { inspectStreams, inspectMedia } = require("./media/evidence/mediaSourceProbe");
+const { verifyMappedAudioClocks, equivalentHevcExtradata } = require("./media/clock/mediaClockVerification");
+const { probeAudioTimeline } = require("./media/audio/mediaNativeAudioClock");
+const { planAacPreservation, encodeClockPlan } = require("./audio/audioClockPlan");
+const { snapshotCarrier, runPreservingCarrier } = require("./media/container/mediaTransportCarrier");
+const { audioPresentation, storedAudioPresentation, comparePreservedWindows, compareStageAudioWindows } = require("./media/audio/mediaAudioWindow");
+const { fileDigest, confirmFileDigest, sameFileGeneration } = require("./media/evidence/mediaEvidenceFiles");
+const { framehash } = require("./media/evidence/mediaFrameEvidence");
+const { comparePacketPayloads, copiedVideoShift } = require("./media/clock/mediaClockEvidence");
+const { verifyMetadataCarriers, verifyStreamMetadata, verifyCopiedStreamProperties } = require("./media/evidence/mediaMetadataEvidence");
+const { verifyChapterCarrier } = require("./media/container/mediaChapterCarrier");
+const { isTextSubtitleStream, verifyTextSubtitleSemantic } = require("./media/evidence/mediaSubtitleEvidence");
 
 function verifyPreservedPayloads(source, template, output, sourceStreams, templateStreams, tools, directory) {
   const actual = inspectStreams(output, tools.ffprobe), audio = sourceStreams.filter(stream => stream.type === "audio");
@@ -73,8 +73,8 @@ function repairVideoAudio(request, sourceStreams, templateStreams, offset, direc
   const payloads = verifyPreservedPayloads(request.sourceFile, request.candidateFile, output, sourceStreams, templateStreams, tools, directory);
   const metadata = verifyMetadataCarriers(inspectMedia(request.candidateFile, tools.ffprobe), inspectMedia(output, tools.ffprobe),
     { numerator: "0", denominator: "1" });
-  assert.deepEqual(fileDigest(plan), planIdentity, "Preservation plan changed");
-  assert.deepEqual(confirmFileDigest(output, outputIdentity), outputIdentity, "Merged output changed during verification");
+  assert.ok(sameFileGeneration(planIdentity, fileDigest(plan)), "Preservation plan changed");
+  assert.ok(sameFileGeneration(outputIdentity, confirmFileDigest(output, outputIdentity)), "Merged output changed during verification");
   return { output, windows, transport: { operation: "preserved", output: { file: output, identity: outputIdentity },
     carrier, plan: { file: plan, identity: planIdentity }, plans, windows,
     payloads, metadata, index: outputPresentation.index } };

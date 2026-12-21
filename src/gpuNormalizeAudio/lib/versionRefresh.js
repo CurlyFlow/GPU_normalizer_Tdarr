@@ -6,10 +6,10 @@ const { randomUUID } = require("node:crypto");
 const { logProfileStage, q } = require("./common");
 const { renderShellCommand } = require("./commandRenderer");
 const { runResourceTask } = require("./concurrencyLock");
-const { isRegeneratedChapterCarrier } = require("./audioChannelHelpers");
-const { isOutOfDurationMp4Chapter } = require("./mediaIsoCarriers");
-const { mediaTools } = require("./mediaTools");
-const { inspectMedia } = require("./mediaSourceProbe");
+const { isRegeneratedChapterCarrier } = require("./audio/audioChannelHelpers");
+const { isOutOfDurationMp4Chapter } = require("./media/container/mediaIsoCarriers");
+const { mediaTools } = require("./media/evidence/mediaTools");
+const { inspectMedia } = require("./media/evidence/mediaSourceProbe");
 const {
   installedNormalizerVersion,
   isMovieContainer,
@@ -17,7 +17,7 @@ const {
   pushMp4CleanSubtitleArgs,
   pushMp4MetadataTagsArgs,
   pushPreservedVideoTimescaleArgs,
-} = require("./outputAudioSpecs");
+} = require("./output/outputAudioSpecs");
 
 const PCE_REPAIR_LAYOUTS = new Map([
   [5, "5.0"],

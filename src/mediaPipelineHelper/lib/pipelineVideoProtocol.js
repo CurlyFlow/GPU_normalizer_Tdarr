@@ -2,10 +2,10 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { validateNativePcmPair } = require("./mediaPcmEvidence");
-const { validateFragmentCoverage } = require("./mediaFragmentIndex");
-const { validateDeclaredWindow } = require("./mediaAudioWindow");
-const { encodeClockPlan } = require("./audioClockPlan");
+const { validateNativePcmPair } = require("./media/evidence/mediaPcmEvidence");
+const { validateFragmentCoverage } = require("./media/container/mediaFragmentIndex");
+const { validateDeclaredWindow } = require("./media/audio/mediaAudioWindow");
+const { encodeClockPlan } = require("./audio/audioClockPlan");
 const assert = require("node:assert/strict");
 
 const SCHEMA = "media-video-stage.v1";

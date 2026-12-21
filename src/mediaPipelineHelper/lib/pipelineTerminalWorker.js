@@ -1,7 +1,7 @@
 "use strict";
 
 const path = require("node:path");
-const { runOwnedJsonProcess } = require("./mediaVerificationProcess");
+const { runOwnedJsonProcess } = require("./media/evidence/mediaVerificationProcess");
 const { sizeBounds } = require("./inputSize");
 
 function terminalFailure(output) {

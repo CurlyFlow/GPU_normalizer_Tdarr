@@ -3,9 +3,10 @@
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
-const { fileDigest, sameFileGeneration } = require("./mediaEvidenceFiles");
-const { inspectStreams } = require("./mediaSourceProbe");
-const { subtitleCues } = require("./mediaSubtitleEvidence");
+const { fileDigest, sameFileGeneration } = require("./media/evidence/mediaEvidenceFiles");
+const { inspectStreams } = require("./media/evidence/mediaSourceProbe");
+const { subtitleCues } = require("./media/evidence/mediaSubtitleEvidence");
+const { MP4_CONVERTIBLE_SUBTITLE_CODECS } = require("./output/outputAudioSpecs");
 
 function subtitleIdentity(file) {
   const stat = fs.lstatSync(file);
@@ -14,7 +15,7 @@ function subtitleIdentity(file) {
 }
 
 // FFmpeg's SRT demuxer folds exact duplicate cues on read, so a companion is compared
-// as the text it stores, against the source decoded by the same subrip encoder.
+// as the text it stores, against the source (SubRip or ASS) decoded by the same subrip encoder.
 // Every cue, empty or duplicated, with its markup and millisecond timing must match.
 function verifySubripCompanion(sourceFile, sourceIndex, companionFile, ffmpeg) {
   const run = spawnSync(ffmpeg, ["-hide_banner", "-v", "error", "-nostdin", "-xerror", "-copyts", "-i", sourceFile,
@@ -37,7 +38,7 @@ function verifySubtitleExtractions(request, preparation, tools) {
   if (!Array.isArray(records) || records.length > 256) throw Error("Missing subtitle extraction inventory");
   return records.map(record => {
     const source = preparation.source.ffProbeData.streams.find(stream => stream.index === record.sourceIndex);
-    if (source?.codec_type !== "subtitle" || source.codec_name !== "subrip"
+    if (source?.codec_type !== "subtitle" || !MP4_CONVERTIBLE_SUBTITLE_CODECS.has(source.codec_name)
         || !sameFileGeneration(record.identity, subtitleIdentity(record.file))) throw Error("Subtitle extraction generation changed");
     const streams = inspectStreams(record.file, tools.ffprobe);
     if (streams.length !== 1 || streams[0].codec_type !== "subtitle" || streams[0].codec_name !== "subrip") {

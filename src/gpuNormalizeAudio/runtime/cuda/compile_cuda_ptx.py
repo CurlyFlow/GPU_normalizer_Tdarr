@@ -6,6 +6,7 @@ from pathlib import Path
 
 RUNTIME_BIN = Path(__file__).resolve().parents[1] / 'bin'
 sys.path.insert(0, str(RUNTIME_BIN))
+import runtime_domains  # noqa: E402,F401  (domain folders onto the import path)
 
 from cuda_abi_validation import read_cuda_source_with_local_includes, validate_cuda_kernel_abi
 

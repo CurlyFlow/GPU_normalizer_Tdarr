@@ -2,12 +2,12 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { runVerificationProcess, serveVerificationWorker } = require("./mediaVerificationProcess");
-const { decoderIdentity } = require("./mediaEvidenceTools");
-const { fileDigest, fileDigestAsync, confirmFileDigestAsync } = require("./mediaEvidenceFiles");
+const { runVerificationProcess, serveVerificationWorker } = require("./media/evidence/mediaVerificationProcess");
+const { decoderIdentity } = require("./media/evidence/mediaEvidenceTools");
+const { fileDigest, fileDigestAsync, confirmFileDigestAsync, sameFileGeneration } = require("./media/evidence/mediaEvidenceFiles");
 const { verifyVideoStage } = require("./pipelineVideoEvidence");
-const { moduleEvidence } = require("./mediaReferenceProof");
-const { finishProducer } = require("./mediaStageProducer");
+const { moduleEvidence } = require("./media/audio/mediaReferenceProof");
+const { finishProducer } = require("./media/evidence/mediaStageProducer");
 const { SCHEMA, SCOPE, validateVideoRequest, validateVideoReceipt } = require("./pipelineVideoProtocol");
 
 async function verifyRequest(request) {
@@ -29,7 +29,7 @@ async function verifyRequest(request) {
   const postUnique = [...new Set([...postArtifacts.map(artifact => artifact.file), ...inputs.map(input => input.file)])];
   const postMap = new Map(await Promise.all(postUnique.map(async file => [file, await confirmFileDigestAsync(file, expectedPost.get(file))])));
   postArtifacts.forEach((artifact) => {
-    if (JSON.stringify(postMap.get(artifact.file)) !== JSON.stringify(artifact.identity)) proof.errors.push("Video transport generation changed");
+    if (!sameFileGeneration(artifact.identity, postMap.get(artifact.file))) proof.errors.push("Video transport generation changed");
   });
   if (proof.transport?.carrier.installed) {
     const installedNow = fileDigest(proof.transport.carrier.installed.file);
@@ -39,7 +39,7 @@ async function verifyRequest(request) {
     }
   }
   inputs.forEach((input) => {
-    if (JSON.stringify(postMap.get(input.file)) !== JSON.stringify(input.identity)) {
+    if (!sameFileGeneration(input.identity, postMap.get(input.file))) {
       proof.errors.push("Video stage input changed during verification");
     }
   });

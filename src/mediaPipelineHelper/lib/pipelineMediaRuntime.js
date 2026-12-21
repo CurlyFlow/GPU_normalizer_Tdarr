@@ -7,20 +7,20 @@ const { spawn } = require("node:child_process");
 const { ownProcessLifetime } = require("./ownedProcessLifetime");
 const { runTerminalWorker } = require("./pipelineTerminalWorker");
 const { processingContext } = require("./pipelineDecisionAudit");
-const { mediaTools } = require("./mediaTools");
-const { verifyPreparationEvidence } = require("./pipelinePreparationEvidence");
+const { mediaTools } = require("./media/evidence/mediaTools");
+const { verifyPreparationEvidence } = require("./pipeline/pipelinePreparationEvidence");
 const { retainPreparationIntent } = require("./pipelinePreparationIntent");
-const { verifySubtitleExtractions } = require("./pipelineSubtitleEvidence");
 const { verifyVideoInWorker } = require("./pipelineVideoWorker");
-const { verifyMediaSanity } = require("./mediaSanityProbe");
-const { verifyFinish } = require("./pipelineFinish");
-const { retainedReceipt } = require("./mediaEvidenceFiles");
-const { inspectMedia } = require("./mediaSourceProbe");
+const { verifyMediaSanity } = require("./media/evidence/mediaSanityProbe");
+const { verifyAudioHop, verifyFinish } = require("./pipelineFinish");
+const { retainedReceipt } = require("./media/evidence/mediaEvidenceFiles");
+const { inspectMedia } = require("./media/evidence/mediaSourceProbe");
+const { cleanLogText } = require("./common");
 const {
   buildMp4LeadingChapterMetadata,
   ensureMp4Av1DoviBoxes,
   wireMp4ChapterMetadataInput,
-} = require("./mediaIsoCarriers");
+} = require("./media/container/mediaIsoCarriers");
 
 function probeFailure(message, code, mediaProbe) {
   return Object.assign(new Error(message), { code, mediaProbe });
@@ -133,13 +133,40 @@ async function probeWorkingFile(file, previous, ffprobe = "ffprobe") {
     meta: { ...previous.meta, Directory: path.dirname(file) } };
 }
 
-function requireCliSuccess(result, cancelled, label) {
+const CLI_CAPTURE_CHARS = 16384;
+const CLI_DIAGNOSTIC_LINES = 3;
+const CLI_DIAGNOSTIC_CHARS = 300;
+
+// Tdarr's CLI hands tool output only to config.jobLog. Keep a bounded tail for the
+// failure message; forward to the job report only with logFullCliOutput.
+function cliOutputCapture(args) {
+  let text = "";
+  return {
+    jobLog(chunk) {
+      if (args.logFullCliOutput) args.jobLog(chunk);
+      text = `${text}\n${String(chunk).slice(-CLI_CAPTURE_CHARS)}`.slice(-CLI_CAPTURE_CHARS);
+    },
+    // The CLI result's own log is the fallback when nothing reached jobLog.
+    diagnostic(resultLog) {
+      const source = text.trim() || (Array.isArray(resultLog) ? resultLog.slice(-64).join("").slice(-CLI_CAPTURE_CHARS) : "");
+      const lines = cleanLogText(privateDiagnostic(args, source).replace(/\r/g, "\n")).split("\n")
+        .map(line => line.replace(/[\u0000-\u001f\u007f]+/g, " ").trim()).filter(Boolean);
+      const tail = lines.slice(-CLI_DIAGNOSTIC_LINES).join(" | ");
+      return tail.length > CLI_DIAGNOSTIC_CHARS ? `...${tail.slice(3 - CLI_DIAGNOSTIC_CHARS)}` : tail;
+    },
+  };
+}
+
+function requireCliSuccess(result, cancelled, label, output) {
   if (cancelled || result.cliExitCode === null) {
     const error = new Error("Media processing cancelled");
     error.code = "PIPELINE_CANCELLED";
     throw error;
   }
-  if (result.cliExitCode !== 0) throw new Error(`${label} failed; original package retained`);
+  if (result.cliExitCode !== 0) {
+    const detail = [`exit ${result.cliExitCode}`, output?.diagnostic(result.errorLogFull)].filter(Boolean).join(": ");
+    throw new Error(`${label} failed (${detail}); original package retained`);
+  }
 }
 
 function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
@@ -150,18 +177,13 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
   return {
     probe: (file, previous) => probeWorkingFile(file, previous, tools.ffprobe),
     readableInput,
+    verifyAudioHop: (args, settings) => verifyAudioHop(args, settings, getPluginWorkDir(args), tools),
     verifyFinish: (args, settings) => verifyFinish(args, settings, getPluginWorkDir(args), tools),
     async verifyPreparation(args, settings) {
       try {
         const directory = getPluginWorkDir(args);
         const proof = await verifyPreparationEvidence(args, directory);
-        const intent = retainPreparationIntent(args, settings, directory);
-        const sourceStreams = inspectMedia(args.originalLibraryFile._id, tools.ffprobe).streams;
-        verifySubtitleExtractions(
-          { originalFile: args.originalLibraryFile._id },
-          { intent, source: { ffProbeData: { streams: sourceStreams } } },
-          tools,
-        );
+        await retainPreparationIntent(args, settings, directory);
         return proof;
       } catch (error) {
         error.code = "MEDIA_PREPARATION_HELD";
@@ -207,13 +229,14 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
     async extractSubtitle(args, stream, target) {
       const temporary = path.join(path.dirname(target), `.subtitle-${randomUUID()}.srt`);
       try {
+        const cliOutput = cliOutputCapture(args);
         const cli = new CLI({ cli: mediaTools(args).ffmpeg,
           spawnArgs: ["-nostdin", "-n", "-copyts", "-i", args.inputFileObj._id, "-map", stream, "-c:s", "srt", temporary],
-          spawnOpts: {}, jobLog: args.logFullCliOutput ? args.jobLog : () => {},
+          spawnOpts: {}, jobLog: cliOutput.jobLog,
           outputFilePath: temporary, inputFileObj: args.inputFileObj,
           logFullCliOutput: args.logFullCliOutput, updateWorker: args.updateWorker, args });
         const result = await cli.runCli();
-        requireCliSuccess(result, cli.cancelled, "Subtitle extraction");
+        requireCliSuccess(result, cli.cancelled, "Subtitle extraction", cliOutput);
         await fs.link(temporary, target);
       } finally {
         await fs.rm(temporary, { force: true });
@@ -240,12 +263,13 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
       try {
         const spawnArgs = ["-nostdin", "-n", ...execInputs, ...execOutputs, output, ...extraOutputs];
         args.jobLog(label);
+        const cliOutput = cliOutputCapture(args);
         const cli = new CLI({ cli: activeTools.ffmpeg, spawnArgs, spawnOpts: {},
-          jobLog: args.logFullCliOutput ? args.jobLog : () => {}, outputFilePath: output,
+          jobLog: cliOutput.jobLog, outputFilePath: output,
           inputFileObj: args.inputFileObj, logFullCliOutput: args.logFullCliOutput,
           updateWorker: args.updateWorker, args });
         const result = await cli.runCli();
-        requireCliSuccess(result, cli.cancelled, label);
+        requireCliSuccess(result, cli.cancelled, label, cliOutput);
         if (sourceMedia) ensureMp4Av1DoviBoxes(sourceMedia.streams, output);
       } finally {
         if (chapterMetaPath) await fs.rm(chapterMetaPath, { force: true });

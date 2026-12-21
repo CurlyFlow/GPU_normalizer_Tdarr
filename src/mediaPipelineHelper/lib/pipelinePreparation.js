@@ -3,16 +3,16 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { recoverInput } = require("./pipelineInputRecovery");
-const { bindPreparationMap } = require("./pipelinePreparationMap");
+const { bindPreparationMap } = require("./pipeline/pipelinePreparationMap");
 const { bindSubtitleExtractions } = require("./pipelineSubtitleEvidence");
-const { subtitleCues, visibleCues } = require("./mediaSubtitleEvidence");
+const { subtitleCues, visibleCues } = require("./media/evidence/mediaSubtitleEvidence");
 const {
   MP4_CONVERTIBLE_SUBTITLE_CODECS,
   pushChapterCarrierExclusions,
   pushMp4ConvertibleSubtitleArgs,
   pushMp4MetadataTagsArgs,
-} = require("./outputAudioSpecs");
-const { isRegeneratedChapterCarrier } = require("./audioChannelHelpers");
+} = require("./output/outputAudioSpecs");
+const { isRegeneratedChapterCarrier } = require("./audio/audioChannelHelpers");
 const {
   coarseAudioStartShift,
   pushCanonicalMp4StreamLanguageArgs,
@@ -31,12 +31,14 @@ function hasUnwantedLanguage(stream, languages) {
   return typeof language === "string" && !languages.includes(language.toLowerCase());
 }
 
-function extractionTarget(original, stream) {
+// Streams that share language and kind stay apart: the first keeps the plain name,
+// later ones carry their ordinal before the language, where Plex and Arr still read it.
+function extractionTarget(original, stream, ordinal = 1) {
   const language = String(stream.tags?.language || "");
   if (!/^[a-zA-Z0-9-]*$/.test(language)) throw new Error("Subtitle language cannot form a safe companion name");
   const kind = stream.disposition?.hearing_impaired ? ".sdh" : (stream.disposition?.forced ? ".forced" : "");
   const extension = path.extname(original);
-  return `${original.slice(0, -extension.length)}.${language}${kind}.srt`;
+  return `${original.slice(0, -extension.length)}${ordinal > 1 ? `.${ordinal}` : ""}.${language}${kind}.srt`;
 }
 
 const MP4_COPYABLE_VIDEO = new Set(["hevc", "h264", "mpeg4", "av1", "vp9", "mpeg2video"]);
@@ -84,12 +86,15 @@ function planPreparation(file, original, settings, exists = fs.existsSync) {
     && !settings.removeSubtitleCodecs.includes(s.codec_name)
     && !hasUnwantedLanguage(s, settings.keepLanguages)
     && !(settings.removeCommentary && isDescriptive(s, settings.removeSdh)));
-  const extractable = subtitles.filter((s) => s.codec_name === "subrip");
-  const targets = new Map();
+  // Every text stream MP4 would carry as mov_text gets a companion, so overlap has a home.
+  const extractable = subtitles.filter((s) => MP4_CONVERTIBLE_SUBTITLE_CODECS.has(s.codec_name));
+  const targets = new Map(), ordinals = new Map();
   for (const stream of extractable) {
     if (isDescriptive(stream, false)) continue;
-    const target = extractionTarget(original, stream);
-    if (!targets.has(target)) targets.set(target, stream.index);
+    const plain = extractionTarget(original, stream);
+    const ordinal = (ordinals.get(plain) || 0) + 1;
+    ordinals.set(plain, ordinal);
+    targets.set(extractionTarget(original, stream, ordinal), stream.index);
   }
   const companionOnly = [...targets].filter(([target]) => exists(target) && companionOverlaps(target)).map(([, index]) => index);
   const audio = streams.filter((s) => s.codec_type === "audio");

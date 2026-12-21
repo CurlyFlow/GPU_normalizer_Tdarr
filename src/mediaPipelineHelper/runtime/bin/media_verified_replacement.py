@@ -5,7 +5,7 @@ from pathlib import Path
 
 from media_flow_authority import FlowAuthority
 from media_private_state import private_json
-from media_integrity_admission import admit_finish, file_binding, read_binding, require_retained_finish
+from media_integrity_admission import admit_finish, file_binding, read_binding, require_retained_finish, same_binding
 from media_original_retention import replace_retaining_original, reserve_original, same_retained_generation
 from media_retention_copy import copy_candidate, private_child, retained_copy_identity
 from media_retention_publication import verify_retention_history, verify_publication_generation
@@ -38,7 +38,7 @@ def replace_verified(authority, scope, binding, checkpoint=lambda _: None, *, pr
     if paths['acceptance'].exists():
         admitted = private_json(paths['acceptance'])
         if (admitted.get('schema') != 'media-admitted-finish.v1'
-                or admitted.get('scope') != scope or admitted.get('binding') != binding
+                or admitted.get('scope') != scope or not same_binding(admitted.get('binding'), binding)
                 or admitted.get('processingAudit') != processing_audit):
             raise ValueError('Replacement differs from its immutable acceptance')
         require_retained_finish(admitted)

@@ -2,9 +2,9 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { pushChapterCarrierExclusions, pushMp4CleanSubtitleArgs, pushMp4ConvertibleSubtitleArgs } = require("./outputAudioSpecs");
-const { movieHeaderTimescale } = require("./movieTimescale");
-const { isRegeneratedChapterCarrier } = require("./audioChannelHelpers");
+const { pushChapterCarrierExclusions, pushMp4CleanSubtitleArgs, pushMp4ConvertibleSubtitleArgs } = require("./output/outputAudioSpecs");
+const { movieHeaderTimescale } = require("./output/movieTimescale");
+const { isRegeneratedChapterCarrier } = require("./audio/audioChannelHelpers");
 const {
   coarseAudioStartShift,
   isPlexDirectVideoCodec,

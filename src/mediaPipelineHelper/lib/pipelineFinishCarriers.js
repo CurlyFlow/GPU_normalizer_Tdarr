@@ -1,14 +1,14 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { inspectMedia } = require("./mediaSourceProbe");
-const { framehash } = require("./mediaFrameEvidence");
-const { copiedVideoShift } = require("./mediaClockEvidence");
-const { isMkvToMp4Promotion, verifyMetadataCarriers, verifyPreparedMediaCarriers, verifyStreamMetadata, verifyCopiedStreamProperties } = require("./mediaMetadataEvidence");
-const { verifyChapterCarrier } = require("./mediaChapterCarrier");
-const { isTextSubtitleStream, prewarmCanonicalSubtitles, verifyTextSubtitleSemantic } = require("./mediaSubtitleEvidence");
+const { inspectMedia } = require("./media/evidence/mediaSourceProbe");
+const { framehash } = require("./media/evidence/mediaFrameEvidence");
+const { copiedVideoShift } = require("./media/clock/mediaClockEvidence");
+const { isMkvToMp4Promotion, verifyMetadataCarriers, verifyPreparedMediaCarriers, verifyStreamMetadata, verifyCopiedStreamProperties } = require("./media/evidence/mediaMetadataEvidence");
+const { verifyChapterCarrier } = require("./media/container/mediaChapterCarrier");
+const { isTextSubtitleStream, prewarmCanonicalSubtitles, verifyTextSubtitleSemantic } = require("./media/evidence/mediaSubtitleEvidence");
 const { verifySubtitleExtractions } = require("./pipelineSubtitleEvidence");
-const { isMovieContainer, outputAudioDispositions } = require("./outputAudioSpecs");
+const { isMovieContainer, outputAudioDispositions } = require("./output/outputAudioSpecs");
 
 function packetCopy(sourceFile, candidateFile, source, candidate, offset, tools, directory) {
   if (source.codec_type !== candidate.codec_type || source.codec_name !== candidate.codec_name) throw Error("Retained auxiliary stream codec changed");
@@ -17,7 +17,9 @@ function packetCopy(sourceFile, candidateFile, source, candidate, offset, tools,
   if (shift.numerator * BigInt(offset.denominator) !== BigInt(offset.numerator) * shift.denominator) throw Error("Auxiliary presentation clock changed");
 }
 
-function preparationCarriers(request, chain, tools, directory, subtitleCache) {
+// Each hop is compared once, by the stage that first sees both of its files.
+// Media prepare: original -> prepared copy, retained in the preparation intent.
+function preparationCarriers(request, chain, tools, directory, subtitleCache = new Map()) {
   const source = inspectMedia(request.originalFile, tools.ffprobe), candidate = inspectMedia(request.preparedFile, tools.ffprobe);
   const offset = chain.preparation.clock.common_offset;
   const { metadata, pairs } = verifyPreparedMediaCarriers(source, candidate, chain.preparation.intent.mapping.streams, offset);
@@ -42,7 +44,8 @@ function preparationCarriers(request, chain, tools, directory, subtitleCache) {
   return { metadata, copies, extractions };
 }
 
-function audioCarriers(request, chain, tools, directory, subtitleCache) {
+// Media finish, before the video step: prepared copy -> audio output.
+function audioCarriers(request, chain, tools, directory, subtitleCache = new Map()) {
   const source = inspectMedia(request.preparedFile, tools.ffprobe), candidate = inspectMedia(request.audioFile, tools.ffprobe);
   const offset = chain.audio.clock?.common_offset || { numerator: "0", denominator: "1" };
   const metadata = verifyMetadataCarriers(source, candidate, offset);
@@ -78,18 +81,15 @@ function audioCarriers(request, chain, tools, directory, subtitleCache) {
   return { metadata, copies: before.length, primaryAudio: maps.filter(map => !map.stereo).length, generatedStereo: maps.filter(map => map.stereo).length };
 }
 
-function verifyFinishCarriers(request, chain, tools, directory) {
-  const subtitleCache = new Map();
-  const preparation = preparationCarriers(request, chain, tools, directory, subtitleCache);
-  const audio = audioCarriers(request, chain, tools, directory, subtitleCache);
-  const videos = chain.videos.map(receipt => {
+// Media finish, after the video step: the audio -> candidate hop of each video stage.
+function videoCarriers(receipts, tools) {
+  return receipts.map(receipt => {
     const before = inspectMedia(receipt.request.sourceFile, tools.ffprobe);
     const after = inspectMedia(receipt.output.file, tools.ffprobe);
     return verifyMetadataCarriers(before, after, receipt.commonOffset, {
       containerPromotion: isMkvToMp4Promotion(before, after),
     });
   });
-  return { status: "pass", preparation, audio, videos };
 }
 
-module.exports = { verifyFinishCarriers };
+module.exports = { preparationCarriers, audioCarriers, videoCarriers };

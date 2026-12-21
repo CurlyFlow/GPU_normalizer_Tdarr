@@ -5,13 +5,13 @@ const {
   sourceChannelLayout,
   shouldEncodeCopiedAudioForMp4,
   streamSummary,
-} = require("./audioChannelHelpers");
+} = require("./audio/audioChannelHelpers");
 const {
   sortAudioPlansByLanguage,
-} = require("./audioLanguageOrder");
+} = require("./audio/audioLanguageOrder");
 const {
   createAudioSelection,
-} = require("./audioSelection");
+} = require("./audio/audioSelection");
 const {
   intNum,
   langTag,
@@ -19,7 +19,7 @@ const {
   q,
   sampleBytes,
 } = require("./common");
-const { inputDefaults } = require("./audioInputDefaults");
+const { inputDefaults } = require("./audio/audioInputDefaults");
 
 function buildAudioPlanPaths({
   workDir,

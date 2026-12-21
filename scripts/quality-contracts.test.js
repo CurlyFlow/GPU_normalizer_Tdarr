@@ -17,7 +17,7 @@ test("private operators, media evidence and docs stay outside public Git", () =>
   const paths = ["private/mediaPipelineHelper/fixture.js", "tools/private-fixture.mjs", "docs/private-fixture.md",
     "work/private-media-fixture.mkv", "work/rollout/private-fixture.json", ".agents/private-fixture.json"];
   const result = spawnSync("git", ["check-ignore", "--", ...paths],
-    { cwd: repoRoot, encoding: "utf8", timeout: 10000 });
+    { cwd: repoRoot, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.stdout.trim().split("\n"), paths);
 });
@@ -25,7 +25,7 @@ test("private operators, media evidence and docs stay outside public Git", () =>
 test("release privacy scan does not skip binary artifacts", () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "privacy-contract-"));
   const options = {
-    cwd: repoRoot, encoding: "utf8", timeout: 10000,
+    cwd: repoRoot, encoding: "utf8",
     env: { ...process.env, PRIVACY_ENV_FILE: path.join(temporary, ".env.fixture"), PRIVACY_EXTRA_TERMS: "" },
   };
   try {
@@ -42,13 +42,40 @@ test("release privacy scan does not skip binary artifacts", () => {
   }
 });
 
+test("a source listing made while a build runs leaves compiler output in flight out", () => {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "source-listing-contract-"));
+  const list = () => spawnSync("python3", ["scripts/release_snapshot_policy.py", "list-source", temporary, "plugin"],
+    { cwd: repoRoot, encoding: "utf8" });
+  try {
+    fs.mkdirSync(path.join(temporary, "runtime/bin"), { recursive: true });
+    fs.writeFileSync(path.join(temporary, "index.js"), "");
+    fs.writeFileSync(path.join(temporary, "runtime/bin/aac_encode_mt"), "");
+    const settled = list();
+    assert.equal(settled.status, 0, settled.stderr);
+    // runtime_artifacts.temp_path_for: a sibling mkstemp name of a generated artifact.
+    fs.writeFileSync(path.join(temporary, "runtime/bin/.aac_encode_mt.hwqc2ocd"), "");
+    const building = list();
+    assert.equal(building.status, 0, building.stderr);
+    assert.equal(building.stdout, settled.stdout);
+    for (const foreign of ["runtime/bin/.aac_encode_mt.bad", "runtime/bin/.notes.hwqc2ocd", ".aac_encode_mt.hwqc2ocd"]) {
+      fs.writeFileSync(path.join(temporary, foreign), "");
+      const refused = list();
+      assert.equal(refused.status, 1, foreign);
+      assert.match(refused.stderr, /outside release managed-file policy/);
+      fs.rmSync(path.join(temporary, foreign));
+    }
+  } finally {
+    fs.rmSync(temporary, { recursive: true, force: true });
+  }
+});
+
 test("release privacy scan blocks full release names and redacts local env terms", () => {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "privacy-env-contract-"));
   const scanDir = path.join(temporary, "payload");
   const envFile = path.join(temporary, ".env.fixture");
   const payload = path.join(scanDir, "sample.txt");
   const runScan = (env) => spawnSync("python3", ["scripts/release_snapshot_policy.py", "scan", scanDir],
-    { cwd: repoRoot, encoding: "utf8", timeout: 10000, env });
+    { cwd: repoRoot, encoding: "utf8", env });
   try {
     fs.mkdirSync(scanDir, { recursive: true });
     fs.writeFileSync(envFile, "PRIVACY_EXTRA_TERMS=secretLocalHostFixture\n");
@@ -72,7 +99,7 @@ test("release manifest producer stays pinned at the public validation boundary",
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.writeFileSync(path.join(root, "index.js"), "module.exports = {};\n");
   const run = (...args) => spawnSync("python3", ["-B", ...args], {
-    cwd: repoRoot, encoding: "utf8", timeout: 10000,
+    cwd: repoRoot, encoding: "utf8",
   });
   const location = "fixture/1.2.3";
   const manifestPath = path.join(root, "release-manifest.json");
@@ -89,6 +116,41 @@ test("release manifest producer stays pinned at the public validation boundary",
   assert.match(rejected.stderr, /generatedBy mismatch/);
 });
 
+test("a tuple release manifest names its proven helper root and refuses any other shape", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "release-manifest-helper-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(root, "index.js"), "module.exports = {};\n");
+  const run = (...args) => spawnSync("python3", ["-B", ...args], { cwd: repoRoot, encoding: "utf8" });
+  const manifestPath = path.join(root, "release-manifest.json");
+  const helper = "FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/0.1.0";
+  const write = run("scripts/release_manifest.py", "write", "1.2.3", "fixture/1.2.3", root, "--helper-root", helper);
+  assert.equal(write.status, 0, write.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(manifestPath, "utf8")).helperRoot, helper);
+  const validate = () => run("scripts/validate-release-manifest", manifestPath, "1.2.3", root, "fixture/1.2.3", "0");
+  assert.equal(validate().status, 0);
+  for (const invalid of ["../escape", `${helper}/..`, 7]) {
+    fs.writeFileSync(manifestPath, JSON.stringify({ ...JSON.parse(fs.readFileSync(manifestPath, "utf8")), helperRoot: invalid }));
+    assert.match(validate().stderr, /helperRoot is invalid/);
+  }
+  const refused = run("scripts/release_manifest.py", "write", "1.2.3", "fixture/1.2.3", root, "--helper-root", "../x");
+  assert.notEqual(refused.status, 0);
+});
+
+test("owner registry gate refuses unowned, missing and doubly owned sources", () => {
+  const { SCHEMA, ownerFindings } = require("./owner-coverage.cjs");
+  const registry = (domains) => ({ schema: SCHEMA, domains });
+  const files = ["src/a.js", "src/b.js"];
+  assert.deepEqual(ownerFindings(registry({ core: { purpose: "core", files } }), files), []);
+  assert.deepEqual(ownerFindings(registry({ core: { purpose: "core", files: ["src/a.js"] } }), files),
+    ["owners: src/b.js has no owner domain"]);
+  assert.deepEqual(ownerFindings(registry({ core: { purpose: "core", files: [...files, "src/gone.js"] } }), files),
+    ["owners: src/gone.js is registered but not a maintained source on disk"]);
+  assert.deepEqual(ownerFindings(registry({ a: { purpose: "a", files }, b: { purpose: "b", files: ["src/b.js"] } }), files),
+    ["owners: src/b.js is owned by a and b"]);
+  assert.match(ownerFindings({ domains: {} }, files)[0], /schema/);
+  assert.match(ownerFindings(registry({ Bad: { purpose: "", files } }), files)[0], /needs a purpose and files/);
+});
+
 test("source lint rejects unresolved context fields and permits real Node globals", () => {
   const eslint = path.join(repoRoot, "node_modules/eslint/bin/eslint.js");
   for (const [input, expected] of [
@@ -96,7 +158,7 @@ test("source lint rejects unresolved context fields and permits real Node global
     ["module.exports = () => clearTimeout(setTimeout(() => {}, 1));", 0],
   ]) {
     const result = spawnSync(process.execPath, [eslint, "--stdin", "--stdin-filename", "src/gpuNormalizeAudio/lib/lintFixture.js"],
-      { cwd: repoRoot, input, encoding: "utf8", timeout: 10000 });
+      { cwd: repoRoot, input, encoding: "utf8" });
     assert.equal(result.status, expected, result.stdout + result.stderr);
     if (expected) assert.match(result.stdout, /no-undef/);
   }
@@ -110,7 +172,7 @@ test("maintained ESM lint rejects unresolved names and permits Node builtins", (
       ["export const value = new URL('file:///'); clearTimeout(setTimeout(() => {}, 1));", 0],
     ]) {
       const result = spawnSync(process.execPath, [eslint, "--stdin", "--stdin-filename", file],
-        { cwd: repoRoot, input, encoding: "utf8", timeout: 10000 });
+        { cwd: repoRoot, input, encoding: "utf8" });
       assert.equal(result.status, expected, `${file}: ${result.stdout}${result.stderr}`);
       if (expected) assert.match(result.stdout, /no-undef/);
     }
@@ -129,6 +191,32 @@ function ownersOf(root, extension, pattern) {
     .filter((file) => pattern.test(fs.readFileSync(file, "utf8")))
     .map((file) => path.relative(root, file));
 }
+
+// A stopwatch inside a test measures how busy the machine is. Whether something hangs is
+// decided once, by the gate's limit per task; only an expiry that is itself under test stays.
+test("tests carry no process stopwatch of their own", () => {
+  const script = /\btimeout:\s*(\d[\d_]*)/g;
+  const python = /(?:subprocess\.\w+\((?:[^()]|\([^()]*\))*?|\.(?:communicate|wait|join)\(\s*)timeout=(\d+)/g;
+  const below = (root, extension, deep) => (deep ? filesBelow(path.join(repoRoot, root), extension)
+    : fs.existsSync(path.join(repoRoot, root)) ? fs.readdirSync(path.join(repoRoot, root)).filter((name) => name.endsWith(extension))
+      .map((name) => path.join(repoRoot, root, name)) : []);
+  const offenders = [];
+  // Test folders only: other tests make and remove scratch folders below work/ while this runs.
+  for (const [root, extension, deep, isTest, limit, unit] of [
+    ["scripts", ".js", false, /\.test\.js$/, script, 1], ["scripts", ".cjs", false, /\.test\.cjs$/, script, 1],
+    ["tools", ".mjs", false, /\.test\.mjs$/, script, 1], ["work", ".mjs", false, /\.test\.mjs$/, script, 1],
+    ["work/tdarr.d", ".mjs", true, /test_[^/]+\.mjs$/, script, 1], ["work/tdarr.d", ".py", true, /test_[^/]+\.py$/, python, 1000],
+    ["work", ".py", false, /test_[^/]+\.py$/, python, 1000],
+  ]) {
+    for (const file of below(root, extension, deep)) {
+      if (!isTest.test(file)) continue;
+      for (const match of fs.readFileSync(file, "utf8").matchAll(limit)) {
+        if (Number(match[1].replaceAll("_", "")) * unit > 200) offenders.push(`${path.relative(repoRoot, file)}: timeout ${match[1]}`);
+      }
+    }
+  }
+  assert.deepEqual(offenders, []);
+});
 
 test("every checked JavaScript tree is acyclic", () => {
   const candidates = [
@@ -173,18 +261,18 @@ test("local runtime policies and exact helpers have one owner", { skip: !fs.exis
   const jsRoot = path.join(sourceRoot, "lib");
   const pyRoot = path.join(sourceRoot, "runtime/bin");
   const cudaRoot = path.join(sourceRoot, "runtime");
-  assert.deepEqual(ownersOf(jsRoot, ".js", /LOUDNORM_GPU_ORIGINAL_STATS_AFTER_CPU/), ["splitStatsPolicy.js"]);
-  assert.deepEqual(ownersOf(jsRoot, ".js", /LOUDNORM_GPU_FIRST_PASS_ORIGINAL_ONLY/), ["pluginConfig.js"]);
+  assert.deepEqual(ownersOf(jsRoot, ".js", /LOUDNORM_GPU_ORIGINAL_STATS_AFTER_CPU/), ["split/splitStatsPolicy.js"]);
+  assert.deepEqual(ownersOf(jsRoot, ".js", /LOUDNORM_GPU_FIRST_PASS_ORIGINAL_ONLY/), ["plugin/pluginConfig.js"]);
   assert.deepEqual(ownersOf(jsRoot, ".js", /^function intNum\(/m), ["common.js"]);
   assert.deepEqual(ownersOf(jsRoot, ".js", /^function niceCommand\(/m), ["common.js"]);
-  assert.deepEqual(ownersOf(pyRoot, ".py", /^def copy_device_array\(/m), ["cuda_driver.py"]);
-  assert.deepEqual(ownersOf(cudaRoot, ".py", /^def read_cuda_source_with_local_includes\(/m), ["bin/cuda_abi_validation.py"]);
+  assert.deepEqual(ownersOf(pyRoot, ".py", /^def copy_device_array\(/m), ["gpu/cuda_driver.py"]);
+  assert.deepEqual(ownersOf(cudaRoot, ".py", /^def read_cuda_source_with_local_includes\(/m), ["bin/gpu/cuda_abi_validation.py"]);
 });
 
 test("local paired apply, feedback, and config boundaries stay structured", { skip: !fs.existsSync(sourceRoot) }, () => {
-  const paired = fs.readFileSync(path.join(sourceRoot, "lib/pairedApplyConfig.js"), "utf8");
-  const feedback = fs.readFileSync(path.join(sourceRoot, "runtime/bin/feedback_modes.py"), "utf8");
-  const runtimeConfig = fs.readFileSync(path.join(sourceRoot, "runtime/bin/runtime_config.py"), "utf8");
+  const paired = fs.readFileSync(path.join(sourceRoot, "lib/paired/pairedApplyConfig.js"), "utf8");
+  const feedback = fs.readFileSync(path.join(sourceRoot, "runtime/bin/feedback/feedback_modes.py"), "utf8");
+  const runtimeConfig = fs.readFileSync(path.join(sourceRoot, "runtime/bin/config/runtime_config.py"), "utf8");
   assert.doesNotMatch(paired, /pairStereoFallbackApply[A-Z]/);
   assert.match(feedback, /class FeedbackLaunchPlan:/);
   assert.match(feedback, /class FeedbackApplyMode\(Enum\):/);
@@ -223,7 +311,7 @@ test("dependency owner rules reject reverse imports but allow shared policy", { 
         path.join(repoRoot, "node_modules/.bin/depcruise"),
         "src/gpuNormalizeAudio/lib", "--config", path.join(repoRoot, ".dependency-cruiser.cjs"),
         "--output-type", "err",
-      ], { cwd: root, encoding: "utf8", timeout: 15000 });
+      ], { cwd: root, encoding: "utf8" });
       assert.equal(result.error, undefined);
       assert.equal(result.status, violation ? 1 : 0, `${result.stdout}\n${result.stderr}`);
       if (violation) assert.match(`${result.stdout}\n${result.stderr}`, new RegExp(violation));
@@ -241,7 +329,7 @@ test("dependency owner rules reject reverse imports but allow shared policy", { 
     const inspect = () => spawnSync(process.execPath, [
       path.join(repoRoot, "node_modules/.bin/depcruise"),
       "src", "--config", path.join(repoRoot, ".dependency-cruiser.cjs"), "--output-type", "err",
-    ], { cwd: root, encoding: "utf8", timeout: 15000 });
+    ], { cwd: root, encoding: "utf8" });
     const rejected = inspect();
     assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
     assert.match(rejected.stdout + rejected.stderr, /normalizer-must-not-import-helper-policy/);
@@ -257,7 +345,7 @@ test("source size gate checks explicit files and rejects missing inputs", { skip
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "source-size-contract-"));
   const file = path.join(root, "fixture.mjs");
   const run = (...inputs) => spawnSync("python3", [path.join(repoRoot, "scripts/source-quality.py"), ...inputs], {
-    cwd: repoRoot, encoding: "utf8", timeout: 15000,
+    cwd: repoRoot, encoding: "utf8",
     env: { ...process.env, SOURCE_QUALITY_MAX_LINES: "1000" },
   });
   try {

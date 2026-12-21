@@ -1,14 +1,14 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { inspectStreams, inspectMedia } = require("./mediaSourceProbe");
-const { framehash } = require("./mediaFrameEvidence");
-const { copiedVideoShift, transformedPacketShift } = require("./mediaClockEvidence");
-const { promotedVideoPackets } = require("./mediaVideoPresentation");
-const { verifyMappedAudioClocks, equivalentHevcExtradata, createEvidenceCache, prewarmClockEvidence } = require("./mediaClockVerification");
-const { verifyCopiedAudio } = require("./mediaCopiedAudio");
-const { fileDigest } = require("./mediaEvidenceFiles");
-const { canonicalSideDataList, isMkvToMp4Promotion, verifyMetadataCarriers } = require("./mediaMetadataEvidence");
+const { inspectStreams, inspectMedia } = require("./media/evidence/mediaSourceProbe");
+const { framehash } = require("./media/evidence/mediaFrameEvidence");
+const { copiedVideoShift, transformedPacketShift } = require("./media/clock/mediaClockEvidence");
+const { promotedVideoPackets } = require("./media/container/mediaVideoPresentation");
+const { verifyMappedAudioClocks, equivalentHevcExtradata, createEvidenceCache, prewarmClockEvidence } = require("./media/clock/mediaClockVerification");
+const { verifyCopiedAudio } = require("./media/audio/mediaCopiedAudio");
+const { fileDigest } = require("./media/evidence/mediaEvidenceFiles");
+const { canonicalSideDataList, isMkvToMp4Promotion, verifyMetadataCarriers } = require("./media/evidence/mediaMetadataEvidence");
 const { preserveVideoAudio } = require("./pipelineVideoAudio");
 const { isPlexDirectVideoCodec } = require("./mp4ContainerPolicy");
 

@@ -2,7 +2,7 @@
 
 const path = require("node:path");
 const { runTerminalWorker } = require("./pipelineTerminalWorker");
-const { mediaTools } = require("./mediaTools");
+const { mediaTools } = require("./media/evidence/mediaTools");
 const { logArrQueueObservation } = require("./pipelinePublication");
 
 async function rejectInferiorPublication(args) {

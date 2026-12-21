@@ -2,22 +2,23 @@
 
 const assert = require("node:assert/strict");
 const path = require("node:path");
-const { readRetainedReceipt, confirmFileDigest, sameFileGeneration } = require("./mediaEvidenceFiles");
-const { requirePreparationEvidence } = require("./pipelinePreparationEvidence");
-const { bindPreparationMap, sourceClockTickForFile } = require("./pipelinePreparationMap");
+const { readRetainedReceipt, confirmFileDigest, sameFileGeneration, sameEvidence } = require("./media/evidence/mediaEvidenceFiles");
+const { PREPARATION_INTENT_SCHEMA, requirePreparationEvidence } = require("./pipeline/pipelinePreparationEvidence");
+const { bindPreparationMap, sourceClockTickForFile } = require("./pipeline/pipelinePreparationMap");
 const { planPreparation } = require("./pipelinePreparation");
-const { inspectStreams } = require("./mediaSourceProbe");
-const { approveAudioSelectionIntent, audioSelectionInputs, planAudioValueSelection } = require("./audioValueSelection");
-const { validateReceipt } = require("./mediaClockProtocol");
-const { validateValueReceipt, CPU_PLUGIN_SHA256, normalizesAudio } = require("./mediaAudioValueProtocol");
+const { inspectStreams } = require("./media/evidence/mediaSourceProbe");
+const { approveAudioSelectionIntent, audioSelectionInputs, planAudioValueSelection } = require("./audio/audioValueSelection");
+const { validateReceipt } = require("./media/clock/mediaClockProtocol");
+const { validateValueReceipt, CPU_PLUGIN_SHA256, normalizesAudio } = require("./media/audio/mediaAudioValueProtocol");
 const { validateVideoRequest, validateVideoReceipt } = require("./pipelineVideoProtocol");
 const { selectedVideoSidecars } = require("./pipelineVideo");
 const { bindSubtitleExtractions } = require("./pipelineSubtitleEvidence");
-const { requireStageProducer } = require("./mediaStageProducer");
-const { requireAudioTransport } = require("./mediaAudioTransportAdmission");
-const { requireAudioValueBasis } = require("./mediaAudioValueBasis");
-const { validateNormalizedEofContext } = require("./mediaAudioEofContext");
-require("./mediaAudioValueWorker");
+const { requireStageProducer } = require("./media/evidence/mediaStageProducer");
+const { requireAudioTransport } = require("./media/audio/mediaAudioTransportAdmission");
+const { requireAudioValueBasis } = require("./media/audio/mediaAudioValueBasis");
+const { validateNormalizedEofContext } = require("./media/audio/mediaAudioEofContext");
+const { validatePreparationReceipt } = require("./pipelinePreparationWorker");
+require("./media/audio/mediaAudioValueWorker");
 require("./pipelineVideoWorker");
 
 function unchanged(input, digestCache) {
@@ -34,9 +35,28 @@ function stageTools(receipt, tools) {
   assert.deepEqual(receipt.prober, tools.prober, "Finish prober generation differs from stage proof");
 }
 
+// Media prepare compared original -> prepared once in its own worker; finish admits that
+// receipt and its producer, never re-reads the hop.
+function preparationCarriersReceipt(request, intent, tools, digestCache) {
+  if (!intent.carriers) throw Error("Preparation receipt lacks its complete original-to-prepared comparison");
+  const carriers = readRetainedReceipt(intent.carriers);
+  validatePreparationReceipt(carriers, carriers.request);
+  if (carriers.status !== "pass") throw Error("Preparation receipt lacks its complete original-to-prepared comparison");
+  assert.ok(sameEvidence([request.originalFile, request.preparedFile, intent.evidence, intent.mapping, intent.actual],
+    [carriers.request.originalFile, carriers.request.preparedFile, carriers.request.clock, carriers.request.mapping,
+      carriers.request.actual]), "Preparation comparison belongs to another preparation");
+  requireStageProducer(carriers, require.resolve("./pipelinePreparationWorker"));
+  stageTools(carriers, tools);
+  for (const input of intent.inputs) {
+    assert.ok(sameEvidence(input, carriers.inputs.find(item => item.file === input.file)), "Preparation comparison binds different bytes");
+  }
+  carriers.inputs.forEach(item => unchanged(item, digestCache));
+  return carriers;
+}
+
 function preparationChain(request, tools, digestCache) {
   const intent = readRetainedReceipt(request.preparation);
-  if (intent.schema !== "media-preparation-intent.v1" || intent.scope !== "admitted-policy-and-preparation" || intent.status !== "pass"
+  if (intent.schema !== PREPARATION_INTENT_SCHEMA || intent.scope !== "admitted-policy-and-preparation" || intent.status !== "pass"
       || intent.originalId !== request.originalFile || intent.preparedId !== request.preparedFile
       || intent.actual?.sourceId !== intent.mapping?.sourceId || intent.sourceInput?.file !== intent.mapping?.sourceId
       || typeof intent.actual.extractionFailed !== "boolean") {
@@ -45,7 +65,7 @@ function preparationChain(request, tools, digestCache) {
   assert.deepEqual(intent.settings, request.settings, "Finish changed admitted helper policy");
   stageTools(intent, tools);
   const clock = readRetainedReceipt(intent.evidence);
-  requireStageProducer(clock, "./mediaClockWorker");
+  requireStageProducer(clock, require.resolve("./media/clock/mediaClockWorker"));
   stageTools(clock, tools);
   const args = { variables: { mediaPipelinePreparation: intent.mapping, mediaPipelinePreparationEvidence: clock } };
   requirePreparationEvidence(args, { originalId: request.originalFile, preparedId: request.preparedFile });
@@ -56,18 +76,19 @@ function preparationChain(request, tools, digestCache) {
     ffProbeData: { streams: inspectStreams(request.originalFile, tools.ffprobe) } };
   const candidate = { _id: request.preparedFile, ffProbeData: { streams: inspectStreams(request.preparedFile, tools.ffprobe) } };
   const plan = planPreparation(source, request.originalFile, request.settings);
-  assert.deepEqual(intent.actual.subtitles, bindSubtitleExtractions(plan.subtitleTargets, intent.actual.extractionFailed),
+  assert.ok(sameEvidence(intent.actual.subtitles, bindSubtitleExtractions(plan.subtitleTargets, intent.actual.extractionFailed)),
     "Subtitle extraction inventory changed after preparation");
   assert.deepEqual(bindPreparationMap(source, candidate, plan.retainedStreamIndices, request.originalFile), intent.mapping,
     "Finish preparation inventory differs from admitted cleanup");
-  return { intent, clock, source, candidate };
+  const carriers = preparationCarriersReceipt(request, intent, tools, digestCache);
+  return { intent, clock, carriers, source, candidate };
 }
 
 function audioChain(request, tools, preparation, digestCache) {
   const intent = readRetainedReceipt(request.audioIntent);
   if (intent.schema !== "media-audio-intent.v1" || intent.scope !== "executed-audio-policy-and-handoff" || intent.status !== "pass"
       || intent.source?.file !== request.preparedFile || intent.candidate?.file !== request.audioFile) throw Error("Finish lacks executed audio policy");
-  assert.deepEqual(intent.preparation, request.preparation, "Audio outcome belongs to another preparation");
+  assert.ok(sameEvidence(intent.preparation, request.preparation), "Audio outcome belongs to another preparation");
   [intent.source, intent.candidate].forEach(item => unchanged(item, digestCache));
   const args = { inputs: intent.inputs, inputFileObj: { _id: request.preparedFile } };
   assert.deepEqual(audioSelectionInputs(args), intent.inputs, "Noncanonical audio policy");
@@ -84,12 +105,12 @@ function audioChain(request, tools, preparation, digestCache) {
     && (requireCpuValues ? handoff.evidence.length === 2 : [1, 2].includes(handoff.evidence.length));
   if (handoff.schema !== "media-audio-handoff.v2" || handoff.scope !== "configured-selection-and-verified-audio-rename" || handoff.status !== "pass"
       || !validEvidenceLength) throw Error("Incomplete audio rename proof: clock and value receipts required");
-  assert.deepEqual(handoff.source, intent.source);
-  assert.deepEqual(handoff.candidate, intent.candidate);
+  assert.ok(sameEvidence(handoff.source, intent.source), "Audio handoff source differs from the audio outcome");
+  assert.ok(sameEvidence(handoff.candidate, intent.candidate), "Audio handoff candidate differs from the audio outcome");
   const clock = readRetainedReceipt(handoff.evidence[0]);
   const values = handoff.evidence.length === 2 ? readRetainedReceipt(handoff.evidence[1]) : null;
-  requireStageProducer(clock, "./mediaClockWorker");
-  if (values) requireStageProducer(values, "./mediaAudioValueWorker");
+  requireStageProducer(clock, require.resolve("./media/clock/mediaClockWorker"));
+  if (values) requireStageProducer(values, require.resolve("./media/audio/mediaAudioValueWorker"));
   const expectedTick = request.originalFile !== request.preparedFile
     ? sourceClockTickForFile(request.originalFile, tools.ffprobe) : null;
   validateReceipt(clock, { sourceFile: request.preparedFile, candidateFile: handoff.temporary,
@@ -108,7 +129,7 @@ function audioChain(request, tools, preparation, digestCache) {
   for (const proof of values ? [clock, values] : [clock]) {
     stageTools(proof, tools);
     if (proof.inputs.length !== 2 || !sameFileGeneration(proof.inputs.find(input => input.file === request.preparedFile)?.identity, intent.source.identity)
-        || !sameFileGeneration(proof.inputs.find(input => input.file === handoff.temporary)?.identity, intent.candidate.identity, true)) {
+        || !sameFileGeneration(proof.inputs.find(input => input.file === handoff.temporary)?.identity, intent.candidate.identity)) {
       throw Error("Audio proof changed its handoff generation");
     }
   }
@@ -149,19 +170,19 @@ function audioChain(request, tools, preparation, digestCache) {
     });
     if (values) assert.deepEqual(eofContext.valueBasis, values.request.basis, "Finish EOF basis differs from final values");
     else assert.equal(eofContext.valueBasis, null, "Fast-mode finish EOF must not carry an unverified value basis");
-    assert.deepEqual(eofContext.preparation?.evidence, preparation.intent.evidence, "Finish EOF preparation differs");
+    assert.ok(sameEvidence(preparation.intent.evidence, eofContext.preparation?.evidence), "Finish EOF preparation differs");
   }
   return { intent, clock, values, handoff, transport, valueBasis, eofContext };
 }
 
-function videoChain(request, tools, preparation, digestCache) {
+function videoChain(request, tools, intent, digestCache) {
   if (!Array.isArray(request.videos) || request.videos.length < 1 || request.videos.length > 2) throw Error("Missing final video stage coverage");
   const receipts = request.videos.map(readRetainedReceipt);
   let source = request.audioFile;
   receipts.forEach((receipt, index) => {
     validateVideoRequest(receipt.request);
     validateVideoReceipt(receipt, receipt.request);
-    requireStageProducer(receipt, "./pipelineVideoWorker");
+    requireStageProducer(receipt, require.resolve("./pipelineVideoWorker"));
     if (receipt.status !== "pass" || receipt.request.sourceFile !== source
         || (index === 0 && receipt.request.sidecars.length) || (index === 1 && !receipt.request.sidecars.length)) {
       throw Error("Video stage chain is incomplete or reordered");
@@ -171,11 +192,11 @@ function videoChain(request, tools, preparation, digestCache) {
     receipt.inputs.forEach(item => unchanged(item, digestCache));
     if (receipt.reference) unchanged({ file: receipt.reference.file, identity: receipt.reference.identity }, digestCache);
     if (index === 1) assert.deepEqual(receipt.request.sidecars,
-      selectedVideoSidecars(request.originalFile, request.settings.sidecars, preparation.intent.actual), "Companion selection changed");
+      selectedVideoSidecars(request.originalFile, request.settings.sidecars, intent.actual), "Companion selection changed");
     unchanged(receipt.output, digestCache);
     if (receipt.transport) {
-      const { requireCarrierEvidence } = require("./mediaCarrierEvidence");
-      const { encodeClockPlan } = require("./audioClockPlan");
+      const { requireCarrierEvidence } = require("./media/container/mediaCarrierEvidence");
+      const { encodeClockPlan } = require("./audio/audioClockPlan");
       requireCarrierEvidence(receipt.transport.carrier, receipt.transport.plan, receipt.producer, encodeClockPlan(receipt.transport.plans));
     }
     source = receipt.output.file;
@@ -184,11 +205,12 @@ function videoChain(request, tools, preparation, digestCache) {
   return receipts;
 }
 
-function verifyFinishChain(request, tools, digestCache = new Map()) {
+// Before the video step: admit the preparation receipt and the audio stage receipts
+// while the prepared copy still exists.
+function verifyHopChain(request, tools, digestCache = new Map()) {
   const preparation = preparationChain(request, tools, digestCache);
   const audio = audioChain(request, tools, preparation, digestCache);
-  const videos = videoChain(request, tools, preparation, digestCache);
-  return { preparation, audio, videos };
+  return { preparation, audio };
 }
 
-module.exports = { verifyFinishChain };
+module.exports = { verifyHopChain, verifyVideoChain: videoChain };

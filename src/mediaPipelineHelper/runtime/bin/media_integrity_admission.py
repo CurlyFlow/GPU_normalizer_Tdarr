@@ -4,8 +4,8 @@ import hashlib
 from pathlib import Path
 import shutil
 
-from media_private_state import private_json
-from media_file_observation import path_identity, path_metadata, regular_file_observation
+from media_private_state import private_json_observation
+from media_file_observation import path_identity, path_metadata, regular_file_observation, same_generation
 from media_module_closure import javascript_closure
 
 
@@ -29,14 +29,31 @@ def file_binding(file):
     return bound_identity(file)[1]
 
 
+def same_binding(recorded, observed):
+    """One file, one generation: equal bytes, whatever inode the work cache moved it to."""
+    return (all(isinstance(item, dict) and set(item) == {'file', 'identity'} for item in (recorded, observed))
+            and isinstance(recorded['file'], str) and recorded['file'] == observed['file']
+            and same_generation(recorded['identity'], observed['identity']))
+
+
+def bound_in(binding, bindings):
+    return any(same_binding(binding, entry) for entry in bindings)
+
+
+def same_bindings(recorded, observed):
+    return (isinstance(recorded, list) and isinstance(observed, list) and len(recorded) == len(observed)
+            and all(same_binding(left, right) for left, right in zip(recorded, observed)))
+
+
 def read_binding(binding):
     if not isinstance(binding, dict) or set(binding) != {'file', 'identity'}:
         raise ValueError('Exact private acceptance binding is required')
-    if file_binding(binding['file']) != binding:
+    file = binding['file']
+    if not isinstance(file, str) or not Path(file).is_absolute() or str(Path(file)) != file:
+        raise ValueError('Canonical acceptance file is required')
+    value, observed = private_json_observation(file)
+    if not same_binding(binding, observed):
         raise ValueError('Acceptance file generation changed')
-    value = private_json(binding['file'])
-    if file_binding(binding['file']) != binding:
-        raise ValueError('Acceptance file changed while being read')
     return value
 
 
@@ -50,18 +67,24 @@ def producer_inventory(owner):
     for parent in allowed_parents:
         if parent.resolve(strict=True) != parent:
             raise ValueError('Foreign finish producer directory')
-        for file in parent.glob('*.js'):
-            if file.name in inventory:
+        # Library-relative names: lib/ nests domain folders.
+        for file in sorted(parent.rglob('*.js')):
+            name = file.relative_to(parent).as_posix()
+            if name in inventory:
                 raise ValueError('Ambiguous finish producer module')
-            inventory[file.name] = file
+            inventory[name] = file
     return inventory
 
 
 FINISH_WORKER = 'pipelineFinishWorker.js'
+# v2 finish proofs bind each hop by its own receipt; the prepared copy may already be released.
+FINISH_SCHEMA = 'media-finish-integrity.v2'
+# Retained continuations admitted before v2 keep their recorded v1 acceptance.
+RETAINED_FINISH_SCHEMAS = ('media-finish-integrity.v1', FINISH_SCHEMA)
 
 
-def _producer_record(value):
-    if (value.get('schema') != 'media-finish-integrity.v1' or value.get('status') != 'pass'
+def _producer_record(value, schemas=(FINISH_SCHEMA,)):
+    if (value.get('schema') not in schemas or value.get('status') != 'pass'
             or value.get('scope') != 'admitted-original-intended-transformations' or value.get('errors') != []):
         raise ValueError('Complete admitted-original finish acceptance is required')
     producer = value.get('producer')
@@ -80,7 +103,7 @@ def require_recorded_producer(value):
     Later deploys replace that helper, so a retained receipt binds its recorded
     producer inventory instead of today's installed bytes.
     """
-    root, modules = _producer_record(value)
+    root, modules = _producer_record(value, RETAINED_FINISH_SCHEMAS)
     lib = root.parent
     if (not root.is_absolute() or '..' in root.parts or root.name != FINISH_WORKER or lib.name != 'lib'
             or 'mediaPipelineHelper' not in (lib.parent.name, lib.parent.parent.name)):
@@ -107,15 +130,17 @@ def require_producer(value):
     if root != owner / worker:
         raise ValueError('Foreign or missing complete-finish producer')
     inventory = producer_inventory(owner)
+    names = {str(path): name for name, path in inventory.items()}
     found = {}
     for entry in modules:
-        if (not isinstance(entry, list) or len(entry) != 2 or not isinstance(entry[0], str)
-                or not isinstance(entry[1], dict) or Path(entry[0]).name in found):
+        if not isinstance(entry, list) or len(entry) != 2 or not isinstance(entry[0], str) or not isinstance(entry[1], dict):
             raise ValueError('Incomplete finish producer inventory')
         file, identity = entry
-        name = Path(file).name
-        if name not in inventory or file != str(inventory[name]):
+        name = names.get(file)
+        if name is None:
             raise ValueError('Foreign finish producer module')
+        if name in found:
+            raise ValueError('Incomplete finish producer inventory')
         found[name] = identity
 
     def verified_source(name):
@@ -144,7 +169,7 @@ def admitted_generations(inputs, scope):
         if not isinstance(entry, dict) or not isinstance(entry.get('file'), str) or entry['file'] in found:
             raise ValueError('Admitted input generation changed')
         identity, actual = bound_identity(entry['file'])
-        if actual != entry:
+        if not same_binding(entry, actual):
             raise ValueError('Admitted input generation changed')
         found[entry['file']] = identity
     if any(scope[key] not in found for key in ('original', 'candidate')):
@@ -177,7 +202,7 @@ def require_finish_record(value, scope, producer=require_producer):
     stages = [('preparation', request.get('preparation')), ('audio', request.get('audioIntent'))]
     stages.extend(('video', binding) for binding in request['videos'])
     for role, binding in stages:
-        if not isinstance(binding, dict) or binding not in inputs:
+        if not isinstance(binding, dict) or not bound_in(binding, inputs):
             raise ValueError(f'Missing admitted {role} evidence generation')
     return request, inputs, coverage
 
@@ -189,7 +214,7 @@ def require_retained_finish(admitted):
         raise ValueError('Retained finish lacks its original processing context')
     for role in ('original', 'candidate'):
         entries = [item for item in inputs if item['file'] == scope[role]]
-        if entries != [generation_binding(scope[role], admitted['expected'][role])]:
+        if len(entries) != 1 or not same_binding(generation_binding(scope[role], admitted['expected'][role]), entries[0]):
             raise ValueError('Retained finish differs from the admitted media generation')
 
 
@@ -197,18 +222,21 @@ def admit_finish(binding, scope):
     value = read_binding(binding)
     request, inputs, coverage = require_finish_record(value, scope)
     found = admitted_generations(inputs, scope)
-    if any(request.get(key) not in found for key in ('originalFile', 'preparedFile', 'audioFile', 'candidateFile')):
+    if any(request.get(key) not in found for key in ('originalFile', 'audioFile', 'candidateFile')):
         raise ValueError('Incomplete admitted media role coverage')
-    require_preparation_evidence(request, inputs, coverage)
-    require_audio_evidence(request, inputs)
+    hop = audio_hop_receipt(request, inputs)
+    preparation = require_preparation_evidence(request, inputs, coverage, hop['inputs'])
+    require_audio_evidence(request, inputs, hop['inputs'])
+    require_audio_hop(request, inputs, coverage, hop)
     require_video_evidence(request, inputs)
+    require_hop_chain(request, coverage, preparation)
     require_media_tools(value, scope)
     return {'schema': 'media-admitted-finish.v1', 'scope': scope, 'binding': binding,
             'evidence': value, 'expected': {key: found[scope[key]] for key in ('original', 'candidate')}}
 
 
 def stage_receipt(inputs, binding, role, schema):
-    if not isinstance(binding, dict) or binding not in inputs:
+    if not isinstance(binding, dict) or not bound_in(binding, inputs):
         raise ValueError(f'Missing admitted {role} evidence generation')
     proof = read_binding(binding)
     if (not isinstance(proof, dict) or proof.get('receiptPath') != binding['file']
@@ -217,14 +245,60 @@ def stage_receipt(inputs, binding, role, schema):
     return proof
 
 
-def require_audio_evidence(request, inputs):
+HOP_BINDING = ('audioFile', 'audioIntent', 'ffmpegPath', 'ffprobePath', 'originalFile', 'preparation', 'preparedFile',
+               'settings', 'stagingRoot')
+# Receipt bindings among them, taken again by Media finish after the audio hop.
+HOP_RECEIPTS = ('audioIntent', 'preparation')
+
+
+def releases_prepared_copy(request):
+    return request['preparedFile'] not in (request['originalFile'], request['audioFile'])
+
+
+def audio_hop_receipt(request, inputs):
+    """Media finish proved prepared -> audio before the video step, then released the prepared copy."""
+    hop = stage_receipt(inputs, request.get('audioHop'), 'audio hop', 'media-finish-hop.v1')
+    hop_request, hop_inputs = hop.get('request'), hop.get('inputs')
+    if (hop.get('scope') != 'admitted-preparation-and-prepared-to-audio' or not isinstance(hop_request, dict)
+            or any(not same_binding(hop_request.get(key), request.get(key)) if key in HOP_RECEIPTS
+                   else hop_request.get(key) != request.get(key) for key in HOP_BINDING)
+            or not isinstance(hop_inputs, list) or not 1 <= len(hop_inputs) <= 4096):
+        raise ValueError('Audio hop evidence differs from admitted media')
+    return hop
+
+
+def require_audio_hop(request, inputs, coverage, hop):
+    released = releases_prepared_copy(request)
+    if any(not bound_in(entry, inputs) for entry in hop['inputs'] if not (released and entry.get('file') == request['preparedFile'])):
+        raise ValueError('Audio hop evidence differs from admitted generations')
+    if released and any(entry['file'] == request['preparedFile'] for entry in inputs):
+        raise ValueError('Released prepared copy is still bound as finish input')
+    hop_coverage = hop.get('coverage') or {}
+    if hop_coverage.get('status') != 'pass' or coverage.get('audio') != hop_coverage.get('audio'):
+        raise ValueError('Audio hop coverage differs from admitted finish')
+
+
+def require_hop_chain(request, coverage, preparation):
+    # The final receipt names, per hop, the receipt that proved it; nothing is re-read.
+    expected = [
+        {'from': request['originalFile'], 'to': request['preparedFile'],
+         'receipts': [request['preparation'], preparation['carriers']], 'status': 'pass'},
+        {'from': request['preparedFile'], 'to': request['audioFile'], 'receipts': [request['audioHop']], 'status': 'pass'},
+        {'from': request['audioFile'], 'to': request['candidateFile'], 'receipts': request['videos'], 'status': 'pass'},
+    ]
+    if coverage.get('hops') != expected:
+        raise ValueError('Incomplete admitted finish hop chain')
+
+
+def require_audio_evidence(request, inputs, hop_inputs):
     def receipt(binding, schema):
         return stage_receipt(inputs, binding, 'audio', schema)
 
     intent = receipt(request.get('audioIntent'), 'media-audio-intent.v1')
-    if (intent.get('preparation') != request['preparation']
-            or any(intent.get(role) not in inputs or intent[role]['file'] != request[key]
-                   for role, key in (('source', 'preparedFile'), ('candidate', 'audioFile')))):
+    # The prepared source generation is bound by the audio hop receipt; the output stays a finish input.
+    if (not same_binding(intent.get('preparation'), request['preparation'])
+            or any(not isinstance(intent.get(role), dict) or not bound_in(intent[role], bound) or intent[role]['file'] != request[key]
+                   for role, key, bound in (('source', 'preparedFile', hop_inputs), ('candidate', 'audioFile', inputs)))):
         raise ValueError('Audio evidence differs from admitted media')
     if request['preparedFile'] == request['audioFile']:
         if intent.get('handoff') is not None:
@@ -234,7 +308,7 @@ def require_audio_evidence(request, inputs):
     evidence = handoff.get('evidence')
     require_cpu_values = request.get('settings', {}).get('verifyAudioWithCpuOracle', True)
     valid_len = isinstance(evidence, list) and (len(evidence) == 2 if require_cpu_values else len(evidence) in (1, 2))
-    if (handoff.get('source') != intent['source'] or handoff.get('candidate') != intent['candidate']
+    if (not same_binding(handoff.get('source'), intent['source']) or not same_binding(handoff.get('candidate'), intent['candidate'])
             or not valid_len):
         raise ValueError('Incomplete renamed audio evidence')
     clock = receipt(evidence[0], 'media-clock-verification.v3')
@@ -249,11 +323,10 @@ def require_audio_evidence(request, inputs):
                 or proof.get('candidateFile') != handoff['temporary']):
             raise ValueError('Audio evidence differs from admitted rename')
     for proof in ((clock, values) if values is not None else (clock,)):
-        if proof.get('inputs') != [intent['source'], transport['output']] and proof.get('inputs') != [transport['output'], intent['source']]:
+        if (not same_bindings(proof.get('inputs'), [intent['source'], transport['output']])
+                and not same_bindings(proof.get('inputs'), [transport['output'], intent['source']])):
             raise ValueError('Audio evidence differs from verified transport generations')
-    before, after = transport['output']['identity'], intent['candidate']['identity']
-    if (before['stamp'].rsplit(':', 1)[0] != after['stamp'].rsplit(':', 1)[0]
-            or any(before[key] != after[key] for key in ('sha256', 'bytes'))):
+    if not same_generation(transport['output']['identity'], intent['candidate']['identity']):
         raise ValueError('Audio evidence generation changed during rename')
 
 
@@ -263,8 +336,8 @@ def require_video_evidence(request, inputs):
         stage = stage_receipt(inputs, binding, 'video', 'media-video-stage.v1')
         media = stage.get('inputs')
         output = stage.get('output')
-        if (stage.get('request', {}).get('sourceFile') != source or output not in inputs
-                or not isinstance(media, list) or any(entry not in inputs for entry in media)
+        if (stage.get('request', {}).get('sourceFile') != source or not bound_in(output, inputs)
+                or not isinstance(media, list) or any(not bound_in(entry, inputs) for entry in media)
                 or not {source, stage['request'].get('candidateFile')} <= {entry['file'] for entry in media}
                 or output['file'] == source):
             raise ValueError('Video evidence differs from admitted stage')
@@ -273,24 +346,41 @@ def require_video_evidence(request, inputs):
         raise ValueError('Video evidence differs from final candidate')
 
 
-def require_preparation_evidence(request, inputs, coverage):
-    preparation = stage_receipt(inputs, request.get('preparation'), 'preparation', 'media-preparation-intent.v1')
+def require_preparation_evidence(request, inputs, coverage, hop_inputs):
+    preparation = stage_receipt(inputs, request.get('preparation'), 'preparation', 'media-preparation-intent.v2')
     clock = stage_receipt(inputs, preparation.get('evidence'), 'preparation', 'media-clock-verification.v3')
     media = preparation.get('inputs')
     if (preparation.get('originalId') != request['originalFile'] or preparation.get('preparedId') != request['preparedFile']
             or clock.get('sourceFile') != request['originalFile'] or clock.get('candidateFile') != request['preparedFile']
-            or not isinstance(media, list) or clock.get('inputs') != media or any(entry not in inputs for entry in media)
+            or not same_bindings(clock.get('inputs'), media) or any(not bound_in(entry, hop_inputs) for entry in media)
             or {entry['file'] for entry in media} != {request['originalFile'], request['preparedFile']}):
         raise ValueError('Preparation evidence differs from admitted media')
     source_input = preparation.get('sourceInput')
+    released_source = isinstance(source_input, dict) and releases_prepared_copy(request) \
+        and source_input.get('file') == request['preparedFile']
     if (not isinstance(source_input, dict) or source_input.get('file') != preparation.get('mapping', {}).get('sourceId')
-            or source_input not in inputs):
+            or not bound_in(source_input, hop_inputs if released_source else inputs)):
         raise ValueError('Incomplete admitted preparation source generation')
+    # Media prepare compared original -> prepared once in its own worker; finish carries that
+    # receipt's coverage verbatim. Its producer is part of the admitted finish worker closure.
+    carriers = stage_receipt(inputs, preparation.get('carriers'), 'preparation', 'media-preparation-carriers.v1')
+    carrier_request, carrier_inputs = carriers.get('request'), carriers.get('inputs')
+    if (carriers.get('scope') != 'original-to-prepared-carriers' or not isinstance(carrier_request, dict)
+            or any(carrier_request.get(key) != value for key, value in (
+                ('originalFile', request['originalFile']), ('preparedFile', request['preparedFile']),
+                ('mapping', preparation.get('mapping')), ('actual', preparation.get('actual'))))
+            or not same_binding(carrier_request.get('clock'), preparation.get('evidence'))
+            or not isinstance(carrier_inputs, list) or any(not bound_in(entry, hop_inputs) for entry in carrier_inputs)
+            or any(not bound_in(entry, carrier_inputs) for entry in media)):
+        raise ValueError('Preparation comparison differs from admitted media')
+    if not isinstance(carriers.get('coverage'), dict) or coverage.get('preparation') != carriers['coverage']:
+        raise ValueError('Preparation evidence coverage differs from admitted finish')
     subtitles = preparation.get('actual', {}).get('subtitles')
     if (not isinstance(subtitles, list) or len(subtitles) > 256
             or coverage['preparation'].get('extractions') != [dict(record, status='pass') for record in subtitles]
-            or any({'file': record['file'], 'identity': record['identity']} not in inputs for record in subtitles)):
+            or any(not bound_in({'file': record['file'], 'identity': record['identity']}, inputs) for record in subtitles)):
         raise ValueError('Incomplete admitted subtitle extraction coverage')
+    return preparation
 
 
 def require_media_tools(value, scope):

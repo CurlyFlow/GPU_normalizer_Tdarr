@@ -38,7 +38,9 @@ function buildQualityTasks(root, { skipLocal = false } = {}) {
   const add = (id, family, command, args, env = {}) => tasks.push({ id, family, command, args, env, needs: [] });
   const bin = name => path.join(root, "node_modules", ".bin", name);
   const jsTargets = [release, ...products, ...javascript];
-  add("lint", "lint", bin("eslint"), jsTargets);
+  // Content-keyed results; ESLint discards entries when its config or version changes.
+  add("lint", "lint", bin("eslint"), ["--cache", "--cache-strategy", "content",
+    "--cache-location", "node_modules/.cache/eslint/", ...jsTargets]);
   add("structure-release", "source-policy", "python3", ["scripts/source-quality.py", release],
     { SOURCE_QUALITY_MAX_LINES: "1500", SOURCE_QUALITY_MAX_COMPLEXITY: "150" });
   add("structure-maintained", "source-policy", "python3", ["scripts/source-quality.py", ...maintained,
@@ -47,11 +49,15 @@ function buildQualityTasks(root, { skipLocal = false } = {}) {
     [...targets, "--config", ".dependency-cruiser.cjs", "--output-type", "err"]);
   arch("architecture-release", [release]);
   if (products.length) arch("architecture-products", products);
-  if (products.length && exists("work/tdarr.d/plugin_artifacts.py")) {
+  if (products.length && exists("work/tdarr.d/artifact/plugin_artifacts.py")) {
     add("architecture-artifacts", "architecture", "python3",
-      ["-B", "work/tdarr.d/test_plugin_ownership.py"]);
+      ["-B", "work/tdarr.d/artifact/test_plugin_ownership.py"]);
   }
   if (javascript.length) arch("architecture-operators", javascript);
+  // Private checkouts keep the owner registry with their docs; it must cover every maintained source both ways.
+  if (!skipLocal && exists("docs")) {
+    add("architecture-owners", "architecture", process.execPath, ["scripts/owner-coverage.cjs", "docs/architecture/owners.json"]);
+  }
   const clones = (id, targets, formats, lines, tokens, extra = []) => {
     if (!targets.length) throw Error(`Missing clone inputs: ${id}`);
     const args = [...targets, "--no-gitignore", "--format", formats, "--min-lines", String(lines),
@@ -78,7 +84,7 @@ function buildQualityTasks(root, { skipLocal = false } = {}) {
   const shells = ["scripts/quality-check", "scripts/quality-owner", "install.sh", "work/tdarr", "work/tdarr-owner"]
     .filter(exists).concat(filesIn(root, "work/tdarr.d", /\.sh$/));
   shells.forEach((file, index) => add(`shell-syntax-${index}`, "syntax", "bash", ["-n", file]));
-  const abi = "src/gpuNormalizeAudio/runtime/bin/cuda_abi_validation.py";
+  const abi = "src/gpuNormalizeAudio/runtime/bin/gpu/cuda_abi_validation.py";
   if (!skipLocal && exists(abi)) add("cuda-abi", "cuda-abi", "python3", [abi]);
   if (!skipLocal && exists("scripts/generate_pictures.js")) {
     add("pictures-sync", "pictures", process.execPath, ["scripts/generate_pictures.js", "--check"]);

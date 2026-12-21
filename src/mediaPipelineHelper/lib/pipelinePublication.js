@@ -1,7 +1,7 @@
 "use strict";
 
 const { runTerminalWorker } = require("./pipelineTerminalWorker");
-const { mediaTools } = require("./mediaTools");
+const { mediaTools } = require("./media/evidence/mediaTools");
 const { processingContext } = require("./pipelineDecisionAudit");
 
 function configuredArrConnection(inputs) {

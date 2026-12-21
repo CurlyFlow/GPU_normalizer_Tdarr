@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from audio_clock_artifact import ARTIFACT as CLOCK_ARTIFACT, build_audio_clock, publish_build_manifest
 from aac_encode_artifact import ARTIFACT as AAC_MT_ARTIFACT, build_aac_encode_mt
@@ -35,6 +36,7 @@ import json
 import sys
 
 sys.path.insert(0, sys.argv[1])
+import runtime_domains  # noqa: E402,F401
 from cuda_kernel_manifest import CUDA_KERNEL_SYMBOLS
 
 print(json.dumps(list(CUDA_KERNEL_SYMBOLS)))
@@ -46,6 +48,7 @@ import sys
 
 runtime_bin, native_path, *symbols = sys.argv[1:]
 sys.path.insert(0, runtime_bin)
+import runtime_domains  # noqa: E402,F401
 os.environ['LOUDNORM_GPU_CHANNEL_STATS_NATIVE_LIB'] = native_path
 
 import stats_channel_native
@@ -218,7 +221,7 @@ def run_python_probe(script: str, args: list[str], label: str) -> str:
 def runtime_native_symbols(plugin_root: Path) -> tuple[str, ...]:
     symbols = set()
     runtime_bin = plugin_root / 'runtime/bin'
-    for source_path in sorted(runtime_bin.glob('*.py')):
+    for source_path in sorted(runtime_bin.rglob('*.py')):
         module = ast.parse(source_path.read_text(), filename=str(source_path))
         symbols.update(
             node.attr
@@ -290,6 +293,23 @@ def validate_inputs(plugin_root: Path) -> None:
         require_file(plugin_root / rel)
 
 
+def compile_all(plugin_root: Path, ptx: Path, native: Path, clock: Path, aac: Path) -> dict:
+    # The four compilers share no outputs or SDK records; run them together and
+    # settle every one before reporting, so no compiler outlives a failure.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [
+            pool.submit(build_ptx, plugin_root, ptx),
+            pool.submit(build_native, plugin_root, native),
+            pool.submit(build_audio_clock, plugin_root, clock, native_compiler()),
+            pool.submit(build_aac_encode_mt, plugin_root, aac, native_compiler()),
+        ]
+        errors = [future.exception() for future in futures]
+    for error in errors:
+        if error is not None:
+            raise error
+    return futures[2].result()
+
+
 def build(plugin_root: Path) -> None:
     validate_inputs(plugin_root)
     ptx_target = plugin_root / PTX_ARTIFACT
@@ -301,10 +321,7 @@ def build(plugin_root: Path) -> None:
     aac_target = plugin_root / AAC_MT_ARTIFACT
     aac_temp = temp_path_for(aac_target)
     try:
-        build_ptx(plugin_root, ptx_temp)
-        build_native(plugin_root, native_temp)
-        clock_proof = build_audio_clock(plugin_root, clock_temp, native_compiler())
-        build_aac_encode_mt(plugin_root, aac_temp, native_compiler())
+        clock_proof = compile_all(plugin_root, ptx_temp, native_temp, clock_temp, aac_temp)
         ptx_temp.chmod(0o644)
         native_temp.chmod(0o755)
         validate_artifact_abi(plugin_root, ptx_temp, native_temp, 'rebuilt')
@@ -352,10 +369,7 @@ def verify(plugin_root: Path) -> None:
     clock_temp = temp_path_for(clock_target)
     aac_temp = temp_path_for(aac_target)
     try:
-        build_ptx(plugin_root, ptx_temp)
-        build_native(plugin_root, native_temp)
-        build_audio_clock(plugin_root, clock_temp, native_compiler())
-        build_aac_encode_mt(plugin_root, aac_temp, native_compiler())
+        compile_all(plugin_root, ptx_temp, native_temp, clock_temp, aac_temp)
         ptx_temp.chmod(0o644)
         native_temp.chmod(0o755)
         assert_matches(ptx_target, ptx_temp, 'PTX')

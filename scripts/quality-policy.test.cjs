@@ -31,7 +31,7 @@ test("one policy covers both product roots and all maintained tooling", () => {
   const lint = tasks.find(task => task.id === "lint");
   const structure = tasks.find(task => task.id === "structure-maintained");
   const architecture = tasks.find(task => task.id === "architecture-products");
-  if (fs.existsSync(path.join(root, "work/tdarr.d/plugin_artifacts.py"))) {
+  if (fs.existsSync(path.join(root, "work/tdarr.d/artifact/plugin_artifacts.py"))) {
     const ownership = tasks.find(task => task.id === "architecture-artifacts");
     assert.ok(selectQualityTasks(tasks, parseQualityOptions(["--phase", "static"]))
       .some(task => task.id === ownership.id && task.family === "architecture"));
@@ -40,7 +40,7 @@ test("one policy covers both product roots and all maintained tooling", () => {
     for (const task of [lint, structure, architecture]) assert.ok(task.args.includes(source), `${task.id}: ${source}`);
   }
   for (const source of ["scripts/quality-policy.cjs", "tools/tdarr-local-check.mjs",
-    "work/tdarr.d/dev_native_runtime.mjs", "work/compare/main.js"]) {
+    "work/tdarr.d/dev/dev_native_runtime.mjs", "work/compare/main.js"]) {
     if (!fs.existsSync(path.join(root, source))) continue;
     assert.ok(lint.args.includes(source), source);
     assert.ok(structure.args.includes(source), source);
@@ -146,7 +146,7 @@ test("clone detection reaches both product roots despite search exclusions", t =
   }
   const task = buildQualityTasks(directory).find(item => item.id === "dup-products-js");
   const result = spawnSync(path.join(root, "node_modules/.bin/jscpd"), task.args,
-    { cwd: directory, encoding: "utf8", timeout: 15000 });
+    { cwd: directory, encoding: "utf8" });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /Clone found/i);
 });
@@ -157,7 +157,7 @@ test("immutable release clone check rejects copies and unreadable inventory", t 
   const task = buildQualityTasks(root).find(item => item.id === "dup-release-js");
   const flags = task.args.slice(task.args.indexOf("--no-gitignore"));
   const first = path.join(directory, "first.js"), second = path.join(directory, "second.js");
-  const run = (...files) => spawnSync(task.command, [task.args[0], ...files, ...flags], { cwd: root, encoding: "utf8", timeout: 15000 });
+  const run = (...files) => spawnSync(task.command, [task.args[0], ...files, ...flags], { cwd: root, encoding: "utf8" });
   assert.notEqual(run(first).status, 0);
   const body = Array.from({ length: 20 }, (_, i) => `const item${i} = value + ${i};`).join("\n");
   fs.writeFileSync(first, body);
@@ -177,7 +177,7 @@ test("tooling clone checks detect complete duplicated ESM files", t => {
   const task = buildQualityTasks(root).find(item => item.id === "dup-tooling");
   const flags = task.args.slice(task.args.indexOf("--no-gitignore"));
   const result = spawnSync(task.command, [directory, ...flags], {
-    cwd: root, encoding: "utf8", timeout: 15000, maxBuffer: 1024 * 1024,
+    cwd: root, encoding: "utf8", maxBuffer: 1024 * 1024,
   });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout + result.stderr, /clone|duplication/i);
