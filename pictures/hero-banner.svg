@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="330" viewBox="0 0 1200 330" role="img" aria-label="GPU Normalize Audio for Tdarr — Sample-exact CUDA loudnorm, 5.66x faster than CPU, 3-Node Media Integrity Pipeline">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070b14"/>
+      <stop offset="52%" stop-color="#0d1526"/>
+      <stop offset="100%" stop-color="#08131d"/>
+    </linearGradient>
+    <radialGradient id="glowEmerald" cx="22%" cy="28%" r="48%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowCyan" cx="82%" cy="32%" r="45%">
+      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#06b6d4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="68%" stop-color="#d1fae5"/>
+      <stop offset="100%" stop-color="#67e8f9"/>
+    </linearGradient>
+    <linearGradient id="cudaGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+    <linearGradient id="rawWave" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+    <linearGradient id="normWave" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1e293b" stroke-width="0.7" stroke-opacity="0.45"/>
+    </pattern>
+  </defs>
+
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  </style>
+
+  <!-- Canvas -->
+  <rect width="1200" height="330" rx="18" fill="url(#bg)"/>
+  <rect width="1200" height="330" rx="18" fill="url(#grid)"/>
+  <rect width="1200" height="330" rx="18" fill="url(#glowEmerald)"/>
+  <rect width="1200" height="330" rx="18" fill="url(#glowCyan)"/>
+  <rect x="1" y="1" width="1198" height="328" rx="17" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Top accent pill -->
+  <rect x="44" y="34" width="292" height="26" rx="13" fill="#064e3b" fill-opacity="0.7" stroke="#10b981" stroke-opacity="0.6" stroke-width="1"/>
+  <circle cx="60" cy="47" r="4.5" fill="#34d399"/>
+  <text x="73" y="51" fill="#a7f3d0" font-size="11.5" font-weight="700" letter-spacing="0.6">TDARR FLOWPLUGIN · CUDA + PIPELINE</text>
+
+  <!-- Main Title -->
+  <text x="44" y="106" fill="url(#titleGrad)" font-size="44" font-weight="800" letter-spacing="-0.8">GPU Normalize Audio</text>
+  <text x="44" y="138" fill="#cbd5e1" font-size="15.5" font-weight="500">FFmpeg EBU R128 <tspan fill="#6ee7b7" font-weight="700">loudnorm</tspan> on CUDA · <tspan fill="#f8fafc" font-weight="700">100% CPU parity</tspan> at <tspan fill="#67e8f9" font-weight="700">5.66× speed</tspan></text>
+  <text x="44" y="164" fill="#94a3b8" font-size="13.5">Standalone Tdarr plugin or full 3-node integrity pipeline with NVENC HEVC,</text>
+  <text x="44" y="184" fill="#94a3b8" font-size="13.5">atomic in-place archive finish, and verified Radarr / Sonarr handoff.</text>
+
+  <!-- Right-side Visual Signal Pipeline Widget -->
+  <g transform="translate(752, 34)">
+    <rect width="404" height="148" rx="14" fill="#0b1220" fill-opacity="0.92" stroke="#1e293b" stroke-width="1.2"/>
+    <text x="18" y="24" fill="#94a3b8" font-size="10.5" font-weight="700" letter-spacing="0.8">REAL-TIME STREAMING SIGNAL PATH</text>
+    <text x="386" y="24" text-anchor="end" fill="#6ee7b7" font-size="10.5" class="mono">rms_diff = 0</text>
+
+    <!-- Unnormalized raw waveform (spiky) -->
+    <g transform="translate(22, 44)">
+      <text x="42" y="88" text-anchor="middle" fill="#fbbf24" font-size="10" font-weight="700">RAW INPUT</text>
+      <line x1="0" y1="38" x2="86" y2="38" stroke="#334155" stroke-width="1" stroke-dasharray="2,2"/>
+      <rect x="2"  y="24" width="5" height="28" rx="2.5" fill="url(#rawWave)"/>
+      <rect x="10" y="34" width="5" height="8"  rx="2.5" fill="url(#rawWave)"/>
+      <rect x="18" y="6"  width="5" height="64" rx="2.5" fill="url(#rawWave)"/>
+      <rect x="26" y="31" width="5" height="14" rx="2.5" fill="url(#rawWave)"/>
+      <rect x="34" y="12" width="5" height="52" rx="2.5" fill="url(#rawWave)"/>
+      <rect x="42" y="35" width="5" height="6"  rx="2.5" fill="url(#rawWave)"/>
+      <rect x="50" y="3"  width="5" height="70" rx="2.5" fill="url(#rawWave)"/>
+      <rect x="58" y="28" width="5" height="20" rx="2.5" fill="url(#rawWave)"/>
+      <rect x="66" y="17" width="5" height="42" rx="2.5" fill="url(#rawWave)"/>
+      <rect x="74" y="33" width="5" height="10" rx="2.5" fill="url(#rawWave)"/>
+      <rect x="82" y="9"  width="5" height="58" rx="2.5" fill="url(#rawWave)"/>
+    </g>
+
+    <!-- Arrow 1 -->
+    <path d="M 118 82 L 138 82" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+    <polygon points="136,77 145,82 136,87" fill="#6ee7b7"/>
+
+    <!-- CUDA Core Box -->
+    <g transform="translate(150, 44)">
+      <rect width="104" height="76" rx="11" fill="#064e3b" fill-opacity="0.55" stroke="url(#cudaGrad)" stroke-width="1.6"/>
+      <!-- Mini parallel core grid -->
+      <rect x="14" y="13" width="12" height="10" rx="2" fill="#34d399" fill-opacity="0.9"/>
+      <rect x="30" y="13" width="12" height="10" rx="2" fill="#34d399" fill-opacity="0.7"/>
+      <rect x="46" y="13" width="12" height="10" rx="2" fill="#22d3ee" fill-opacity="0.9"/>
+      <rect x="62" y="13" width="12" height="10" rx="2" fill="#22d3ee" fill-opacity="0.7"/>
+      <rect x="78" y="13" width="12" height="10" rx="2" fill="#34d399" fill-opacity="0.9"/>
+      <text x="52" y="46" text-anchor="middle" fill="#f8fafc" font-size="14" font-weight="800" letter-spacing="0.4">CUDA</text>
+      <text x="52" y="63" text-anchor="middle" fill="#a7f3d0" font-size="10" class="mono">2ch · 5.1 · 7.1</text>
+    </g>
+
+    <!-- Arrow 2 -->
+    <path d="M 260 82 L 280 82" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
+    <polygon points="278,77 287,82 278,87" fill="#22d3ee"/>
+
+    <!-- Normalized balanced waveform (-18 LUFS) -->
+    <g transform="translate(294, 44)">
+      <text x="44" y="88" text-anchor="middle" fill="#6ee7b7" font-size="10" font-weight="700">-18 LUFS</text>
+      <line x1="0" y1="20" x2="88" y2="20" stroke="#10b981" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3,2"/>
+      <line x1="0" y1="56" x2="88" y2="56" stroke="#10b981" stroke-opacity="0.45" stroke-width="1" stroke-dasharray="3,2"/>
+      <rect x="2"  y="22" width="5" height="32" rx="2.5" fill="url(#normWave)"/>
+      <rect x="10" y="25" width="5" height="26" rx="2.5" fill="url(#normWave)"/>
+      <rect x="18" y="21" width="5" height="34" rx="2.5" fill="url(#normWave)"/>
+      <rect x="26" y="23" width="5" height="30" rx="2.5" fill="url(#normWave)"/>
+      <rect x="34" y="22" width="5" height="32" rx="2.5" fill="url(#normWave)"/>
+      <rect x="42" y="24" width="5" height="28" rx="2.5" fill="url(#normWave)"/>
+      <rect x="50" y="21" width="5" height="34" rx="2.5" fill="url(#normWave)"/>
+      <rect x="58" y="23" width="5" height="30" rx="2.5" fill="url(#normWave)"/>
+      <rect x="66" y="22" width="5" height="32" rx="2.5" fill="url(#normWave)"/>
+      <rect x="74" y="24" width="5" height="28" rx="2.5" fill="url(#normWave)"/>
+      <rect x="82" y="22" width="5" height="32" rx="2.5" fill="url(#normWave)"/>
+    </g>
+  </g>
+
+  <!-- 4 Bottom Metric Cards -->
+  <g transform="translate(44, 212)">
+    <!-- Card 1 -->
+    <rect x="0" y="0" width="264" height="84" rx="12" fill="#0f172a" fill-opacity="0.9" stroke="#10b981" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="18" y="26" fill="#6ee7b7" font-size="11" font-weight="700" letter-spacing="0.7">PEAK SPEEDUP</text>
+    <text x="18" y="54" fill="#f8fafc" font-size="24" font-weight="800">5.66× <tspan fill="#94a3b8" font-size="13" font-weight="600">vs CPU</tspan></text>
+    <text x="18" y="72" fill="#94a3b8" font-size="11.5">247.8s vs 1402.7s (60 min 5.1 + 2ch)</text>
+
+    <!-- Card 2 -->
+    <rect x="282" y="0" width="264" height="84" rx="12" fill="#0f172a" fill-opacity="0.9" stroke="#06b6d4" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="300" y="26" fill="#67e8f9" font-size="11" font-weight="700" letter-spacing="0.7">DECODED PARITY</text>
+    <text x="300" y="54" fill="#f8fafc" font-size="24" font-weight="800">100% <tspan fill="#94a3b8" font-size="13" font-weight="600">exact</tspan></text>
+    <text x="300" y="72" fill="#94a3b8" font-size="11.5">rms_diff = 0 · AAC/AC3/EAC3/DTS/MP3</text>
+
+    <!-- Card 3 -->
+    <rect x="564" y="0" width="264" height="84" rx="12" fill="#0f172a" fill-opacity="0.9" stroke="#8b5cf6" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="582" y="26" fill="#c4b5fd" font-size="11" font-weight="700" letter-spacing="0.7">STREAMING ENGINE</text>
+    <text x="582" y="54" fill="#f8fafc" font-size="24" font-weight="800">0 GB <tspan fill="#94a3b8" font-size="13" font-weight="600">PCM temp</tspan></text>
+    <text x="582" y="72" fill="#94a3b8" font-size="11.5">2-pass gpuSourcePort + parallel AAC</text>
+
+    <!-- Card 4 -->
+    <rect x="846" y="0" width="266" height="84" rx="12" fill="#0f172a" fill-opacity="0.9" stroke="#f59e0b" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="864" y="26" fill="#fcd34d" font-size="11" font-weight="700" letter-spacing="0.7">MEDIA INTEGRITY</text>
+    <text x="864" y="54" fill="#f8fafc" font-size="24" font-weight="800">3-Node <tspan fill="#94a3b8" font-size="13" font-weight="600">optional</tspan></text>
+    <text x="864" y="72" fill="#94a3b8" font-size="11.5">Atomic in-place + Arr handoff &amp; proofs</text>
+  </g>
+</svg>
