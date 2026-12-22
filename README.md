@@ -4,11 +4,11 @@
 
 <br/>
 
-[![Latest Release](https://img.shields.io/badge/release-v1.2.19-10b981?style=for-the-badge&logo=github)](release-notes/1.2.19.md)
+[![Latest Release](https://img.shields.io/badge/release-v1.2.20-10b981?style=for-the-badge&logo=github)](release-notes/1.2.20.md)
 [![CPU Parity](https://img.shields.io/badge/CPU%20parity-100%25%20exact-059669?style=for-the-badge)](#performance)
 [![Speed vs CPU](https://img.shields.io/badge/speed-5.1--5.7x%20vs%20CPU-06b6d4?style=for-the-badge&logo=nvidia&logoColor=white)](#performance)
 [![CUDA Layouts](https://img.shields.io/badge/CUDA-2ch%20%E2%80%A2%205.1%20%E2%80%A2%206.1%20%E2%80%A2%207.1-76b900?style=for-the-badge)](#whats-inside)
-[![Media Pipeline Helper](https://img.shields.io/badge/Media%20Helper-v0.1.4-8b5cf6?style=for-the-badge)](#media-pipeline-helper-optional-3-node-integrity-pipeline)
+[![Media Pipeline Helper](https://img.shields.io/badge/Media%20Helper-v0.1.5-8b5cf6?style=for-the-badge)](#media-pipeline-helper-optional-3-node-integrity-pipeline)
 
 <p>
   <a href="#whats-inside"><b>Features</b></a> ·
@@ -272,10 +272,10 @@ Active source for both public plugins lives under [`src/`](src/); immutable rele
 
 ## Release History
 
-Use **`1.2.19`** for the latest normalizer (standalone or wrapped with bundled **`Media Pipeline Helper 0.1.4`**): reboot-resilient anonymous `st_dev` handling across the full post-import original retirement chain, building on `1.2.18` finish-only **`In-Place Rejection Action`** (`skip`/`delete`/`error`) and `1.2.16` atomic in-place replacement (zero `Replace Original File` dependency), at `1.2.13` speed with exact `100%` CPU parity ([release notes](release-notes/1.2.19.md)).
+Use **`1.2.20`** for the latest normalizer (standalone or wrapped with bundled **`Media Pipeline Helper 0.1.5`**): complete legacy & Radarr v5+ post-import original retirement with fast local preflight, building on `1.2.19` reboot-resilient anonymous `st_dev` handling, `1.2.18` finish-only **`In-Place Rejection Action`** (`skip`/`delete`/`error`), and `1.2.16` atomic in-place replacement (zero `Replace Original File` dependency), at `1.2.13` speed with exact `100%` CPU parity ([release notes](release-notes/1.2.20.md)).
 
 <details>
-<summary><b>Version &amp; Benchmark History (1.2.19 → 0.0.x)</b></summary>
+<summary><b>Version &amp; Benchmark History (1.2.20 → 0.0.x)</b></summary>
 
 <br/>
 
@@ -283,7 +283,8 @@ Use **`1.2.19`** for the latest normalizer (standalone or wrapped with bundled *
 
 | Version | 10 min GPU | 30 min GPU | Summary |
 | --- | ---: | ---: | --- |
-| **`1.2.19`** | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.4` with reboot-resilient anonymous `st_dev` (`major == 0`) handling across the full retained-original verification & retirement chain ([notes](release-notes/1.2.19.md)). |
+| **`1.2.20`** | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.5` fixing legacy admission (`media-finish-sanity.v1` / pre-`processingAudit`) retirement, Radarr missing-`sceneName` (`originalFilePath`) & filename-stem `sourceTitle` matching, and fast preflight before archive hashing ([notes](release-notes/1.2.20.md)). |
+| `1.2.19` | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.4` with reboot-resilient anonymous `st_dev` (`major == 0`) handling across the full retained-original verification & retirement chain ([notes](release-notes/1.2.19.md)). |
 | `1.2.18` | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.3` with finish-only `In-Place Rejection Action` (`skip`/`delete`/`error`), single-link + library-root delete guardrails, and isolated prepare/finish policy validation ([notes](release-notes/1.2.18.md)). |
 | `1.2.17` | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.2` with reboot-resilient anonymous `st_dev` publication verification and parallelized quality/contract gates ([notes](release-notes/1.2.17.md)). |
 | `1.2.16` | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.1` with atomic POSIX `rename(2)` in-place finish (removed `Replace Original File` & Output 4), standalone `.partial.old` recovery, and direct `ffprobe` fallback ([notes](release-notes/1.2.16.md)). |

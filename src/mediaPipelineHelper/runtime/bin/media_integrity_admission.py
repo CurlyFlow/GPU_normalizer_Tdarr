@@ -218,6 +218,40 @@ def require_retained_finish(admitted):
             raise ValueError('Retained finish differs from the admitted media generation')
 
 
+def require_retirable_admission(admitted):
+    """Post-import retirement proof for an already-published retained original.
+
+    Active continuation still calls require_retained_finish. Retirement accepts
+    integrity records written before processingAudit existed and legacy
+    media-finish-sanity.v1 records whose scope and expected hashes are intact;
+    live archive SHA-256 and Arr import proof still run in retained_terminal_proof.
+    """
+    scope = admitted['scope']
+    evidence = admitted['evidence']
+    if isinstance(evidence, dict) and evidence.get('schema') == 'media-finish-sanity.v1':
+        request = evidence.get('request')
+        roles = {'originalFile': scope['original'], 'candidateFile': scope['candidate'],
+                 'stagingRoot': scope['stagingRoot'], 'completedRoot': scope['completedRoot'],
+                 'stateRoot': scope['stateRoot'], 'libraryId': scope['library'],
+                 'ffmpegPath': scope['ffmpeg'], 'ffprobePath': scope['ffprobe']}
+        if (evidence.get('status') != 'pass' or scope['original'] == scope['candidate']
+                or not isinstance(request, dict)
+                or any(request.get(key) != field for key, field in roles.items())):
+            raise ValueError('Complete admitted-original finish acceptance is required')
+        for role in ('original', 'candidate'):
+            ident = admitted.get('expected', {}).get(role)
+            if (not isinstance(ident, list) or len(ident) != 8 or type(ident[4]) is not int or ident[4] <= 0
+                    or not isinstance(ident[7], str) or len(ident[7]) != 64
+                    or any(ch not in '0123456789abcdef' for ch in ident[7])):
+                raise ValueError('Retained finish differs from the admitted media generation')
+        return
+    _, inputs, _ = require_finish_record(evidence, scope, require_recorded_producer)
+    for role in ('original', 'candidate'):
+        entries = [item for item in inputs if item['file'] == scope[role]]
+        if len(entries) != 1 or not same_binding(generation_binding(scope[role], admitted['expected'][role]), entries[0]):
+            raise ValueError('Retained finish differs from the admitted media generation')
+
+
 def admit_finish(binding, scope):
     value = read_binding(binding)
     request, inputs, coverage = require_finish_record(value, scope)

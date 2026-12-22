@@ -52,7 +52,7 @@ def retention_clear(original):
 
 def retained_terminal_proof(path, plan, report, decisions, registration):
     """Reconstruct one completed storage transaction after import, without acquiring a job."""
-    from media_integrity_admission import require_retained_finish
+    from media_integrity_admission import require_retirable_admission
     from media_retention_publication import verify_retention_history
     from media_original_retention import same_retained_generation
 
@@ -82,7 +82,7 @@ def retained_terminal_proof(path, plan, report, decisions, registration):
             or plan['source'] != str(paths['destination']) or plan['evidence']['finishedIdentity'] != finished
             or admission['expected']['candidate'][7] != finished[7]):
         raise ValueError('Publication differs from retained admission')
-    require_retained_finish(admission)
+    require_retirable_admission(admission)
     matches = []
     for decision in decisions:
         record = read_decision(path.parent, decision, '.decision-after')
@@ -168,6 +168,21 @@ def _import_event(kind, events, download):
     return key, imported, dates[1]
 
 
+def _published_titles(result):
+    notify = PurePosixPath(result['notifyPath'])
+    return {result['publishedName'], notify.stem}
+
+
+def _imported_file_matches(file, result):
+    scene = file.get('sceneName')
+    if isinstance(scene, str) and scene:
+        return scene in _published_titles(result)
+    original_path = file.get('originalFilePath')
+    notify = PurePosixPath(result['notifyPath'])
+    return (isinstance(original_path, str) and notify.parent.name == result['publishedName']
+            and original_path == f'{notify.parent.name}/{notify.name}')
+
+
 def imported_archive(inputs, read, download, result, now):
     def page(endpoint):
         value = read(inputs, endpoint)
@@ -190,7 +205,7 @@ def imported_archive(inputs, read, download, result, now):
     kind = inputs['arr']
     key, event, date = _import_event(kind, events, download)
     entity = event[key]
-    if (now - date.timestamp() < 120 or event['sourceTitle'] != result['publishedName']
+    if (now - date.timestamp() < 120 or event['sourceTitle'] not in _published_titles(result)
             or event['data']['droppedPath'] != result['notifyPath']):
         raise ValueError('Unsettled import')
     records = {}
@@ -203,7 +218,7 @@ def imported_archive(inputs, read, download, result, now):
         raise ValueError('Imported file changed')
     file = (records[f'movie/{entity}']['movieFile'] if kind == 'radarr'
             else records['episodefile/' + str(records[f'episode/{entity}']['episodeFileId'])])
-    if file['sceneName'] != result['publishedName'] or str(event['data']['fileId']) != str(file['id']):
+    if not _imported_file_matches(file, result) or str(event['data']['fileId']) != str(file['id']):
         raise ValueError('Imported title or file differs')
     return file, publication_record_digest(events)
 
@@ -221,8 +236,9 @@ def download_registration(inputs, read, plan_path, result):
     if (not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)
             or value.get('page') != 1 or value.get('pageSize') != 1000 or len(rows) > 1000):
         raise ValueError('Incomplete import observation')
+    titles = _published_titles(result)
     ids = {row.get('downloadId') for row in rows
-           if row.get('eventType') == 'downloadFolderImported' and row.get('sourceTitle') == result['publishedName']
+           if row.get('eventType') == 'downloadFolderImported' and row.get('sourceTitle') in titles
            and isinstance(row.get('data'), dict) and row['data'].get('droppedPath') == result['notifyPath']}
     if len(ids) != 1:
         raise ValueError('Unregistered download')
@@ -306,17 +322,30 @@ def _observe(request, authority, plan_path, read_file, read, now):
             or owner['library'] != authority.library_id or source.parent == authority.job_file.parent
             or source.parent.parent != Path(request['stagingRoot']) or output.parent.parent != Path(request['completedRoot'])):
         raise ValueError('Publication outside automatic retirement scope')
+    observed = SimpleNamespace(job_file=source, library_id=owner['library'], state_root=plan_path.parent,
+                               publication_owner=owner)
+    paths = replacement_paths(observed, create=False)
+    # Fail fast on pinned/invalid local retention state before hashing multi-GB archives.
+    if not retention_clear(paths['original']) or not verify_committed(plan_path, plan):
+        raise ValueError('Pinned or active retention transaction')
+    from media_integrity_admission import require_retirable_admission
+    require_retirable_admission(private_json(paths['acceptance']))
+    installed = private_json(paths['journal'].with_suffix('.json.installed'))
     terminal = _terminal(read_file, output, authority.library_id)
     registration = download_registration(inputs, read, plan_path, result)
     download = registration['nzo_id']
     _unique_publication(plan_path, source, output, download)
     file, history = imported_archive(inputs, read, download, result, now)
+    if file['size'] != installed['destinationIdentity'][4]:
+        raise ValueError('Archive size differs from published media')
     archive = archive_view(inputs, read, file, request['libraries']())
     if (archive.resolve(strict=True) != archive or archive.suffix.lower() != '.mp4'
             or any(Path(request[root]) in archive.parents for root in ('stateRoot', 'stagingRoot', 'completedRoot'))):
         raise ValueError('Archive outside canonical library')
+    if not probe_naming_facts(archive, request['ffprobe']):
+        raise ValueError('Unverified archive')
     identity = list(path_identity(archive))
-    if file['size'] != identity[4] or not identity[7] or not probe_naming_facts(archive, request['ffprobe']):
+    if file['size'] != identity[4] or not identity[7]:
         raise ValueError('Unverified archive')
     report = {'originalSource': str(source), 'publishedPath': str(output), 'publishedName': result['publishedName'],
               'downloadId': download, 'receipt': str(plan_path.with_suffix('.result')),
@@ -327,9 +356,6 @@ def _observe(request, authority, plan_path, read_file, read, now):
     proof = retained_terminal_proof(plan_path, plan, report, decisions, registration)
     if Path(ticket['decision']) != plan_path.parent / (proof['terminal'] + '.decision-after'):
         raise ValueError('Changed terminal decision')
-    observed = SimpleNamespace(job_file=source, library_id=owner['library'], state_root=plan_path.parent,
-                               publication_owner=owner)
-    paths = replacement_paths(observed, create=False)
     original_meta = list(path_metadata(paths['original']))
     digest = publication_record_digest([proof, terminal, history, file, ticket])
     return SimpleNamespace(paths=paths, archive=archive, identity=identity, terminal=terminal, source=source,
