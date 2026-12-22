@@ -1,5 +1,16 @@
 "use strict";
 
+const IN_PLACE_REJECTION_ACTIONS = Object.freeze(["skip", "delete", "error"]);
+
+function parseInPlaceRejectionAction(value) {
+  if (value === undefined) return "skip";
+  const normalized = String(value).trim().toLowerCase();
+  if (!IN_PLACE_REJECTION_ACTIONS.includes(normalized)) {
+    throw new Error("Invalid in-place rejection action");
+  }
+  return normalized;
+}
+
 function pipelineSettings(inputs) {
   const list = (value) => String(value ?? "").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
   const boolean = (value) => {
@@ -31,4 +42,4 @@ function pipelineSettings(inputs) {
   return value;
 }
 
-module.exports = { pipelineSettings };
+module.exports = { IN_PLACE_REJECTION_ACTIONS, parseInPlaceRejectionAction, pipelineSettings };

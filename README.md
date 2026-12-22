@@ -1,6 +1,6 @@
 # GPU Normalize Audio for Tdarr
 
-[![Latest Release](https://img.shields.io/badge/release-v1.2.17-blue)](release-notes/1.2.17.md)
+[![Latest Release](https://img.shields.io/badge/release-v1.2.18-blue)](release-notes/1.2.18.md)
 [![CPU Parity](https://img.shields.io/badge/CPU%20parity-100%25%20exact-brightgreen)](#performance)
 [![Speed vs CPU](https://img.shields.io/badge/10--60min%20speed-5.1--5.7x%20vs%20CPU-brightgreen)](#performance)
 
@@ -44,7 +44,7 @@ Tested on **i9-9900K @ 5 GHz (fresh CPU reference)** vs. **NVIDIA GTX 1050 Ti (G
 
 </details>
 
-**What's new in `1.2.16`:** Bundles **`Media Pipeline Helper 0.1.1`** with atomic POSIX `rename(2)` in-place replacement inside `Media finish`, removing the Community `Replace Original File` dependency, Helper Output 4, and duplicate in-place audio node so one 3-node pipeline serves both download and archive libraries. **`GPU Normalize Audio 1.2.16`** also safely recovers standalone interrupted `<source>.partial.old` backups (non-wrapped, non-overwriting) and probes stream metadata directly via `ffprobe` when Tdarr provides empty `ffProbeData`. Normalization speed (`1.2.13`) is unchanged. See [release-notes/1.2.16.md](release-notes/1.2.16.md).
+**What's new in `1.2.18`:** Bundles **`Media Pipeline Helper 0.1.3`** with a finish-only **`In-Place Rejection Action`** (`skip`, `delete`, `error`; default `skip`) option for in-place libraries when `GPU Normalize Audio` rejects a file (such as `noSelectedAudio`), with fail-closed single-link and library-root containment checks before deleting and requesting Tdarr removal. Normalization speed (`1.2.13`) is unchanged. See [release-notes/1.2.18.md](release-notes/1.2.18.md).
 
 ---
 
@@ -81,11 +81,11 @@ curl -fsSL https://raw.githubusercontent.com/CurlyFlow/GPU_normalizer_Tdarr/main
 
 ### Manual Install
 
-1. Download `GPU_normalize_audio_tdarr-1.2.16.zip` from GitHub Releases.
+1. Download `GPU_normalize_audio_tdarr-1.2.18.zip` from GitHub Releases.
 2. Extract it into your Tdarr plugins directory **keeping the version folder** (do not flatten):
 
    ```text
-   FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.16/index.js
+   FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.18/index.js
    ```
 3. In Tdarr WebUI click **Sync Plugins** (or restart Tdarr Server/Node) and select **GPU Normalize Audio** under **Local** Flow Plugins.
 4. *(Optional 3-Node Pipeline)* The installer above installs **GPU Normalize Audio** only. **Media Pipeline Helper** requires a separate, matching package under `FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/<version>/`. The [helper source](src/mediaPipelineHelper/) alone cannot run as a plugin. Its package includes a generated `index.js`, shared JavaScript modules and the runtime lock and mux tools. Use matching packages on the server and every node.

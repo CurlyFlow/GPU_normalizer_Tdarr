@@ -13,8 +13,8 @@ const { prepareContract, finishContract, holdUnprovenFinishedCheckpoint } = requ
 const { mediaTools } = require("./media/evidence/mediaTools");
 const { rejectInferiorPublication } = require("./pipelineQualityRejection");
 const { recordProcessingDecision } = require("./pipelineDecisionAudit");
-const { pipelineSettings } = require("./pipelineSettings");
-const { replaceFileInPlaceAtomic } = require("./inPlaceReplacement");
+const { parseInPlaceRejectionAction, pipelineSettings } = require("./pipelineSettings");
+const { handleInPlaceRejection, replaceFileInPlaceAtomic } = require("./inPlaceReplacement");
 const { setTimeout: delay } = require("node:timers/promises");
 
 function pipelineContext(args, context, dependencies) {
@@ -27,13 +27,14 @@ function pipelineContext(args, context, dependencies) {
     removeRejectedFromTdarr: false,
   };
   const settings = pipelineSettings(inputs);
+  const inPlaceRejectionAction = parseInPlaceRejectionAction(inputs.inPlaceRejectionAction);
   const runtime = dependencies.runtime || createMediaRuntime(context.pluginRoot, mediaTools(args));
   const working = { ...args, inputs, variables: { ...args.variables, removeFromTdarr: false } };
   // Admitted once per job at the first phase: prepared copy + audio output, then audio output
   // + finished MP4. Companion embedding and a retimed audio transport each add one full-size
   // copy, but both are decided later (Media finish video plan, normalizer plan); not reserved.
   const runPhase = dependencies.runPhase || ((resource, task) => runResourceTask(working, resource, task, { cacheCopies: 2 }));
-  return { working, settings, runtime, runPhase, publish: dependencies.publish || publishPackage };
+  return { working, settings, inPlaceRejectionAction, runtime, runPhase, publish: dependencies.publish || publishPackage };
 }
 
 async function finishRejection({ working, runPhase, publish }) {
@@ -166,11 +167,16 @@ async function finishPipeline(args, context, dependencies = {}) {
   const { working, settings, runtime, runPhase, publish } = phase;
   if (working.variables.mediaPipelineInPlace) {
     const { originalId } = working.variables.mediaPipelineInPlace;
-    if (working.variables.gpuNormalizeAudioRejection) {
-      throw new Error(`In-place library audio rejected (${working.variables.gpuNormalizeAudioRejection.reason}); original file left untouched.`);
-    }
     if (typeof originalId !== "string" || !originalId) {
       throw new Error("In-place finish requires original file identity");
+    }
+    if (working.variables.gpuNormalizeAudioRejection) {
+      return await runPhase("cpu", () => (dependencies.rejectInPlace || handleInPlaceRejection)({
+        args: working,
+        originalPath: originalId,
+        rejection: working.variables.gpuNormalizeAudioRejection,
+        action: phase.inPlaceRejectionAction,
+      }));
     }
     return await runPhase("cpu", () => (dependencies.replaceInPlace || replaceFileInPlaceAtomic)({
       args: working,

@@ -3,6 +3,7 @@
 const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { IN_PLACE_REJECTION_ACTIONS } = require("./pipelineSettings");
 
 const COPY_CHUNK_BYTES = 1024 * 1024;
 const IGNORED_DIR_SYNC_CODES = new Set(["EINVAL", "EBADF", "EPERM", "EISDIR"]);
@@ -117,4 +118,56 @@ function replaceFileInPlaceAtomic({ args, sourcePath, originalPath }) {
   }
 }
 
-module.exports = { replaceFileInPlaceAtomic };
+function handleInPlaceRejection({ args, originalPath, rejection, action = "skip" }) {
+  if (!IN_PLACE_REJECTION_ACTIONS.includes(action)) {
+    throw new Error(`Invalid in-place rejection action: ${action}`);
+  }
+  const reason = String(rejection?.reason || "rejected");
+  if (action === "error") {
+    throw new Error(`In-place library audio rejected (${reason}); original file left untouched.`);
+  }
+  if (action === "skip") {
+    args.jobLog(`In-place library audio rejected (${reason}); leaving original file untouched.`);
+    return {
+      outputFileObj: { _id: originalPath },
+      outputNumber: 2,
+      variables: { ...args.variables, removeFromTdarr: false },
+    };
+  }
+  if (args.librarySettings?.folderToFolderConversion !== false) {
+    throw new Error("In-place rejection delete requires an in-place library without output folder");
+  }
+  if (typeof originalPath !== "string" || !path.isAbsolute(originalPath)) {
+    throw new Error("In-place rejection delete requires an absolute original file path");
+  }
+  const libraryRoot = String(args.librarySettings?.folder || "").trim();
+  if (!libraryRoot || !path.isAbsolute(libraryRoot)) {
+    throw new Error("In-place rejection delete requires a valid library root");
+  }
+  const declaredOriginal = args.originalLibraryFile?._id;
+  if (typeof declaredOriginal !== "string" || declaredOriginal !== originalPath) {
+    throw new Error("In-place rejection delete refuses mismatched original file identity");
+  }
+  if (typeof rejection?.inputFileId !== "string" || rejection.inputFileId !== originalPath) {
+    throw new Error("In-place rejection delete refuses mismatched rejection input identity");
+  }
+  const realRoot = fs.realpathSync(libraryRoot);
+  const stat = requireCanonicalRegularFile(originalPath, "original");
+  if (stat.nlink !== 1) {
+    throw new Error(`In-place rejection delete refuses hardlinked file (nlink=${stat.nlink})`);
+  }
+  const rel = path.relative(realRoot, originalPath);
+  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error("In-place rejection delete refuses file outside library root");
+  }
+  fs.unlinkSync(originalPath);
+  syncDirectoryBestEffort(path.dirname(originalPath));
+  args.jobLog(`In-place library audio rejected (${reason}); deleted rejected file ${path.basename(originalPath)} and requested Tdarr removal.`);
+  return {
+    outputFileObj: { _id: originalPath },
+    outputNumber: 2,
+    variables: { ...args.variables, removeFromTdarr: true },
+  };
+}
+
+module.exports = { handleInPlaceRejection, replaceFileInPlaceAtomic };

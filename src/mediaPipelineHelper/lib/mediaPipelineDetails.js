@@ -1,8 +1,14 @@
 "use strict";
 
+const { IN_PLACE_REJECTION_ACTIONS } = require("./pipelineSettings");
+
 const prepareOnlyDisplay = {
   logic: "AND",
   sets: [{ logic: "AND", inputs: [{ name: "phase", value: "prepare", condition: "===" }] }],
+};
+const finishOnlyDisplay = {
+  logic: "AND",
+  sets: [{ logic: "AND", inputs: [{ name: "phase", value: "finish", condition: "===" }] }],
 };
 
 const detailsForInputDefaults = (inputDefaults) => ({
@@ -35,6 +41,7 @@ const detailsForInputDefaults = (inputDefaults) => ({
     { label: "Arr API Key", name: "arr_api_key", type: "string", defaultValue: "", inputUI: { type: "text" }, tooltip: "Finish only: existing credential. Kept node-local, never included in the prepare/audio continuation or logs." },
     { label: "Import Receipt Directory", name: "recovery_receipt_directory", type: "string", defaultValue: "", inputUI: { type: "directory" }, tooltip: "Finish: existing private normal import receipt directory." },
     { label: "Preserve Release Directory Name", name: "preserveReleaseDirectoryName", type: "boolean", defaultValue: false, inputUI: { type: "switch" }, tooltip: "Finish: keep the original release folder name inside Completed Directory while updating the media filename (recommended for standard downloaders using Arr Completed Download Handling)." },
+    { label: "In-Place Rejection Action", name: "inPlaceRejectionAction", type: "string", defaultValue: "skip", inputUI: { type: "dropdown", options: [...IN_PLACE_REJECTION_ACTIONS], displayConditions: finishOnlyDisplay }, tooltip: "Finish (in-place libraries without an output folder): what to do when GPU Normalize Audio rejects an input (for example noSelectedAudio). skip leaves the original untouched without error; delete removes the rejected file and its Tdarr record; error fails the flow without touching the original." },
     { label: "Require External Downloader Rejection Ack", name: "requireDownloaderRejectionAck", type: "boolean", defaultValue: false, inputUI: { type: "switch" }, tooltip: "Optional: wait for an external downloader receiver to acknowledge rejection requests before cleaning rejected packages. Leave off for standard Tdarr and Arr setups." },
     { label: "Verify Audio With CPU Oracle", name: "verifyAudioWithCpuOracle", type: "boolean", defaultValue: false, inputUI: { type: "switch" }, tooltip: "Optional diagnostic audit: re-run CPU FFmpeg loudnorm after GPU normalization to compare decoded PCM bit-for-bit. Leave off for normal GPU speed." },
   ],
