@@ -4,11 +4,11 @@
 
 <br/>
 
-[![Latest Release](https://img.shields.io/badge/release-v1.2.18-10b981?style=for-the-badge&logo=github)](release-notes/1.2.18.md)
+[![Latest Release](https://img.shields.io/badge/release-v1.2.19-10b981?style=for-the-badge&logo=github)](release-notes/1.2.19.md)
 [![CPU Parity](https://img.shields.io/badge/CPU%20parity-100%25%20exact-059669?style=for-the-badge)](#performance)
 [![Speed vs CPU](https://img.shields.io/badge/speed-5.1--5.7x%20vs%20CPU-06b6d4?style=for-the-badge&logo=nvidia&logoColor=white)](#performance)
 [![CUDA Layouts](https://img.shields.io/badge/CUDA-2ch%20%E2%80%A2%205.1%20%E2%80%A2%206.1%20%E2%80%A2%207.1-76b900?style=for-the-badge)](#whats-inside)
-[![Media Pipeline Helper](https://img.shields.io/badge/Media%20Helper-v0.1.3-8b5cf6?style=for-the-badge)](#media-pipeline-helper-optional-3-node-integrity-pipeline)
+[![Media Pipeline Helper](https://img.shields.io/badge/Media%20Helper-v0.1.4-8b5cf6?style=for-the-badge)](#media-pipeline-helper-optional-3-node-integrity-pipeline)
 
 <p>
   <a href="#whats-inside"><b>Features</b></a> ·
@@ -34,7 +34,7 @@ Move FFmpeg EBU R128 `loudnorm` audio normalization onto **NVIDIA CUDA GPUs** in
 ![GPU Normalize Audio & Media Pipeline Helper Feature Overview](pictures/features-showcase.svg)
 
 > [!TIP]
-> **What's new in `v1.2.18` (`Media Pipeline Helper 0.1.3`):** Adds a finish-only **`In-Place Rejection Action`** (`skip` · `delete` · `error`; default `skip`) dropdown for in-place libraries when `GPU Normalize Audio` rejects a file (for example `noSelectedAudio`). In `delete` mode, `Media finish` enforces single-link (`nlink === 1`), canonical non-symlink, library-root containment, and matching file identity before unlinking the rejected file and requesting Tdarr removal (`removeFromTdarr: true`). See [release-notes/1.2.18.md](release-notes/1.2.18.md).
+> **What's new in `v1.2.19` (`Media Pipeline Helper 0.1.4`):** Completes anonymous-mount (`major == 0`, btrfs/FUSE) reboot `st_dev` tolerance across the entire retained-original retirement chain so post-import automatic original cleanup never stalls in `hold` after host reboots (non-anonymous block devices and any metadata/SHA-256 mismatch still fail closed). Builds on `v1.2.18`'s finish-only **`In-Place Rejection Action`** (`skip` · `delete` · `error`). See [release-notes/1.2.19.md](release-notes/1.2.19.md).
 
 ---
 
@@ -122,14 +122,14 @@ Stop Tdarr before replacing a version used by active jobs. The installer require
 
 <br/>
 
-1. Download `GPU_normalize_audio_tdarr-1.2.18.zip` from [GitHub Releases](https://github.com/CurlyFlow/GPU_normalizer_Tdarr/releases/tag/v1.2.18).
+1. Download `GPU_normalize_audio_tdarr-1.2.19.zip` from [GitHub Releases](https://github.com/CurlyFlow/GPU_normalizer_Tdarr/releases/tag/v1.2.19).
 2. Extract it into your Tdarr plugins directory **keeping the version folder** (do not flatten):
 
    ```text
-   FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.18/index.js
+   FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.19/index.js
    ```
 3. In Tdarr WebUI click **Sync Plugins** (or restart Tdarr Server/Node) and select **GPU Normalize Audio** under **Local** Flow Plugins.
-4. *(Optional 3-Node Pipeline)* The 1-command installer above installs **GPU Normalize Audio** only. **Media Pipeline Helper** ships in the release archive under `FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/0.1.3/`. The [helper source](src/mediaPipelineHelper/) alone cannot run as a plugin — its built package includes generated `index.js`, shared JS modules, and runtime lock/mux binaries. Install matching packages on the server and every node.
+4. *(Optional 3-Node Pipeline)* The 1-command installer above installs **GPU Normalize Audio** only. **Media Pipeline Helper** ships in the release archive under `FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/0.1.4/`. The [helper source](src/mediaPipelineHelper/) alone cannot run as a plugin — its built package includes generated `index.js`, shared JS modules, and runtime lock/mux binaries. Install matching packages on the server and every node.
 
 </details>
 
@@ -258,7 +258,7 @@ It enrolls only publications whose terminal processing evidence verifies and rep
 
 ## Architecture
 
-Active source for both public plugins lives under [`src/`](src/); immutable release snapshots live under [`FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/`](FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.18/) and [`FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/`](FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/0.1.3/) (older `<= 1.2.8` releases remain available via Git tags and GitHub Releases).
+Active source for both public plugins lives under [`src/`](src/); immutable release snapshots live under [`FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/`](FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.19/) and [`FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/`](FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/0.1.4/) (older `<= 1.2.8` releases remain available via Git tags and GitHub Releases).
 
 | Layer | Path | What It Owns |
 | --- | --- | --- |
@@ -272,10 +272,10 @@ Active source for both public plugins lives under [`src/`](src/); immutable rele
 
 ## Release History
 
-Use **`1.2.18`** for the latest normalizer (standalone or wrapped with bundled **`Media Pipeline Helper 0.1.3`**): finish-only **`In-Place Rejection Action`** (`skip`/`delete`/`error`, fail-closed single-link & library-root checks), building on `1.2.17` reboot-resilient anonymous `st_dev` verification and `1.2.16` atomic in-place replacement (zero `Replace Original File` dependency), at `1.2.13` speed with exact `100%` CPU parity ([release notes](release-notes/1.2.18.md)).
+Use **`1.2.19`** for the latest normalizer (standalone or wrapped with bundled **`Media Pipeline Helper 0.1.4`**): reboot-resilient anonymous `st_dev` handling across the full post-import original retirement chain, building on `1.2.18` finish-only **`In-Place Rejection Action`** (`skip`/`delete`/`error`) and `1.2.16` atomic in-place replacement (zero `Replace Original File` dependency), at `1.2.13` speed with exact `100%` CPU parity ([release notes](release-notes/1.2.19.md)).
 
 <details>
-<summary><b>Version &amp; Benchmark History (1.2.17 → 0.0.x)</b></summary>
+<summary><b>Version &amp; Benchmark History (1.2.19 → 0.0.x)</b></summary>
 
 <br/>
 
@@ -283,7 +283,8 @@ Use **`1.2.18`** for the latest normalizer (standalone or wrapped with bundled *
 
 | Version | 10 min GPU | 30 min GPU | Summary |
 | --- | ---: | ---: | --- |
-| **`1.2.18`** | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.3` with finish-only `In-Place Rejection Action` (`skip`/`delete`/`error`), single-link + library-root delete guardrails, and isolated prepare/finish policy validation ([notes](release-notes/1.2.18.md)). |
+| **`1.2.19`** | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.4` with reboot-resilient anonymous `st_dev` (`major == 0`) handling across the full retained-original verification & retirement chain ([notes](release-notes/1.2.19.md)). |
+| `1.2.18` | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.3` with finish-only `In-Place Rejection Action` (`skip`/`delete`/`error`), single-link + library-root delete guardrails, and isolated prepare/finish policy validation ([notes](release-notes/1.2.18.md)). |
 | `1.2.17` | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.2` with reboot-resilient anonymous `st_dev` publication verification and parallelized quality/contract gates ([notes](release-notes/1.2.17.md)). |
 | `1.2.16` | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.1` with atomic POSIX `rename(2)` in-place finish (removed `Replace Original File` & Output 4), standalone `.partial.old` recovery, and direct `ffprobe` fallback ([notes](release-notes/1.2.16.md)). |
 | `1.2.13` | `45.1s` | `127.2s` | Standard ISO `5.1`/`5.0` AAC layout fix (no PCE `unknown`), targeted fast version-refresh stream-copy repair, separate NVENC/CUDA locks, kernel-enforced `confirmFileDigest`, single-pass multi-audio/subtitle verification, transport clock reuse, stock downloader/Arr handoff, default-off production CPU oracle (`100%` parity, **`247.8s`** on `60min`, **`5.660x`** vs CPU). |

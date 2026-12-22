@@ -44,6 +44,26 @@ def path_metadata(path):
     return tuple(getattr(info, field) for field in FILE_IDENTITY_FIELDS)
 
 
+def same_anonymous_device(actual_dev, expected_dev):
+    """Anonymous Linux mounts (major 0, e.g. btrfs subvolumes / FUSE) may renumber st_dev across reboots."""
+    return (type(actual_dev) is int and type(expected_dev) is int
+            and 0 <= actual_dev < (1 << 64) and 0 <= expected_dev < (1 << 64)
+            and os.major(actual_dev) == 0 and os.major(expected_dev) == 0)
+
+
+def same_file_metadata(actual, expected, *, renamed=False):
+    """Exact metadata match, tolerating only anonymous-mount st_dev renumbering across host reboots."""
+    if not isinstance(actual, (list, tuple)) or not isinstance(expected, (list, tuple)):
+        return False
+    if len(actual) < len(FILE_IDENTITY_FIELDS) or len(expected) < len(FILE_IDENTITY_FIELDS):
+        return False
+    if any(type(v) is not int for v in actual[:7]) or any(type(v) is not int for v in expected[:7]):
+        return False
+    if actual[0] != expected[0] and not same_anonymous_device(actual[0], expected[0]):
+        return False
+    return tuple(actual[1:6]) == tuple(expected[1:6]) and (renamed or actual[6] == expected[6])
+
+
 def _assert_stable(path, descriptor, generation):
     fields = (*FILE_IDENTITY_FIELDS, 'st_uid', 'st_gid')
     after, current = os.fstat(descriptor), path.lstat()

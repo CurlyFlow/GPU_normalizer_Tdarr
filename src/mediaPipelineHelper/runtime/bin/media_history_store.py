@@ -11,6 +11,7 @@ from pathlib import Path
 import stat
 import logging
 
+from media_file_observation import same_anonymous_device
 from media_history_projection import project_history, validate_category
 from media_package_transaction import publication_entry
 from media_private_state import private_json, retain_private
@@ -270,12 +271,6 @@ def committed_publication_for_file(state_root, file, publication_path=None):
     return path, plan, result
 
 
-def _anonymous_dev_remapped(actual_dev, retained_dev):
-    return (type(actual_dev) is int and type(retained_dev) is int
-            and 0 <= actual_dev < (1 << 64) and 0 <= retained_dev < (1 << 64)
-            and os.major(actual_dev) == 0 and os.major(retained_dev) == 0)
-
-
 def _same_retained_metadata(metadata, retained, parent):
     if metadata == retained:
         return True
@@ -288,7 +283,7 @@ def _same_retained_metadata(metadata, retained, parent):
             or len(actual_parent) < 7 or len(retained_parent) < 7):
         return False
     actual_dev, retained_dev = actual_parent[0], retained_parent[0]
-    if actual_dev != retained_dev and not _anonymous_dev_remapped(actual_dev, retained_dev):
+    if actual_dev != retained_dev and not same_anonymous_device(actual_dev, retained_dev):
         return False
     consumed = set(metadata) < set(retained)
     if consumed:

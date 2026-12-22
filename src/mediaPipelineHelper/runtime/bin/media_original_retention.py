@@ -13,7 +13,7 @@ import stat
 from media_history_store import canonical_root, publication_record_digest
 from media_private_state import private_json, retain_private
 from media_package_transaction import component, move_exclusive, package_namespace, sync_directory
-from media_file_observation import path_identity, regular_file_descriptor
+from media_file_observation import path_identity, regular_file_descriptor, same_file_metadata
 
 
 def _path(value):
@@ -40,9 +40,12 @@ def _owned(assert_owner):
 
 
 def same_retained_generation(actual, expected, renamed):
-    # An intended rename changes ctime, but never content, inode, mode or mtime.
-    return (actual[:6] == expected[:6] and actual[7] == expected[7]
-            and (renamed or actual[6] == expected[6]))
+    # An intended rename changes ctime, and anonymous Linux mounts (major 0) may
+    # renumber st_dev across reboots, but never content, inode, mode, nlink, size or mtime.
+    return (isinstance(actual, (list, tuple)) and isinstance(expected, (list, tuple))
+            and len(actual) == 8 and len(expected) == 8
+            and same_file_metadata(actual, expected, renamed=renamed)
+            and actual[7] == expected[7])
 
 
 def _validate_retirement(root, record, retired):

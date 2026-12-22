@@ -23,7 +23,7 @@ def verify_retention_history(authority, paths, admitted, receipt):
             or receipt.get('status') != 'installed' or receipt.get('journal') != str(paths['journal'])
             or receipt.get('retained') != str(paths['original'])
             or receipt.get('destination') != str(paths['destination'])
-            or receipt.get('retainedIdentity') != retained
+            or not same_retained_generation(retained, receipt.get('retainedIdentity'), False)
             or not same_retained_generation(retained, expected['original'], True)
             or not same_retained_generation(receipt['destinationIdentity'], copied, True)):
         raise ValueError('Installed retention history differs from admission')

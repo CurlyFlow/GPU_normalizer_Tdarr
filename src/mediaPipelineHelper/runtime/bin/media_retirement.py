@@ -16,7 +16,7 @@ from urllib.parse import urlencode, urlsplit
 
 from arr_import_recovery import arr_get, imported_files_match, PolicyError
 from media_decision_audit import read_decision
-from media_file_observation import path_identity, path_metadata, regular_file_descriptor
+from media_file_observation import path_identity, path_metadata, regular_file_descriptor, same_file_metadata
 from media_flow_authority import FlowAuthority, FlowOwnershipError
 from media_history_store import publication_record_digest, verify_committed
 from media_package_transaction import package_namespace, sync_directory
@@ -106,7 +106,7 @@ def retained_terminal_proof(path, plan, report, decisions, registration):
         raise ValueError('Terminal decision differs from the original or imported generation')
     verify_retention_history(observed, paths, admission, installed)
     if (not retention_clear(paths['original']) or list(path_metadata(Path(archive['path']))) != list(archived[:7])
-            or list(path_metadata(paths['original'])) != installed['retainedIdentity'][:7]):
+            or not same_file_metadata(list(path_metadata(paths['original'])), installed['retainedIdentity'][:7])):
         raise ValueError('Archive or retained generation changed')
     return {'terminal': decision.stem, 'retainedIdentity': list(map(str, installed['retainedIdentity'])),
             'transaction': publication_record_digest([admission, installed, plan, result, registration]),
@@ -330,10 +330,11 @@ def _observe(request, authority, plan_path, read_file, read, now):
     observed = SimpleNamespace(job_file=source, library_id=owner['library'], state_root=plan_path.parent,
                                publication_owner=owner)
     paths = replacement_paths(observed, create=False)
+    original_meta = list(path_metadata(paths['original']))
     digest = publication_record_digest([proof, terminal, history, file, ticket])
     return SimpleNamespace(paths=paths, archive=archive, identity=identity, terminal=terminal, source=source,
                            output=output, download=download, digest=digest, proof=proof, enrollment=ticket,
-                           imported=(file, history), registration=registration)
+                           imported=(file, history), registration=registration, original_meta=original_meta)
 
 
 def _check_one(request, authority, ticket, read_file, read, clock):
@@ -411,12 +412,15 @@ def _check_one(request, authority, ticket, read_file, read, clock):
             raise ValueError('Terminal job changed')
         replace_private(head, {'state': 'retiring', **record}, before_commit=authority.assert_owner)
         authority.assert_owner()
+        current_original_meta = list(path_metadata(original))
         if (not sole_owner(checked.source.parent, checked.output.parent, archive) or checked.enrollment != private_json(ticket)
                 or not _policy(authority.state_root, request['cleanup']['arr'])
                 or not retention_clear(original)
                 or not _absent(checked.source.parent) or not _absent(checked.output)
                 or archive.resolve(strict=True) != archive
-                or list(path_metadata(archive)) != identity[:7] or list(path_metadata(original)) != retained):
+                or list(path_metadata(archive)) != identity[:7]
+                or current_original_meta != checked.original_meta
+                or not same_file_metadata(current_original_meta, retained)):
             raise ValueError('Retirement authority changed')
         original.unlink()
         sync_directory(original.parent)
