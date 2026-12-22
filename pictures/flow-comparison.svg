@@ -1,0 +1,216 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" role="img" aria-label="Typical Advanced Tdarr Flow (15+ nodes, 2 flows) vs GPU Normalize Audio Unified 3-Node Flow">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070b14"/>
+      <stop offset="100%" stop-color="#0d1526"/>
+    </linearGradient>
+    <radialGradient id="glowRed" cx="24%" cy="30%" r="48%">
+      <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#f43f5e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowGreen" cx="76%" cy="35%" r="50%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+    </radialGradient>
+    <marker id="arrRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/>
+    </marker>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+    <marker id="arrViolet" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/>
+    </marker>
+  </defs>
+
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+  </style>
+
+  <!-- Canvas -->
+  <rect width="1200" height="560" rx="18" fill="url(#bg)"/>
+  <rect width="1200" height="560" rx="18" fill="url(#glowRed)"/>
+  <rect width="1200" height="560" rx="18" fill="url(#glowGreen)"/>
+  <rect x="1" y="1" width="1198" height="558" rx="17" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Main Header -->
+  <text x="34" y="42" fill="#f8fafc" font-size="22" font-weight="800" letter-spacing="-0.3">Usual Advanced Tdarr Flow vs. Our Unified 3-Node Pipeline</text>
+  <text x="34" y="64" fill="#94a3b8" font-size="13">Replace 15+ brittle Community plugin chains and duplicate library flows with 3 deterministic, GPU-accelerated nodes.</text>
+
+  <!-- ==================== LEFT PANEL: TYPICAL SPAGHETTI FLOW ==================== -->
+  <g transform="translate(30, 84)">
+    <rect width="554" height="448" rx="14" fill="#0b111e" stroke="#7f1d1d" stroke-opacity="0.85" stroke-width="1.4"/>
+    <rect x="0" y="0" width="554" height="40" rx="13" fill="#450a0a" fill-opacity="0.72"/>
+    <circle cx="22" cy="20" r="5" fill="#f43f5e"/>
+    <text x="36" y="24.5" fill="#fecdd3" font-size="12.5" font-weight="800" letter-spacing="0.5">USUAL ADVANCED TDARR FLOW</text>
+    <rect x="372" y="9" width="166" height="22" rx="11" fill="#7f1d1d" fill-opacity="0.8"/>
+    <text x="455" y="23.5" text-anchor="middle" fill="#fecaca" font-size="10.5" font-weight="700">15+ NODES · 2 FLOWS</text>
+
+    <!-- Row 1 (L -> R) -->
+    <rect x="18"  y="58" width="114" height="34" rx="7" fill="#1e293b" stroke="#475569"/>
+    <text x="75"  y="79" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600">Input File</text>
+    <path d="M 132 75 L 149 75" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrSlate)"/>
+
+    <rect x="154" y="58" width="114" height="34" rx="7" fill="#1e293b" stroke="#475569"/>
+    <text x="211" y="79" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600">Check File Size</text>
+    <path d="M 268 75 L 285 75" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrSlate)"/>
+
+    <rect x="290" y="58" width="114" height="34" rx="7" fill="#1e293b" stroke="#475569"/>
+    <text x="347" y="79" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600">Reorder Streams</text>
+    <path d="M 404 75 L 421 75" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrSlate)"/>
+
+    <rect x="426" y="58" width="110" height="34" rx="7" fill="#1e293b" stroke="#475569"/>
+    <text x="481" y="79" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600">Strip PGS / Subs</text>
+
+    <!-- Connector Row 1 -> Row 2 -->
+    <path d="M 481 92 L 481 112" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrSlate)"/>
+
+    <!-- Row 2 (R -> L) -->
+    <rect x="426" y="117" width="110" height="34" rx="7" fill="#1e293b" stroke="#475569"/>
+    <text x="481" y="138" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600">Strip Commentary</text>
+    <path d="M 426 134 L 409 134" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrSlate)"/>
+
+    <rect x="290" y="117" width="114" height="34" rx="7" fill="#1e293b" stroke="#475569"/>
+    <text x="347" y="138" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600">Filter Audio Lang</text>
+    <path d="M 290 134 L 273 134" fill="none" stroke="#f87171" stroke-width="1.6" marker-end="url(#arrRed)"/>
+
+    <rect x="154" y="117" width="114" height="34" rx="7" fill="#450a0a" stroke="#f43f5e"/>
+    <text x="211" y="133" text-anchor="middle" fill="#fecdd3" font-size="10" font-weight="700">CPU Normalize</text>
+    <text x="211" y="145" text-anchor="middle" fill="#fda4af" font-size="9">1× speed · 23 min</text>
+    <path d="M 154 134 L 137 134" fill="none" stroke="#f87171" stroke-width="1.6" marker-end="url(#arrRed)"/>
+
+    <rect x="18"  y="117" width="114" height="34" rx="7" fill="#451a03" stroke="#f59e0b"/>
+    <text x="75"  y="133" text-anchor="middle" fill="#fde68a" font-size="10" font-weight="700">Add 2ch Stereo</text>
+    <text x="75"  y="145" text-anchor="middle" fill="#fcd34d" font-size="9">2nd pass · drift risk</text>
+
+    <!-- Connector Row 2 -> Row 3 + Tangled Branching -->
+    <path d="M 75 151 L 75 173" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrSlate)"/>
+    <!-- Side branch for "already HEVC" skipping NVENC -->
+    <path d="M 122 184 Q 211 160 347 174" fill="none" stroke="#f87171" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#arrRed)"/>
+    <text x="234" y="166" text-anchor="middle" fill="#fca5a5" font-size="8.5" class="mono">codec / HDR / DoVi branches</text>
+
+    <!-- Row 3 (L -> R) -->
+    <rect x="18"  y="178" width="114" height="34" rx="7" fill="#1e293b" stroke="#475569"/>
+    <text x="75"  y="199" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600">Check Codec/HDR</text>
+    <path d="M 132 195 L 149 195" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrSlate)"/>
+
+    <rect x="154" y="178" width="114" height="34" rx="7" fill="#1e293b" stroke="#475569"/>
+    <text x="211" y="194" text-anchor="middle" fill="#e2e8f0" font-size="10" font-weight="600">FFmpeg Begin</text>
+    <text x="211" y="206" text-anchor="middle" fill="#94a3b8" font-size="9">+ NVENC + Exec</text>
+    <path d="M 268 195 L 285 195" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrSlate)"/>
+
+    <rect x="290" y="178" width="114" height="34" rx="7" fill="#451a03" stroke="#f59e0b"/>
+    <text x="347" y="194" text-anchor="middle" fill="#fde68a" font-size="10" font-weight="700">Remux MP4</text>
+    <text x="347" y="206" text-anchor="middle" fill="#fcd34d" font-size="9">CTTS / chapter risk</text>
+    <path d="M 404 195 L 421 195" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrSlate)"/>
+
+    <rect x="426" y="178" width="110" height="34" rx="7" fill="#1e293b" stroke="#475569"/>
+    <text x="481" y="199" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600">Embed SRT Subs</text>
+
+    <!-- Connector Row 3 -> Row 4 -->
+    <path d="M 481 212 L 481 232" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrSlate)"/>
+
+    <!-- Row 4 (R -> L) -->
+    <rect x="426" y="237" width="110" height="34" rx="7" fill="#1e293b" stroke="#475569"/>
+    <text x="481" y="258" text-anchor="middle" fill="#e2e8f0" font-size="9.8" font-weight="600">Basic Health Check</text>
+    <path d="M 426 254 L 409 254" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrSlate)"/>
+
+    <rect x="290" y="237" width="114" height="34" rx="7" fill="#450a0a" stroke="#f43f5e"/>
+    <text x="347" y="253" text-anchor="middle" fill="#fecdd3" font-size="10" font-weight="700">Replace Original</text>
+    <text x="347" y="265" text-anchor="middle" fill="#fda4af" font-size="9">.partial.old hazards</text>
+    <path d="M 290 254 L 273 254" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrSlate)"/>
+
+    <rect x="154" y="237" width="114" height="34" rx="7" fill="#1e293b" stroke="#475569"/>
+    <text x="211" y="258" text-anchor="middle" fill="#e2e8f0" font-size="10.5" font-weight="600">Notify Radarr/Sonarr</text>
+    <path d="M 154 254 L 137 254" fill="none" stroke="#f87171" stroke-width="1.5" stroke-dasharray="3,2" marker-end="url(#arrRed)"/>
+
+    <rect x="18"  y="237" width="114" height="34" rx="7" fill="#1e293b" stroke="#7f1d1d" stroke-dasharray="4,2"/>
+    <text x="75"  y="253" text-anchor="middle" fill="#fda4af" font-size="10" font-weight="600">Manual Cleanup</text>
+    <text x="75"  y="265" text-anchor="middle" fill="#94a3b8" font-size="9">&amp; error triage</text>
+
+    <!-- Ghost Duplicate Flow Box -->
+    <rect x="18" y="286" width="518" height="44" rx="9" fill="#1c1117" stroke="#9f1239" stroke-width="1.2" stroke-dasharray="6,4"/>
+    <text x="277" y="305" text-anchor="middle" fill="#fda4af" font-size="11.5" font-weight="700">+ Separate Flow #2 Required for In-Place Archive Libraries</text>
+    <text x="277" y="321" text-anchor="middle" fill="#94a3b8" font-size="10.5">Duplicate settings, drift between download &amp; archive rules, manual English-only cleanup</text>
+
+    <!-- Pain-point Summary Box -->
+    <rect x="18" y="344" width="518" height="88" rx="10" fill="#140c12" stroke="#4c0519"/>
+    <text x="34" y="366" fill="#fda4af" font-size="11.5" font-weight="700">✕  Slow 1× CPU loudnorm (~23 min per 60 min 5.1 movie) &amp; no host-wide locks</text>
+    <text x="34" y="386" fill="#fda4af" font-size="11.5" font-weight="700">✕  Re-runs everything from scratch on retry (no verified checkpoint skip)</text>
+    <text x="34" y="406" fill="#fda4af" font-size="11.5" font-weight="700">✕  No original-relative hash / clock / frame proof before replacing files</text>
+    <text x="34" y="424" fill="#94a3b8" font-size="10.5">✕  Fragile cross-plugin state, manual Arr import cleanup, unguarded rejections</text>
+  </g>
+
+  <!-- Center VS Badge -->
+  <circle cx="600" cy="306" r="22" fill="#0f172a" stroke="#334155" stroke-width="2"/>
+  <text x="600" y="311" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="900" letter-spacing="0.5">VS</text>
+
+  <!-- ==================== RIGHT PANEL: OUR UNIFIED 3-NODE FLOW ==================== -->
+  <g transform="translate(616, 84)">
+    <rect width="554" height="448" rx="14" fill="#09151a" stroke="#10b981" stroke-opacity="0.7" stroke-width="1.6"/>
+    <rect x="0" y="0" width="554" height="40" rx="13" fill="#064e3b" fill-opacity="0.78"/>
+    <circle cx="22" cy="20" r="5" fill="#34d399"/>
+    <text x="36" y="24.5" fill="#d1fae5" font-size="12.5" font-weight="800" letter-spacing="0.5">OUR UNIFIED PIPELINE</text>
+    <rect x="356" y="9" width="182" height="22" rx="11" fill="#065f46"/>
+    <text x="447" y="23.5" text-anchor="middle" fill="#a7f3d0" font-size="10.5" font-weight="800">3 NODES · 1 FLOW FOR ALL</text>
+
+    <!-- Node 1: Media Prepare -->
+    <g transform="translate(22, 58)">
+      <rect width="364" height="72" rx="11" fill="#131932" stroke="#8b5cf6" stroke-width="1.6"/>
+      <rect x="0" y="0" width="8" height="72" rx="4" fill="#8b5cf6"/>
+      <text x="20" y="24" fill="#f8fafc" font-size="13.5" font-weight="800">1. Media Pipeline Helper <tspan fill="#c4b5fd" font-weight="700">(prepare)</tspan></text>
+      <text x="20" y="43" fill="#cbd5e1" font-size="11">Size &amp; readability admission · strip PGS/SDH/commentary</text>
+      <text x="20" y="60" fill="#a78bfa" font-size="9.8" class="mono">Global CPU/GPU flock · auto Download vs Archive</text>
+    </g>
+
+    <!-- Arrow Node 1 -> Node 2 -->
+    <path d="M 204 130 L 204 154" fill="none" stroke="#34d399" stroke-width="2.4" marker-end="url(#arrGreen)"/>
+    <text x="219" y="146" fill="#6ee7b7" font-size="10" font-weight="700">Out 1</text>
+
+    <!-- Node 2: GPU Normalize Audio -->
+    <g transform="translate(22, 160)">
+      <rect width="364" height="72" rx="11" fill="#0a221d" stroke="#10b981" stroke-width="1.8"/>
+      <rect x="0" y="0" width="8" height="72" rx="4" fill="#10b981"/>
+      <text x="20" y="24" fill="#f8fafc" font-size="13.5" font-weight="800">2. GPU Normalize Audio <tspan fill="#6ee7b7" font-weight="700">(CUDA 5.66×)</tspan></text>
+      <text x="20" y="43" fill="#cbd5e1" font-size="11">Streaming 2-pass loudnorm (2ch–7.1) + 2ch fallback · rms=0</text>
+      <text x="20" y="60" fill="#6ee7b7" font-size="9.8" class="mono">Early GPU release · direct ISO audio_clock_mux</text>
+    </g>
+
+    <!-- Arrows Node 2 -> Node 3 (Out 1 + Out 2) -->
+    <path d="M 154 232 L 154 256" fill="none" stroke="#34d399" stroke-width="2.4" marker-end="url(#arrGreen)"/>
+    <text x="118" y="248" fill="#6ee7b7" font-size="10" font-weight="700">Out 1</text>
+
+    <path d="M 256 232 L 256 256" fill="none" stroke="#fbbf24" stroke-width="2" stroke-dasharray="4,3" marker-end="url(#arrAmber)"/>
+    <text x="268" y="248" fill="#fcd34d" font-size="10" font-weight="700">Out 2 (reject)</text>
+
+    <!-- Node 3: Media Finish -->
+    <g transform="translate(22, 262)">
+      <rect width="364" height="72" rx="11" fill="#0d1d2b" stroke="#06b6d4" stroke-width="1.6"/>
+      <rect x="0" y="0" width="8" height="72" rx="4" fill="#06b6d4"/>
+      <text x="20" y="24" fill="#f8fafc" font-size="13.5" font-weight="800">3. Media Pipeline Helper <tspan fill="#67e8f9" font-weight="700">(finish)</tspan></text>
+      <text x="20" y="43" fill="#cbd5e1" font-size="11">HEVC/AV1 copy or NVENC · +faststart MP4 · integrity proof</text>
+      <text x="20" y="60" fill="#67e8f9" font-size="9.8" class="mono">Arr publish+cleanup OR atomic rename(2) / delete</text>
+    </g>
+
+    <!-- Right-side Out 3 Checkpoint Fast-Path Curve -->
+    <path d="M 386 94 L 468 94 L 468 298 L 394 298" fill="none" stroke="#a78bfa" stroke-width="2.2" stroke-dasharray="6,4" marker-end="url(#arrViolet)"/>
+    <rect x="406" y="168" width="126" height="56" rx="10" fill="#1e1b4b" stroke="#8b5cf6" stroke-width="1.3"/>
+    <text x="469" y="188" text-anchor="middle" fill="#ddd6fe" font-size="10.8" font-weight="800">Out 3 Fast-Path</text>
+    <text x="469" y="203" text-anchor="middle" fill="#c4b5fd" font-size="9.5">Verified checkpoint</text>
+    <text x="469" y="216" text-anchor="middle" fill="#a78bfa" font-size="9.5">skips re-encode</text>
+
+    <!-- Win Summary Box -->
+    <rect x="24" y="344" width="506" height="88" rx="10" fill="#071b18" stroke="#065f46"/>
+    <text x="40" y="366" fill="#6ee7b7" font-size="11.5" font-weight="700">✓  5.66× faster CUDA loudnorm (4.1 min vs 23.4 min) · 100% CPU parity</text>
+    <text x="40" y="386" fill="#6ee7b7" font-size="11.5" font-weight="700">✓  1 shared flow handles Downloads + In-Place Archives automatically</text>
+    <text x="40" y="406" fill="#6ee7b7" font-size="11.5" font-weight="700">✓  Original-relative hash, clock &amp; frame proofs + Out 3 retry skip</text>
+    <text x="40" y="424" fill="#a7f3d0" font-size="10.5">✓  Atomic rename(2), host flock locks, Arr retirement &amp; safe reject delete</text>
+  </g>
+</svg>

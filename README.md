@@ -72,7 +72,16 @@ Tested on **i9-9900K @ 5 GHz (fresh CPU reference)** vs. **NVIDIA GTX 1050 Ti (G
 
 ## Flow Topologies
 
+![Usual Advanced Tdarr Flow vs. Our Unified 3-Node Pipeline](pictures/flow-comparison.svg)
+
+<details>
+<summary><b>Detailed Signal &amp; Routing Architecture (Download Staging vs. In-Place Archive + Standalone)</b></summary>
+
+<br/>
+
 ![Unified 3-Node Pipeline and Standalone Flow Architecture](pictures/pipeline-architecture.svg)
+
+</details>
 
 ### 1. Standalone Normalizer Flow
 
