@@ -14,7 +14,7 @@ const { mediaTools } = require("./media/evidence/mediaTools");
 const { rejectInferiorPublication } = require("./pipelineQualityRejection");
 const { recordProcessingDecision } = require("./pipelineDecisionAudit");
 const { parseInPlaceRejectionAction, pipelineSettings } = require("./pipelineSettings");
-const { handleInPlaceRejection, replaceFileInPlaceAtomic } = require("./inPlaceReplacement");
+const { bindLibraryFile, handleInPlaceRejection, replaceFileInPlaceAtomic } = require("./inPlaceReplacement");
 const { setTimeout: delay } = require("node:timers/promises");
 
 function pipelineContext(args, context, dependencies) {
@@ -33,7 +33,7 @@ function pipelineContext(args, context, dependencies) {
   // Admitted once per job at the first phase: prepared copy + audio output, then audio output
   // + finished MP4. Companion embedding and a retimed audio transport each add one full-size
   // copy, but both are decided later (Media finish video plan, normalizer plan); not reserved.
-  const runPhase = dependencies.runPhase || ((resource, task) => runResourceTask(working, resource, task, { cacheCopies: 2 }));
+  const runPhase = dependencies.runPhase || ((resource, task, cacheCopies = 2) => runResourceTask(working, resource, task, { cacheCopies }));
   return { working, settings, inPlaceRejectionAction, runtime, runPhase, publish: dependencies.publish || publishPackage };
 }
 
@@ -99,6 +99,8 @@ async function preparePipeline(args, context, dependencies = {}) {
     working.variables.mediaPipelineInPlace = {
       schema: "media-in-place.v1",
       originalId,
+      // Reserves for the whole job: in place, only the audio output is a full-size copy.
+      identity: await runPhase("cpu", () => bindLibraryFile(working.inputFileObj, originalId, runtime.probe), 1),
     };
     working.jobLog("Library replaces files in place: routing to audio normalization and atomic in-place finish.");
     return { outputFileObj: working.inputFileObj, outputNumber: 1, variables: working.variables };
@@ -166,7 +168,7 @@ async function finishPipeline(args, context, dependencies = {}) {
   const phase = pipelineContext(args, context, dependencies);
   const { working, settings, runtime, runPhase, publish } = phase;
   if (working.variables.mediaPipelineInPlace) {
-    const { originalId } = working.variables.mediaPipelineInPlace;
+    const { originalId, identity } = working.variables.mediaPipelineInPlace;
     if (typeof originalId !== "string" || !originalId) {
       throw new Error("In-place finish requires original file identity");
     }
@@ -174,6 +176,7 @@ async function finishPipeline(args, context, dependencies = {}) {
       return await runPhase("cpu", () => (dependencies.rejectInPlace || handleInPlaceRejection)({
         args: working,
         originalPath: originalId,
+        identity,
         rejection: working.variables.gpuNormalizeAudioRejection,
         action: phase.inPlaceRejectionAction,
       }));
@@ -182,6 +185,7 @@ async function finishPipeline(args, context, dependencies = {}) {
       args: working,
       sourcePath: working.inputFileObj._id,
       originalPath: originalId,
+      identity,
     }));
   }
   if (finishContract(working)) return await finishRejection(phase);

@@ -109,7 +109,7 @@ function buildQualityTasks(root, { skipLocal = false } = {}) {
     contracts("fabrik-package-smoke", "tools/fabrik/dev-smoke", []);
   }
   if (!skipLocal) {
-    for (const name of ["audio-rejection", "mp4-chapter", "pipeline-lifecycle", "pipeline-media", "measurement-store"]) {
+    for (const name of ["audio-rejection", "mp4-chapter", "pipeline-lifecycle", "pipeline-in-place", "pipeline-media", "measurement-store"]) {
       const file = `work/${name}.test.mjs`;
       if (exists(file)) contracts(`contracts-${name}`, process.execPath, ["--test", file]);
     }
