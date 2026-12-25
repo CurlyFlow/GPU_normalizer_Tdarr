@@ -536,19 +536,26 @@ def _check_one(request, authority, ticket, read_file, read, clock, *, require_jo
             if (proof['transaction'] != publication_record_digest(transaction)
                     or _terminal(read_file, checked.output, authority.library_id) != checked.terminal):
                 raise HoldReason('terminal-mismatch', 'Terminal job changed')
+
+            def verify_retire_preconditions():
+                authority.assert_owner()
+                if not sole_owner(checked.source.parent, checked.output.parent, archive):
+                    raise HoldReason('not-sole-owner', 'Terminal job ownership changed')
+                if not retention_clear(original):
+                    raise HoldReason('pinned-or-active', 'Pinned or active retention transaction')
+                current_original_meta = list(path_metadata(original))
+                if (checked.enrollment != private_json(ticket)
+                        or not _policy(authority.state_root, request['cleanup']['arr'])
+                        or not _absent(checked.source.parent) or not _absent(checked.output)
+                        or archive.resolve(strict=True) != archive
+                        or list(path_metadata(archive)) != identity[:7]
+                        or current_original_meta != checked.original_meta
+                        or not same_file_metadata(current_original_meta, retained)):
+                    raise ValueError('Retirement authority changed')
+
+            replace_private(head, {'state': 'retiring', **record}, before_commit=verify_retire_preconditions)
             entered_retiring = True
-            replace_private(head, {'state': 'retiring', **record}, before_commit=authority.assert_owner)
-            authority.assert_owner()
-            current_original_meta = list(path_metadata(original))
-            if (not sole_owner(checked.source.parent, checked.output.parent, archive) or checked.enrollment != private_json(ticket)
-                    or not _policy(authority.state_root, request['cleanup']['arr'])
-                    or not retention_clear(original)
-                    or not _absent(checked.source.parent) or not _absent(checked.output)
-                    or archive.resolve(strict=True) != archive
-                    or list(path_metadata(archive)) != identity[:7]
-                    or current_original_meta != checked.original_meta
-                    or not same_file_metadata(current_original_meta, retained)):
-                raise ValueError('Retirement authority changed')
+            verify_retire_preconditions()
             original.unlink()
             sync_directory(original.parent)
             retain_private(original.parent.parent / 'retired.json', record)
@@ -560,7 +567,9 @@ def _check_one(request, authority, ticket, read_file, read, clock, *, require_jo
         if not entered_retiring and hold_at is not None:
             try:
                 with lease():
-                    _write_hold(head, hold_at, _hold_reason_code(error), authority)
+                    current_head = private_json(head, missing_ok=True)
+                    if not isinstance(current_head, dict) or current_head.get('state') != 'retiring':
+                        _write_hold(head, hold_at, _hold_reason_code(error), authority)
             except FlowOwnershipError as hold_error:
                 # Sibling episodes may enter the package during _observe(); keep
                 # the in-progress hold marker without aborting the Finish job.
