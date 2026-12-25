@@ -4,14 +4,17 @@ Default whenever Media finish has an Arr connection: an original is kept only un
 its ordinary import is proven twice. `.retain` pins a library or one original.
 """
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 import fcntl
+import http.client
 import os
 from pathlib import Path, PurePosixPath
 import re
 import stat
 import time
 from types import SimpleNamespace
+import urllib.error
 from urllib.parse import urlencode, urlsplit
 
 from arr_import_recovery import arr_get, imported_files_match, PolicyError
@@ -25,9 +28,118 @@ from media_verified_replacement import replacement_paths
 from tdarr_media_names import probe_naming_facts
 
 
-_HOLD_ERRORS = (ValueError, KeyError, TypeError, OSError, AttributeError, IndexError, OverflowError, PolicyError)
+_HOLD_ERRORS = (ValueError, KeyError, TypeError, OSError, AttributeError,
+                IndexError, OverflowError, PolicyError, http.client.HTTPException)
 _STAGED_LIMIT = 4096
 _CLI_STDIN_LIMIT = 4 * 1024 * 1024
+SWEEP_LOCK_NAME = '.cleanup-sweep.lock'
+HOLD_BACKOFF_SECONDS = (120, 600, 3600, 21600, 86400)
+MAX_FINISH_SWEEP_TICKETS = 25
+_CACHEABLE_ENDPOINTS = frozenset({
+    'queue?page=1&pageSize=1000',
+    'rootfolder',
+    'history?' + urlencode({'page': 1, 'pageSize': 1000, 'sortKey': 'date',
+                            'sortDirection': 'descending', 'eventType': 3}),
+})
+_SWEEP_CACHE = ContextVar('media_retirement_sweep_cache', default=None)
+
+
+def _is_arr_transport_error(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code >= 500
+    return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException))
+
+
+def _hold_count(head):
+    if not isinstance(head, dict) or head.get('state') != 'hold':
+        return 0
+    raw = head.get('holdCount', 1)
+    return raw if type(raw) is int and raw >= 1 else 1
+
+
+def _hold_cooldown(head):
+    if not isinstance(head, dict) or head.get('state') != 'hold':
+        return 120
+    count = _hold_count(head)
+    return HOLD_BACKOFF_SECONDS[min(max(count, 1), len(HOLD_BACKOFF_SECONDS)) - 1]
+
+
+def _next_hold_count(previous, reason):
+    if reason == 'in-progress':
+        return _hold_count(previous) or 1
+    if isinstance(previous, dict) and previous.get('state') == 'hold' and previous.get('reason') == reason:
+        return min(_hold_count(previous) + 1, 10)
+    return 1
+
+
+@contextmanager
+def _sweep_lock(state_root):
+    lock_path = Path(state_root) / SWEEP_LOCK_NAME
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+            raise ValueError('Unsafe cleanup sweep lock')
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+class _SweepCache:
+    """Per-sweep cache of library-wide Arr GETs and state-root publication/decision index."""
+
+    def __init__(self, state_root, read):
+        self.state_root = Path(state_root)
+        self._raw_read = read
+        self._responses = {}
+        self._publications = None
+        self._decision_receipts = None
+
+    def read(self, inputs, endpoint):
+        if endpoint not in _CACHEABLE_ENDPOINTS:
+            return self._raw_read(inputs, endpoint)
+        key = (inputs.get('arr'), inputs.get('arr_host'), endpoint)
+        if key not in self._responses:
+            self._responses[key] = self._raw_read(inputs, endpoint)
+        return self._responses[key]
+
+    def _build_publications(self):
+        if self._publications is not None:
+            return
+        sources, targets, downloads = {}, {}, {}
+        for other in state_records(self.state_root, '*.plan'):
+            plan = private_json(other)
+            reg = private_json(other.with_suffix('.history-registration'), missing_ok=True)
+            sources.setdefault(Path(plan['source']).parent, set()).add(other)
+            targets.setdefault(plan['target'], set()).add(other)
+            if isinstance(reg, dict) and reg.get('nzo_id') is not None:
+                downloads.setdefault(reg['nzo_id'], set()).add(other)
+        self._publications = (sources, targets, downloads)
+
+    def check_unique(self, path, source, output, download):
+        self._build_publications()
+        sources, targets, downloads = self._publications
+        conflicts = (sources.get(source.parent, set()) | targets.get(str(output), set())
+                     | downloads.get(download, set())) - {path}
+        if conflicts:
+            raise HoldReason('conflicting-publication', 'Conflicting publication generation')
+        if (not _absent(path.with_suffix('.publication-correction'))
+                or any(path.parent.glob(path.stem + '.quality-rejection*'))):
+            raise HoldReason('conflicting-publication', 'Publication has a correction or rejection')
+
+    def decisions_for_receipt(self, receipt_path):
+        if self._decision_receipts is None:
+            receipts = {}
+            for after in state_records(self.state_root, '*.decision-after'):
+                try:
+                    receipt = read_decision(self.state_root, after, '.decision-after')['mediaAfterActual']['publicationReceipt']
+                except (ValueError, KeyError, TypeError, OSError, RecursionError):
+                    continue
+                receipts.setdefault(receipt, []).append(after)
+            self._decision_receipts = receipts
+        return self._decision_receipts.get(receipt_path, [])
 
 
 def _staged_job_path(row):
@@ -109,8 +221,8 @@ def _call_with_hold_reason(code, func, *args, **kwargs):
         raise HoldReason(code, str(error)) from error
 
 
-def _write_hold(head, at, reason, authority):
-    replace_private(head, {'state': 'hold', 'at': at, 'reason': reason},
+def _write_hold(head, at, reason, authority, *, hold_count=1):
+    replace_private(head, {'state': 'hold', 'at': at, 'reason': reason, 'holdCount': hold_count},
                     before_commit=authority.assert_owner)
 
 
@@ -415,7 +527,21 @@ def _retirable(plan):
         return False
 
 
-def _observe(request, authority, plan_path, read_file, read, now):
+def _has_retention_dir(plan_path, plan):
+    try:
+        result = private_json(plan_path.with_suffix('.result'))
+        owner = plan['publicationOwner']
+        source = Path(result['originalSource'])
+        observed = SimpleNamespace(job_file=source, library_id=owner['library'],
+                                   state_root=plan_path.parent, publication_owner=owner)
+        base = replacement_paths(observed, create=False)['original'].parent.parent
+        return base.exists() or base.is_symlink()
+    except (ValueError, KeyError, TypeError, OSError):
+        return False
+
+
+def _observe(request, authority, plan_path, read_file, read, now, *, cache=None):
+    obs_read = cache.read if cache is not None else read
     inputs = request['cleanup']
     ticket = private_json(plan_path.with_suffix('.cleanup'))
     plan = private_json(plan_path)
@@ -442,13 +568,16 @@ def _observe(request, authority, plan_path, read_file, read, now):
     _call_with_hold_reason('admission-invalid', require_retirable_admission, admission)
     installed = _call_with_hold_reason('admission-invalid', private_json, paths['journal'].with_suffix('.json.installed'))
     terminal = _terminal(read_file, output, authority.library_id)
-    registration = download_registration(inputs, read, plan_path, result)
+    registration = download_registration(inputs, obs_read, plan_path, result)
     download = registration['nzo_id']
-    _unique_publication(plan_path, source, output, download)
-    file, history = imported_archive(inputs, read, download, result, now)
+    if cache is not None:
+        cache.check_unique(plan_path, source, output, download)
+    else:
+        _unique_publication(plan_path, source, output, download)
+    file, history = imported_archive(inputs, obs_read, download, result, now)
     if file['size'] != installed['destinationIdentity'][4]:
         raise HoldReason('import-mismatch', 'Archive size differs from published media')
-    archive = archive_view(inputs, read, file, request['libraries']())
+    archive = archive_view(inputs, obs_read, file, request['libraries']())
     if (archive.resolve(strict=True) != archive or archive.suffix.lower() != '.mp4'
             or any(Path(request[root]) in archive.parents for root in ('stateRoot', 'stagingRoot', 'completedRoot'))):
         raise HoldReason('archive-view', 'Archive outside canonical library')
@@ -461,7 +590,8 @@ def _observe(request, authority, plan_path, read_file, read, now):
     report = {'originalSource': str(source), 'publishedPath': str(output), 'publishedName': result['publishedName'],
               'downloadId': download, 'receipt': str(plan_path.with_suffix('.result')),
               'files': [{'path': str(archive), 'actualMedia': {'identity': identity}}]}
-    decisions = state_records(plan_path.parent, '*.decision-after')
+    decisions = (cache.decisions_for_receipt(report['receipt']) if cache is not None
+                 else state_records(plan_path.parent, '*.decision-after'))
     proof = retained_terminal_proof(plan_path, plan, report, decisions, registration,
                                     archive_identity_mode=archive_mode)
     if Path(ticket['decision']) != plan_path.parent / (proof['terminal'] + '.decision-after'):
@@ -474,7 +604,7 @@ def _observe(request, authority, plan_path, read_file, read, now):
                            archive_mode=archive_mode)
 
 
-def _check_one(request, authority, ticket, read_file, read, clock, *, require_job=True):
+def _check_one(request, authority, ticket, read_file, read, clock, *, require_job=True, cache=None):
     # Invalidate the prior observation before any fallible read. A process
     # interrupted after intent cannot authorize another unlink on restart.
     head = ticket.with_suffix('.cleanup-state')
@@ -508,20 +638,36 @@ def _check_one(request, authority, ticket, read_file, read, clock, *, require_jo
 
     entered_retiring = False
     hold_at = None
+    previous = None
     try:
         with lease():
             previous = private_json(head, missing_ok=True)
-            if previous and (previous['state'] not in ('hold', 'observed') or clock() - previous['at'] < 120):
+            if previous and (previous['state'] not in ('hold', 'observed')
+                             or clock() - previous['at'] < _hold_cooldown(previous)):
                 return 0
+            if (isinstance(previous, dict) and previous.get('state') == 'hold'
+                    and previous.get('reason') == 'no-retention-dir'):
+                plan_path = ticket.with_suffix('.plan')
+                if not _has_retention_dir(plan_path, private_json(plan_path)):
+                    return 0
             started = clock()
-            _write_hold(head, started, 'in-progress', authority)
+            in_progress_count = _hold_count(previous) or 1
+            if in_progress_count > 1:
+                _write_hold(head, started, 'in-progress', authority, hold_count=in_progress_count)
+            else:
+                _write_hold(head, started, 'in-progress', authority)
             hold_at = started
             if not sole_owner(*publication_paths()):
-                _write_hold(head, hold_at, 'not-sole-owner', authority)
+                next_count = _next_hold_count(previous, 'not-sole-owner')
+                if next_count > 1:
+                    _write_hold(head, hold_at, 'not-sole-owner', authority, hold_count=next_count)
+                else:
+                    _write_hold(head, hold_at, 'not-sole-owner', authority)
                 return 0
         # Keep only the per-publication lock across Arr calls and full media reads.
         plan_path = ticket.with_suffix('.plan')
-        checked = _observe(request, authority, plan_path, read_file, read, clock())
+        checked = _observe(request, authority, plan_path, read_file, read, clock(),
+                           cache=cache if cache is not None else _SWEEP_CACHE.get())
         current = {'state': 'observed', 'at': clock(), 'digest': checked.digest}
         if (not previous or previous['state'] != 'observed' or previous.get('digest') != checked.digest
                 or not 120 <= current['at'] - previous['at'] <= 86400):
@@ -594,7 +740,12 @@ def _check_one(request, authority, ticket, read_file, read, clock, *, require_jo
                 with lease():
                     current_head = private_json(head, missing_ok=True)
                     if not isinstance(current_head, dict) or current_head.get('state') != 'retiring':
-                        _write_hold(head, hold_at, _hold_reason_code(error), authority)
+                        reason = _hold_reason_code(error)
+                        next_count = _next_hold_count(previous, reason)
+                        if next_count > 1:
+                            _write_hold(head, hold_at, reason, authority, hold_count=next_count)
+                        else:
+                            _write_hold(head, hold_at, reason, authority)
             except FlowOwnershipError as hold_error:
                 # Sibling episodes may enter the package during _observe(); keep
                 # the in-progress hold marker without aborting the Finish job.
@@ -610,7 +761,8 @@ def _due_tickets(root, now):
             continue
         try:
             head = private_json(ticket.with_suffix('.cleanup-state'), missing_ok=True)
-            if not _retirable(private_json(ticket.with_suffix('.plan'))):
+            plan = private_json(ticket.with_suffix('.plan'))
+            if not _retirable(plan):
                 continue
         except (ValueError, OSError, RecursionError):
             continue
@@ -619,7 +771,11 @@ def _due_tickets(root, now):
         if head is None:
             due.append((1, 0, ticket))
         elif (isinstance(head, dict) and head.get('state') in ('hold', 'observed')
-              and type(head.get('at')) in (int, float) and 0 < head['at'] <= now - 120):
+              and type(head.get('at')) in (int, float)
+              and 0 < head['at'] <= now - _hold_cooldown(head)):
+            if (head.get('state') == 'hold' and head.get('reason') == 'no-retention-dir'
+                    and not _has_retention_dir(ticket.with_suffix('.plan'), plan)):
+                continue
             due.append((0 if head['state'] == 'observed' else 2, head['at'], ticket))
     return [ticket for *_, ticket in sorted(due)]
 
@@ -638,29 +794,40 @@ def sweep(request, read_staged, read_file, *, read=arr_get, now=time.time):
             or authority.job_file.resolve(strict=True) != authority.job_file or not authority.job_file.is_file()):
         return 0
     try:
-        with authority.acquire(authority.job_file.parent, request['stagingRoot'], request['completedRoot']):
-            due = _due_tickets(authority.state_root, now())
-    except FlowOwnershipError as error:
-        # Sibling episodes may finish concurrently. Only retirement needs
-        # exclusive package ownership; keep the current job's own guards.
-        if error.code == 'TDARR_OWNER_CONFLICT':
-            return 0
-        raise
-    count, deadline = 0, now() + SWEEP_SECONDS
-    for ticket in due:
-        if now() >= deadline:
-            break
-        try:
-            with regular_file_descriptor(ticket) as (descriptor, _):
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                count += _check_one(request, authority, ticket, read_file, read, now)
-        except FlowOwnershipError as error:
-            if error.code == 'TDARR_OWNER_CONFLICT':
-                return count
-            raise
-        except _HOLD_ERRORS:
-            continue
-    return count
+        with _sweep_lock(authority.state_root):
+            try:
+                with authority.acquire(authority.job_file.parent, request['stagingRoot'], request['completedRoot']):
+                    due = _due_tickets(authority.state_root, now())
+            except FlowOwnershipError as error:
+                # Sibling episodes may finish concurrently. Only retirement needs
+                # exclusive package ownership; keep the current job's own guards.
+                if error.code == 'TDARR_OWNER_CONFLICT':
+                    return 0
+                raise
+            count, checked, deadline = 0, 0, now() + SWEEP_SECONDS
+            token = _SWEEP_CACHE.set(_SweepCache(authority.state_root, read))
+            try:
+                for ticket in due:
+                    if now() >= deadline or checked >= MAX_FINISH_SWEEP_TICKETS:
+                        break
+                    try:
+                        with regular_file_descriptor(ticket) as (descriptor, _):
+                            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            checked += 1
+                            count += _check_one(request, authority, ticket, read_file, read, now)
+                    except FlowOwnershipError as error:
+                        if error.code == 'TDARR_OWNER_CONFLICT':
+                            return count
+                        raise
+                    except _HOLD_ERRORS as error:
+                        if _is_arr_transport_error(error):
+                            break
+                        continue
+            finally:
+                _SWEEP_CACHE.reset(token)
+            return count
+    except BlockingIOError:
+        return 0
 
 
 def sweep_idle(request, read_staged, read_file, *, read=arr_get, now=time.time):
@@ -675,52 +842,68 @@ def sweep_idle(request, read_staged, read_file, *, read=arr_get, now=time.time):
     budget = request.get('budgetSeconds', SWEEP_SECONDS)
     if isinstance(budget, bool) or not isinstance(budget, (int, float)) or not 0 < budget <= SWEEP_SECONDS:
         raise ValueError('Invalid sweep budget')
+    max_tickets = request.get('maxTickets')
+    if max_tickets is not None and (isinstance(max_tickets, bool) or not isinstance(max_tickets, int) or max_tickets <= 0):
+        raise ValueError('Invalid sweep ticket limit')
     if not _connection_valid(cleanup) or not _policy(Path(state_root), cleanup['arr']):
         return None
-    authority = _IdleRetirementAuthority(library_id, state_root, read_staged)
-    with authority.acquire(None, staging_root, completed_root):
-        due = _due_tickets(authority.state_root, now())
-    checked = observed = retired = held = skipped = 0
-    deadline = now() + budget
-    for ticket in due:
-        if now() >= deadline:
-            break
-        head = ticket.with_suffix('.cleanup-state')
-        try:
-            with regular_file_descriptor(ticket) as (descriptor, _):
-                try:
-                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    skipped += 1
-                    continue
-                before_head = private_json(head, missing_ok=True)
-                try:
-                    delta = _check_one(request, authority, ticket, read_file, read, now, require_job=False)
-                except _HOLD_ERRORS:
-                    checked += 1
-                    held += 1
-                    continue
-                if delta:
-                    checked += 1
-                    retired += delta
-                    continue
-                after_head = private_json(head, missing_ok=True)
-                if after_head == before_head:
-                    skipped += 1
-                elif isinstance(after_head, dict) and after_head.get('state') == 'observed':
-                    checked += 1
-                    observed += 1
-                else:
-                    checked += 1
-                    held += 1
-        except BlockingIOError:
-            skipped += 1
-            continue
-        except _HOLD_ERRORS:
-            held += 1
-            continue
-    return {'due': len(due), 'checked': checked, 'observed': observed,
-            'retired': retired, 'held': held, 'skipped': skipped}
+    try:
+        with _sweep_lock(Path(state_root)):
+            authority = _IdleRetirementAuthority(library_id, state_root, read_staged)
+            with authority.acquire(None, staging_root, completed_root):
+                due = _due_tickets(authority.state_root, now())
+            checked = observed = retired = held = skipped = attempted = 0
+            deadline = now() + budget
+            token = _SWEEP_CACHE.set(_SweepCache(authority.state_root, read))
+            try:
+                for ticket in due:
+                    if now() >= deadline or (max_tickets is not None and attempted >= max_tickets):
+                        break
+                    head = ticket.with_suffix('.cleanup-state')
+                    try:
+                        with regular_file_descriptor(ticket) as (descriptor, _):
+                            try:
+                                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            except BlockingIOError:
+                                skipped += 1
+                                continue
+                            attempted += 1
+                            before_head = private_json(head, missing_ok=True)
+                            try:
+                                delta = _check_one(request, authority, ticket, read_file, read, now, require_job=False)
+                            except _HOLD_ERRORS as error:
+                                checked += 1
+                                held += 1
+                                if _is_arr_transport_error(error):
+                                    break
+                                continue
+                            if delta:
+                                checked += 1
+                                retired += delta
+                                continue
+                            after_head = private_json(head, missing_ok=True)
+                            if after_head == before_head:
+                                skipped += 1
+                            elif isinstance(after_head, dict) and after_head.get('state') == 'observed':
+                                checked += 1
+                                observed += 1
+                            else:
+                                checked += 1
+                                held += 1
+                    except BlockingIOError:
+                        skipped += 1
+                        continue
+                    except _HOLD_ERRORS as error:
+                        held += 1
+                        if _is_arr_transport_error(error):
+                            break
+                        continue
+            finally:
+                _SWEEP_CACHE.reset(token)
+            return {'due': len(due), 'checked': checked, 'observed': observed,
+                    'retired': retired, 'held': held, 'skipped': skipped}
+    except BlockingIOError:
+        return {'due': 0, 'checked': 0, 'observed': 0, 'retired': 0, 'held': 0, 'skipped': 0}
 
 
 def _cli_sweep_idle(stdin_buffer):
