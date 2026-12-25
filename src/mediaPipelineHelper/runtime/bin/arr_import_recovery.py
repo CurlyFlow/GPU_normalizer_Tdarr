@@ -43,13 +43,14 @@ def read_import_receipt(path):
 
 
 def import_history_events(file, download_id, plan, prior_ids, history):
+    allowed_paths = set(plan['sourceSizes']) if 'sourceSizes' in plan else {file}
     events = [entry for entry in history
             if entry.get('id') not in prior_ids
             and (entry.get('downloadId') == download_id if download_id is not None else
                  entry.get('downloadId') is None or isinstance(entry.get('downloadId'), str))
             and entry.get(plan['entityKey']) in plan['entityIds']
             and entry.get('eventType') == 'downloadFolderImported'
-            and entry.get('data', {}).get('droppedPath') == file
+            and entry.get('data', {}).get('droppedPath') in allowed_paths
             and entry.get('data', {}).get('importedPath')]
     # Untracked means no downloader ID was supplied to the command. Arr may
     # resolve one itself from grab history. The fresh exact source/entity event
@@ -76,6 +77,79 @@ def ordinary_import_command(kind, file, download_id):
     return command
 
 
+def _validate_source_sizes(plan, kind, file):
+    if 'sourceSizes' not in plan:
+        return True
+    sizes = plan['sourceSizes']
+    if (kind != 'sonarr' or not isinstance(sizes, dict) or not sizes
+            or sizes.get(file) != plan.get('sourceSize')):
+        return False
+    parent = PurePosixPath(file).parent
+    for target, size in sizes.items():
+        if not isinstance(target, str) or type(size) is not int or size <= 0:
+            return False
+        try:
+            target_path = completed_media_path(target)
+        except ValueError:
+            return False
+        if target_path.parent != parent:
+            return False
+    return True
+
+
+def _validated_companion_files(kind, file, companion_files):
+    path = completed_media_path(file)
+    companions = tuple(companion_files)
+    if not companions:
+        return path, ()
+    if kind != 'sonarr':
+        raise ValueError('Multi-file companion imports are only supported for Sonarr')
+    seen = {file}
+    validated = []
+    for companion in companions:
+        if not isinstance(companion, str):
+            raise ValueError('An exact completed media path is required')
+        companion_path = completed_media_path(companion)
+        if companion_path.parent != path.parent or companion in seen:
+            raise ValueError('Companion file must be a unique sibling in the same package folder')
+        seen.add(companion)
+        validated.append(companion)
+    return path, tuple(sorted(validated))
+
+
+def _stat_completed_files(files):
+    fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+    stamps = {}
+    for target in files:
+        media = Path(target)
+        if media.resolve(strict=True) != media or not media.is_file():
+            raise ValueError('Completed media must be a canonical regular file')
+        info = media.stat()
+        if info.st_nlink != 1:
+            raise ValueError('Import plan or completed file changed before submission')
+        stamps[target] = tuple(getattr(info, field) for field in fields)
+    return stamps
+
+
+def _file_matches_size(target, size):
+    try:
+        info = Path(target).lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == size
+
+
+def _sources_match_sizes(file, plan):
+    if 'sourceSizes' in plan:
+        return all(_file_matches_size(target, size) for target, size in plan['sourceSizes'].items())
+    return _file_matches_size(file, plan.get('sourceSize'))
+
+
+def _sources_absent(file, plan):
+    targets = plan['sourceSizes'] if 'sourceSizes' in plan else (file,)
+    return all(not Path(target).exists() and not Path(target).is_symlink() for target in targets)
+
+
 def validate_import_records(records, kind, file, download_id):
     """Validate persisted submissions, including the concrete old file-scan format."""
     if len(records) not in {2, 3} or any(not isinstance(item, dict) for item in records):
@@ -91,7 +165,9 @@ def validate_import_records(records, kind, file, download_id):
             or submitted['commandId'] <= 0 or plan.get('entityKey') != ('movieId' if kind == 'radarr' else 'episodeId')
             or not plan.get('entityIds') or any(type(value) is not int or value <= 0 for value in plan['entityIds'])
             or not isinstance(intent.get('priorHistoryIds'), list)
-            or (download_id is None and (type(plan.get('sourceSize')) is not int or plan['sourceSize'] <= 0))):
+            or (download_id is None and (type(plan.get('sourceSize')) is not int or plan['sourceSize'] <= 0))
+            or ('sourceSizes' in plan and download_id is not None)
+            or not _validate_source_sizes(plan, kind, file)):
         raise ValueError('Import receipt has no exact command and entity proof')
     terminal = records[2] if len(records) == 3 else None
     if terminal is not None and (type(terminal.get('imported')) is not bool
@@ -189,7 +265,43 @@ def prepare_identity_import(kind, file, download_id, read):
     return {'command': command, 'entityKey': key, 'entityIds': sorted(ids)}
 
 
-def prepare_path_import(kind, file, read):
+def _validate_path_candidates(kind, selected, read):
+    key, endpoint = ('movieId', 'movie/') if kind == 'radarr' else ('episodeId', 'episode/')
+    all_ids = set()
+    seen_series = set()
+    seen_positions = set()
+    for candidate in selected:
+        validate_import_candidate(candidate['path'], candidate, None)
+        if kind == 'radarr':
+            expected = [{'movieId': candidate.get('movie', {}).get('id')}]
+        else:
+            episodes = candidate.get('episodes', [])
+            if not isinstance(episodes, list) or not episodes:
+                raise ValueError('Preview has no known library entity identity')
+            series_id = candidate.get('series', {}).get('id')
+            if type(series_id) is not int or series_id <= 0:
+                raise ValueError('Preview has no known library entity identity')
+            seen_series.add(series_id)
+            if len(seen_series) != 1:
+                raise ValueError('Season-pack candidates must belong to one series')
+            expected = [{'seriesId': series_id, 'episodeId': episode.get('id')} for episode in episodes]
+        ids = {item[key] for item in expected}
+        if not ids or any(type(value) is not int or value <= 0 for value in ids):
+            raise ValueError('Preview has no known library entity identity')
+        if ids & all_ids:
+            raise ValueError('Duplicate episode identity across package candidates')
+        entities = [read(endpoint + str(value)) for value in sorted(ids)]
+        validate_import_entities(kind, expected, candidate, entities)
+        if kind == 'sonarr':
+            positions = {(entity['seasonNumber'], entity['episodeNumber']) for entity in entities}
+            if positions & seen_positions:
+                raise ValueError('Duplicate season or episode numbering across package candidates')
+            seen_positions.update(positions)
+        all_ids.update(ids)
+    return key, sorted(all_ids)
+
+
+def prepare_path_import(kind, file, read, *, companion_files=()):
     """An untracked, already published file still uses normal import decisions.
 
     The caller must prove publication first. No download identity is fabricated;
@@ -197,7 +309,8 @@ def prepare_path_import(kind, file, read):
     """
     if kind not in IMPORT_COMMAND:
         raise ValueError('Unsupported Arr application')
-    path = completed_media_path(file)
+    path, companions = _validated_companion_files(kind, file, companion_files)
+    allowed_files = {file, *companions}
     queue = read('queue?page=1&pageSize=1000')
     rows = queue.get('records', [])
     if queue.get('totalRecords') != len(rows):
@@ -205,24 +318,21 @@ def prepare_path_import(kind, file, read):
     if any(PurePosixPath(row.get('outputPath') or '') in {path, path.parent} for row in rows):
         raise ValueError('A tracked download owns this publication')
     candidates = read('manualimport?' + urlencode({'folder': str(path.parent), 'filterExistingFiles': 'true'}))
-    selected = [candidate for candidate in candidates if candidate.get('path') == file]
-    if len(selected) != 1:
+    selected = [candidate for candidate in candidates if candidate.get('path') in allowed_files]
+    if len(selected) != len(allowed_files) or {candidate.get('path') for candidate in selected} != allowed_files:
         raise ValueError('Require one exact published import candidate')
-    if any(candidate.get('path') != file and not candidate.get('rejections') for candidate in candidates):
+    if any(candidate.get('path') not in allowed_files and not candidate.get('rejections') for candidate in candidates):
         raise ValueError('Another accepted media file makes a package scan ambiguous')
-    candidate = selected[0]
-    validate_import_candidate(file, candidate, None)
-    key, endpoint = ('movieId', 'movie/') if kind == 'radarr' else ('episodeId', 'episode/')
-    expected = ([{'movieId': candidate.get('movie', {}).get('id')}] if kind == 'radarr' else
-                [{'seriesId': candidate.get('series', {}).get('id'), 'episodeId': episode.get('id')}
-                 for episode in candidate.get('episodes', [])])
-    ids = {item[key] for item in expected}
-    if not ids or any(type(value) is not int or value <= 0 for value in ids):
-        raise ValueError('Preview has no known library entity identity')
-    entities = [read(endpoint + str(value)) for value in sorted(ids)]
-    validate_import_entities(kind, expected, candidate, entities)
-    return {'command': ordinary_import_command(kind, file, None),
-            'entityKey': key, 'entityIds': sorted(ids), 'sourceSize': candidate['size']}
+    key, entity_ids = _validate_path_candidates(kind, selected, read)
+    primary = next(candidate for candidate in selected if candidate['path'] == file)
+    plan = {'command': ordinary_import_command(kind, file, None),
+            'entityKey': key, 'entityIds': entity_ids, 'sourceSize': primary['size']}
+    if companions:
+        plan['sourceSizes'] = {
+            candidate['path']: candidate['size']
+            for candidate in sorted(selected, key=lambda item: item['path'])
+        }
+    return plan
 
 
 def imported_files_match(kind, plan, events, read):
@@ -244,8 +354,13 @@ def imported_files_match(kind, plan, events, read):
                 return False
         if (type(media.get('id')) is not int or media['id'] <= 0
                 or type(media.get('size')) is not int or media['size'] <= 0
-                or media.get('path') != by_entity[identity]['data']['importedPath']
-                or ('sourceSize' in plan and media['size'] != plan['sourceSize'])):
+                or media.get('path') != by_entity[identity]['data']['importedPath']):
+            return False
+        if 'sourceSizes' in plan:
+            dropped = by_entity[identity]['data'].get('droppedPath')
+            if dropped not in plan['sourceSizes'] or media['size'] != plan['sourceSizes'][dropped]:
+                return False
+        elif 'sourceSize' in plan and media['size'] != plan['sourceSize']:
             return False
         event_file = by_entity[identity]['data'].get('fileId')
         if event_file is not None and str(event_file) != str(media['id']):
@@ -253,7 +368,7 @@ def imported_files_match(kind, plan, events, read):
     return True
 
 
-def recover_import(kind, file, download_id, read, submit, receipt, timeout=120, interval=2):
+def recover_import(kind, file, download_id, read, submit, receipt, timeout=120, interval=2, *, companion_files=()):
     """Submit once and verify new import history; an uncertain submission holds.
 
     The caller owns the private receipt namespace and supplies the exact Arr
@@ -261,7 +376,12 @@ def recover_import(kind, file, download_id, read, submit, receipt, timeout=120, 
     """
     if kind not in IMPORT_COMMAND or (download_id is not None and (not isinstance(download_id, str) or not download_id)):
         raise ValueError('Require a supported application and explicit tracked or untracked identity')
-    prepare = (lambda: prepare_path_import(kind, file, read)) if download_id is None else (
+    companions = tuple(companion_files)
+    if download_id is not None and companions:
+        raise ValueError('Companion files are only supported for untracked package imports')
+    _, companions = _validated_companion_files(kind, file, companions) if download_id is None else (Path(file), ())
+    allowed_files = (file, *companions)
+    prepare = (lambda: prepare_path_import(kind, file, read, companion_files=companions)) if download_id is None else (
         lambda: prepare_identity_import(kind, file, download_id, read))
     receipt = Path(receipt).absolute()
     if receipt.parent.resolve(strict=True) != receipt.parent:
@@ -298,19 +418,16 @@ def recover_import(kind, file, download_id, read, submit, receipt, timeout=120, 
             if terminal is not None:
                 return terminal
         else:
-            media = Path(file)
-            if media.resolve(strict=True) != media or not media.is_file():
-                raise ValueError('Completed media must be a canonical regular file')
-            before = media.stat()
+            before = _stat_completed_files(allowed_files)
             plan = prepare()
             prior = read('history?page=1&pageSize=1000&sortKey=date&sortDirection=descending')
             prior_ids = [entry['id'] for entry in prior['records']]
             fresh = prepare()
-            after = media.stat()
-            fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
-            if (fresh != plan or before.st_nlink != 1 or after.st_nlink != 1
-                    or ('sourceSize' in plan and plan['sourceSize'] != before.st_size)
-                    or any(getattr(after, key) != getattr(before, key) for key in fields)):
+            after = _stat_completed_files(allowed_files)
+            expected_sizes = (plan['sourceSizes'] if 'sourceSizes' in plan
+                              else ({file: plan['sourceSize']} if 'sourceSize' in plan else {}))
+            if (fresh != plan or after != before
+                    or any(before[target][2] != size for target, size in expected_sizes.items())):
                 raise ValueError('Import plan or completed file changed before submission')
             record({**intent, 'plan': plan, 'priorHistoryIds': prior_ids})
             response = submit(plan['command'])
@@ -351,16 +468,13 @@ def recover_import(kind, file, download_id, read, submit, receipt, timeout=120, 
         # observation only while its exact published input remains available,
         # or when Arr already purged the command and the source is absent.
         # This closes that ACK without ever resubmitting its command.
-        media = Path(file)
-        if (status in TERMINAL_COMMAND_STATUSES
-                and media.is_file() and not media.is_symlink() and media.stat().st_nlink == 1
-                and plan.get('sourceSize') == media.stat().st_size):
+        if status in TERMINAL_COMMAND_STATUSES and _sources_match_sizes(file, plan):
             result = {'imported': False, 'observationComplete': True, 'application': kind,
                       'commandId': command_id, 'entityIds': plan['entityIds'], 'commandStatus': status,
                       'status': 'command-terminal-without-verified-import'}
             record(result)
             return result
-        if status == 'expired' and not media.exists() and not media.is_symlink():
+        if status == 'expired' and _sources_absent(file, plan):
             result = {'imported': False, 'observationComplete': True, 'application': kind,
                       'commandId': command_id, 'entityIds': plan['entityIds'], 'commandStatus': 'expired',
                       'status': 'command-expired-source-absent'}

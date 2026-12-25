@@ -19,6 +19,39 @@ def import_receipt(inputs, file, download_id, root):
     return import_receipt_path(inputs, file, download_id, root)
 
 
+def _committed_companion_files(plan, file):
+    evidence = plan.get('evidence') if isinstance(plan, dict) else None
+    companions = evidence.get('companionMedia') if isinstance(evidence, dict) else None
+    if not companions:
+        return ()
+    if not isinstance(companions, list):
+        raise ValueError('Invalid committed companion media inventory')
+    destination = Path(plan['destination'])
+    source_dir = Path(plan['source']).parent
+    names = plan.get('names')
+    media = Path(file)
+    if not isinstance(names, dict) or destination != media.parent:
+        raise ValueError('Committed publication destination differs from published file')
+    mapped = []
+    seen = {file}
+    for entry in companions:
+        if not isinstance(entry, str) or not entry or '\x00' in entry:
+            raise ValueError('Invalid committed companion path')
+        entry_path = Path(entry)
+        if not entry_path.is_absolute() or entry_path.parent != source_dir:
+            raise ValueError('Committed companion escapes its source package')
+        new_name = names.get(entry_path.name)
+        if (not isinstance(new_name, str) or not new_name or new_name in {'.', '..'}
+                or '/' in new_name or '\\' in new_name or '\x00' in new_name):
+            raise ValueError('Committed companion lacks a valid published name')
+        target = str(destination / new_name)
+        if Path(target).parent != media.parent or target in seen:
+            raise ValueError('Committed companion maps to an invalid or duplicate path')
+        seen.add(target)
+        mapped.append(target)
+    return tuple(sorted(mapped))
+
+
 def recover_from_queue(inputs, file, receipt_directory, publication_directory, publication_path=None):
     media = Path(file)
     root = Path(receipt_directory)
@@ -69,9 +102,10 @@ def recover_from_queue(inputs, file, receipt_directory, publication_directory, p
         _, _, terminal = validate_import_records(read_import_receipt(legacy), inputs['arr'], file, None)
         if terminal is None or terminal['imported']:
             receipt = legacy
+    companion_files = _committed_companion_files(plan, file)
     result = recover_import(inputs['arr'], file, None,
         lambda endpoint: arr_get(inputs, endpoint), lambda command: arr_scan(inputs, command),
-        receipt or import_receipt(inputs, file, None, root))
+        receipt or import_receipt(inputs, file, None, root), companion_files=companion_files)
     if result.get('imported'):
         # The import is already proven; a failed queue cleanup stays visible, never fatal.
         try:
