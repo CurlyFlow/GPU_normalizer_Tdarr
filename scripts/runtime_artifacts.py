@@ -100,6 +100,26 @@ def temp_path_for(target: Path) -> Path:
     return Path(raw_path)
 
 
+def replace_if_changed(temp_path: Path, target_path: Path) -> bool:
+    temp_stat = temp_path.lstat()
+    try:
+        target_stat = target_path.lstat()
+    except FileNotFoundError:
+        os.replace(temp_path, target_path)
+        return True
+    if (
+        stat.S_ISREG(target_stat.st_mode)
+        and not stat.S_ISLNK(target_stat.st_mode)
+        and stat.S_IMODE(target_stat.st_mode) == stat.S_IMODE(temp_stat.st_mode)
+        and target_stat.st_size == temp_stat.st_size
+        and sha256(temp_path) == sha256(target_path)
+    ):
+        temp_path.unlink(missing_ok=True)
+        return False
+    os.replace(temp_path, target_path)
+    return True
+
+
 def _lock_stamp(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
             info.st_size, info.st_mtime_ns, info.st_ctime_ns)
@@ -325,10 +345,10 @@ def build(plugin_root: Path) -> None:
         ptx_temp.chmod(0o644)
         native_temp.chmod(0o755)
         validate_artifact_abi(plugin_root, ptx_temp, native_temp, 'rebuilt')
-        os.replace(ptx_temp, ptx_target)
-        os.replace(native_temp, native_target)
-        os.replace(clock_temp, clock_target)
-        os.replace(aac_temp, aac_target)
+        replace_if_changed(ptx_temp, ptx_target)
+        replace_if_changed(native_temp, native_target)
+        replace_if_changed(clock_temp, clock_target)
+        replace_if_changed(aac_temp, aac_target)
         manifest = publish_build_manifest(clock_proof, clock_target)
     finally:
         ptx_temp.unlink(missing_ok=True)
