@@ -52,7 +52,7 @@ def _committed_companion_files(plan, file):
     return tuple(sorted(mapped))
 
 
-def recover_from_queue(inputs, file, receipt_directory, publication_directory, publication_path=None):
+def recover_from_queue(inputs, file, receipt_directory, publication_directory, publication_path=None, *, poll_interval=10):
     media = Path(file)
     root = Path(receipt_directory)
     if (not media.is_absolute() or '..' in media.parts or not root.is_absolute()
@@ -88,7 +88,7 @@ def recover_from_queue(inputs, file, receipt_directory, publication_directory, p
             return {'imported': False, 'recoveryRequired': False, 'status': 'published-source-no-longer-present'}
         if (renamed_without_history and not matches) or expired:
             break
-        time.sleep(2)
+        time.sleep(poll_interval)
     path, plan, _ = committed_publication_for_file(publication_directory, file, publication_path)
     if path.with_suffix('.history-registration').exists():
         return {'imported': False, 'recoveryRequired': False, 'status': 'no-identity-rejection-observed'}

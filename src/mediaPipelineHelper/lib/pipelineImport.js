@@ -21,11 +21,13 @@ function entityId(value) {
 
 // A pause outlasts the request timeout. A read runs again, the refresh below never does.
 async function readArr(args, request) {
+  const delay = args.deps?.delay || (ms => new Promise(resolve => setTimeout(resolve, ms)));
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await args.deps.axios({ ...request, method: "get" });
     } catch (error) {
-      if (attempt === 5 || !["ECONNABORTED", "ETIMEDOUT"].includes(error?.code)) throw error;
+      if (attempt === 3 || !["ECONNABORTED", "ETIMEDOUT"].includes(error?.code)) throw error;
+      await delay(Math.min(1000 * attempt, 4000));
     }
   }
 }

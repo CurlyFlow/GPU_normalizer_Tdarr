@@ -368,7 +368,7 @@ def imported_files_match(kind, plan, events, read):
     return True
 
 
-def recover_import(kind, file, download_id, read, submit, receipt, timeout=120, interval=2, *, companion_files=()):
+def recover_import(kind, file, download_id, read, submit, receipt, timeout=120, interval=10, *, companion_files=()):
     """Submit once and verify new import history; an uncertain submission holds.
 
     The caller owns the private receipt namespace and supplies the exact Arr
@@ -448,19 +448,19 @@ def recover_import(kind, file, download_id, read, submit, receipt, timeout=120, 
                     raise
                 error.close()
                 command = {'status': 'expired'}
-            history = read('history?page=1&pageSize=1000&sortKey=date&sortDirection=descending')
-            imported = import_history_events(file, download_id, plan, records[0]['priorHistoryIds'], history['records'])
             status = command.get('status')
-            if (status in TERMINAL_COMMAND_STATUSES
-                    and imported_files_match(kind, plan, imported, read)):
-                # Arr can fail in VerifyImport after committing the file and history.
-                # Preserve that command outcome; never resubmit a proven import.
-                result = {'imported': True, 'observationComplete': True, 'application': kind, 'commandId': command_id,
-                          'entityIds': plan['entityIds'], 'commandStatus': status}
-                if download_id is None:
-                    result['resolvedDownloadIds'] = sorted({entry['downloadId'] for entry in imported if entry.get('downloadId')})
-                record(result)
-                return result
+            if status in TERMINAL_COMMAND_STATUSES:
+                history = read('history?page=1&pageSize=1000&sortKey=date&sortDirection=descending')
+                imported = import_history_events(file, download_id, plan, records[0]['priorHistoryIds'], history['records'])
+                if imported_files_match(kind, plan, imported, read):
+                    # Arr can fail in VerifyImport after committing the file and history.
+                    # Preserve that command outcome; never resubmit a proven import.
+                    result = {'imported': True, 'observationComplete': True, 'application': kind, 'commandId': command_id,
+                              'entityIds': plan['entityIds'], 'commandStatus': status}
+                    if download_id is None:
+                        result['resolvedDownloadIds'] = sorted({entry['downloadId'] for entry in imported if entry.get('downloadId')})
+                    record(result)
+                    return result
             if overdue or status == 'expired':
                 break
             time.sleep(interval)
@@ -483,7 +483,7 @@ def recover_import(kind, file, download_id, read, submit, receipt, timeout=120, 
         raise TimeoutError('Import is not yet proven; resume observation with the same receipt')
 
 
-EXPIRED_READS = 5
+EXPIRED_READS = 3
 
 
 class PolicyError(RuntimeError):
@@ -508,14 +508,16 @@ def expired(error):
     return isinstance(getattr(error, 'reason', error), TimeoutError)
 
 
-def repeat_expired(read):
+def repeat_expired(read, *, sleep=None):
     """A pause outlasts the socket timeout. A read runs again, an effect never does."""
-    for _ in range(EXPIRED_READS - 1):
+    pause = time.sleep if sleep is None else sleep
+    for attempt in range(EXPIRED_READS - 1):
         try:
             return read()
         except OSError as error:
             if not expired(error):
                 raise
+        pause(min(2 ** attempt, 4))
     return read()
 
 
