@@ -16,7 +16,7 @@ from urllib.parse import urlencode, urlsplit
 
 from arr_import_recovery import arr_get, imported_files_match, PolicyError
 from media_decision_audit import read_decision
-from media_file_observation import path_identity, path_metadata, regular_file_descriptor, same_file_metadata
+from media_file_observation import is_full_sample, path_metadata, regular_file_descriptor, same_file_metadata, sampled_identity
 from media_flow_authority import FlowAuthority, FlowOwnershipError
 from media_history_store import publication_record_digest, verify_committed
 from media_package_transaction import package_namespace, sync_directory
@@ -100,12 +100,12 @@ def _hold_reason_code(error):
     return 'unexpected-' + type(error).__name__
 
 
-def _call_with_hold_reason(code, func, *args):
+def _call_with_hold_reason(code, func, *args, **kwargs):
     try:
-        return func(*args)
+        return func(*args, **kwargs)
     except HoldReason:
         raise
-    except ValueError as error:
+    except (ValueError, FileNotFoundError) as error:
         raise HoldReason(code, str(error)) from error
 
 
@@ -129,22 +129,35 @@ def _absent(path):
 
 
 def retention_clear(original):
+    try:
+        base = original.parent.parent
+        folders = [base.parent, base, original.parent, base / 'transaction', base / 'incoming']
+        for folder in folders:
+            if not _private_directory(folder) or not _absent(folder / '.retain'):
+                return False
+        return (_absent(base / 'retired.json') and _absent(base / 'retired.json.pending')
+                and not any((base / 'incoming').iterdir()) and list(original.parent.iterdir()) == [original]
+                and not original.is_symlink() and original.is_file() and original.lstat().st_nlink == 1)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _require_retention_clear(original):
     base = original.parent.parent
-    folders = [base.parent, base, original.parent, base / 'transaction', base / 'incoming']
-    for folder in folders:
-        if not _private_directory(folder) or not _absent(folder / '.retain'):
-            return False
-    return (_absent(base / 'retired.json') and _absent(base / 'retired.json.pending')
-            and not any((base / 'incoming').iterdir()) and list(original.parent.iterdir()) == [original]
-            and not original.is_symlink() and original.is_file() and original.lstat().st_nlink == 1)
+    if not base.exists() and not base.is_symlink():
+        raise HoldReason('no-retention-dir', 'No retained original directory')
+    if not retention_clear(original):
+        raise HoldReason('pinned-or-active', 'Pinned or active retention transaction')
 
 
-def retained_terminal_proof(path, plan, report, decisions, registration):
+def retained_terminal_proof(path, plan, report, decisions, registration, *, archive_identity_mode='full'):
     """Reconstruct one completed storage transaction after import, without acquiring a job."""
     from media_integrity_admission import require_retirable_admission
     from media_retention_publication import verify_retention_history
     from media_original_retention import same_retained_generation
 
+    if archive_identity_mode not in ('full', 'sampled-3mib'):
+        raise HoldReason('terminal-mismatch', 'Unsupported archive identity mode')
     result = private_json(path.with_suffix('.result'))
     source = Path(result['originalSource'])
     output = Path(result['notifyPath'])
@@ -159,10 +172,9 @@ def retained_terminal_proof(path, plan, report, decisions, registration):
     observed = SimpleNamespace(job_file=source, library_id=owner['library'], state_root=path.parent,
                                publication_owner=owner)
     paths = replacement_paths(observed, create=False)
-    if not retention_clear(paths['original']):
-        raise HoldReason('pinned-or-active', 'Pinned or active retention transaction')
-    admission = private_json(paths['acceptance'])
-    installed = private_json(paths['journal'].with_suffix('.json.installed'))
+    _require_retention_clear(paths['original'])
+    admission = _call_with_hold_reason('admission-invalid', private_json, paths['acceptance'])
+    installed = _call_with_hold_reason('admission-invalid', private_json, paths['journal'].with_suffix('.json.installed'))
     scope = admission['scope']
     finished = installed['destinationIdentity']
     if (admission['schema'] != 'media-admitted-finish.v1' or scope['original'] != str(source)
@@ -171,6 +183,8 @@ def retained_terminal_proof(path, plan, report, decisions, registration):
             or plan['source'] != str(paths['destination']) or plan['evidence']['finishedIdentity'] != finished
             or admission['expected']['candidate'][7] != finished[7]):
         raise HoldReason('admission-invalid', 'Publication differs from retained admission')
+    if archive_identity_mode == 'sampled-3mib' and is_full_sample(finished[4]):
+        raise HoldReason('terminal-mismatch', 'Small archive requires full SHA-256 verification')
     _call_with_hold_reason('admission-invalid', require_retirable_admission, admission)
     matches = []
     for decision in decisions:
@@ -184,6 +198,9 @@ def retained_terminal_proof(path, plan, report, decisions, registration):
     actual = after['mediaAfterActual']
     archive = report['files'][0]
     archived = archive['actualMedia']['identity']
+    digest_ok = (isinstance(archived[7], str) and bool(re.fullmatch('[a-f0-9]{64}', archived[7]))
+                 if archive_identity_mode == 'sampled-3mib'
+                 else archived[7] == finished[7])
     if (before.get('reason') != 'processing' or before['source'] != str(source)
             or before['details'] != {'originalId': str(source), 'libraryId': owner['library']}
             or before['fileIdentity'] != admission['expected']['original']
@@ -191,10 +208,12 @@ def retained_terminal_proof(path, plan, report, decisions, registration):
                          'mediaAfterActual': actual}
             or actual['status'] != 'published-and-byte-verified' or actual['output'] != str(output)
             or not same_retained_generation(actual['fileIdentity'], finished, True)
-            or archived[4] != finished[4] or archived[7] != finished[7]):
+            or archived[4] != finished[4] or not digest_ok):
         raise HoldReason('terminal-mismatch', 'Terminal decision differs from the original or imported generation')
-    _call_with_hold_reason('terminal-mismatch', verify_retention_history, observed, paths, admission, installed)
-    if (not retention_clear(paths['original']) or list(path_metadata(Path(archive['path']))) != list(archived[:7])
+    _call_with_hold_reason('terminal-mismatch', verify_retention_history,
+                           observed, paths, admission, installed, verify_original_hash=False)
+    _require_retention_clear(paths['original'])
+    if (list(path_metadata(Path(archive['path']))) != list(archived[:7])
             or not same_file_metadata(list(path_metadata(paths['original'])), installed['retainedIdentity'][:7])):
         raise HoldReason('terminal-mismatch', 'Archive or retained generation changed')
     return {'terminal': decision.stem, 'retainedIdentity': list(map(str, installed['retainedIdentity'])),
@@ -414,14 +433,14 @@ def _observe(request, authority, plan_path, read_file, read, now):
     observed = SimpleNamespace(job_file=source, library_id=owner['library'], state_root=plan_path.parent,
                                publication_owner=owner)
     paths = replacement_paths(observed, create=False)
-    # Fail fast on pinned/invalid local retention state before hashing multi-GB archives.
-    if not retention_clear(paths['original']):
-        raise HoldReason('pinned-or-active', 'Pinned or active retention transaction')
+    # Fail fast on missing/pinned/invalid local retention state before probing archives.
+    _require_retention_clear(paths['original'])
     if not verify_committed(plan_path, plan):
         raise HoldReason('admission-invalid', 'Pinned or active retention transaction')
     from media_integrity_admission import require_retirable_admission
-    _call_with_hold_reason('admission-invalid', require_retirable_admission, private_json(paths['acceptance']))
-    installed = private_json(paths['journal'].with_suffix('.json.installed'))
+    admission = _call_with_hold_reason('admission-invalid', private_json, paths['acceptance'])
+    _call_with_hold_reason('admission-invalid', require_retirable_admission, admission)
+    installed = _call_with_hold_reason('admission-invalid', private_json, paths['journal'].with_suffix('.json.installed'))
     terminal = _terminal(read_file, output, authority.library_id)
     registration = download_registration(inputs, read, plan_path, result)
     download = registration['nzo_id']
@@ -435,21 +454,24 @@ def _observe(request, authority, plan_path, read_file, read, now):
         raise HoldReason('archive-view', 'Archive outside canonical library')
     if not probe_naming_facts(archive, request['ffprobe']):
         raise HoldReason('archive-view', 'Unverified archive')
-    identity = list(path_identity(archive))
+    identity = list(sampled_identity(archive))
+    archive_mode = 'full' if is_full_sample(identity[4]) else 'sampled-3mib'
     if file['size'] != identity[4] or not identity[7]:
         raise HoldReason('archive-view', 'Unverified archive')
     report = {'originalSource': str(source), 'publishedPath': str(output), 'publishedName': result['publishedName'],
               'downloadId': download, 'receipt': str(plan_path.with_suffix('.result')),
               'files': [{'path': str(archive), 'actualMedia': {'identity': identity}}]}
     decisions = state_records(plan_path.parent, '*.decision-after')
-    proof = retained_terminal_proof(plan_path, plan, report, decisions, registration)
+    proof = retained_terminal_proof(plan_path, plan, report, decisions, registration,
+                                    archive_identity_mode=archive_mode)
     if Path(ticket['decision']) != plan_path.parent / (proof['terminal'] + '.decision-after'):
         raise HoldReason('terminal-mismatch', 'Changed terminal decision')
     original_meta = list(path_metadata(paths['original']))
-    digest = publication_record_digest([proof, terminal, history, file, ticket])
+    digest = publication_record_digest([proof, terminal, history, file, ticket, archive_mode])
     return SimpleNamespace(paths=paths, archive=archive, identity=identity, terminal=terminal, source=source,
                            output=output, download=download, digest=digest, proof=proof, enrollment=ticket,
-                           imported=(file, history), registration=registration, original_meta=original_meta)
+                           imported=(file, history), registration=registration, original_meta=original_meta,
+                           archive_mode=archive_mode)
 
 
 def _check_one(request, authority, ticket, read_file, read, clock, *, require_job=True):
@@ -516,10 +538,14 @@ def _check_one(request, authority, ticket, read_file, read, clock, *, require_jo
         if imported_archive(request['cleanup'], read, checked.download,
                             private_json(plan_path.with_suffix('.result')), clock()) != checked.imported:
             raise HoldReason('import-mismatch', 'Import changed during verification')
-        record = {'schema': 'media-original-retirement.v1', 'first': previous, 'second': current,
+        record = {'schema': ('media-original-retirement.v1' if checked.archive_mode == 'full'
+                             else 'media-original-retirement.v2'),
+                  'first': previous, 'second': current,
                   'plan': plan_path.stem, 'retained': proof['retainedIdentity'],
                   'archive': proof['archiveIdentity'], 'proof': proof['transaction'],
                   'registration': checked.registration}
+        if checked.archive_mode != 'full':
+            record['archiveIdentityMode'] = checked.archive_mode
         lock = paths['journal'].with_suffix('.json.lock')
         with (lease(), package_namespace(authority.state_root, authority.state_root),
               regular_file_descriptor(lock) as (descriptor, _), regular_file_descriptor(archive, identity[:7])):
@@ -541,8 +567,7 @@ def _check_one(request, authority, ticket, read_file, read, clock, *, require_jo
                 authority.assert_owner()
                 if not sole_owner(checked.source.parent, checked.output.parent, archive):
                     raise HoldReason('not-sole-owner', 'Terminal job ownership changed')
-                if not retention_clear(original):
-                    raise HoldReason('pinned-or-active', 'Pinned or active retention transaction')
+                _require_retention_clear(original)
                 current_original_meta = list(path_metadata(original))
                 if (checked.enrollment != private_json(ticket)
                         or not _policy(authority.state_root, request['cleanup']['arr'])

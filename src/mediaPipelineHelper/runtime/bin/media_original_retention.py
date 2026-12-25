@@ -13,7 +13,7 @@ import stat
 from media_history_store import canonical_root, publication_record_digest
 from media_private_state import private_json, retain_private, state_records
 from media_package_transaction import component, move_exclusive, package_namespace, sync_directory
-from media_file_observation import path_identity, regular_file_descriptor, same_file_metadata
+from media_file_observation import is_full_sample, path_identity, regular_file_descriptor, same_file_metadata
 
 
 def _path(value):
@@ -63,15 +63,25 @@ def _validate_retirement(root, record, retired):
     head = private_json(path.with_suffix('.cleanup-state'))
     first, second = retired['first'], retired['second']
     destination = _expected(installed['destinationIdentity'])
-    if (retired['schema'] != 'media-original-retirement.v1' or 'state' in retired
+    schema = retired.get('schema')
+    archive = retired.get('archive')
+    if (schema not in ('media-original-retirement.v1', 'media-original-retirement.v2')
+            or 'state' in retired
             or head['state'] not in ('retiring', 'retired') or head != {**retired, 'state': head['state']}
             or retired['proof'] != publication_record_digest(transaction)
             or retired['retained'] != list(map(str, _expected(installed['retainedIdentity'])))
             or not same_retained_generation(installed['retainedIdentity'], record['expected']['original'], True)
-            or len(retired['archive']) != 8 or retired['archive'][4] != str(destination[4])
-            or retired['archive'][7] != destination[7] or first['state'] != 'observed' or second['state'] != 'observed'
+            or not isinstance(archive, list) or len(archive) != 8
+            or archive[4] != str(destination[4])
+            or not isinstance(archive[7], str) or not re.fullmatch('[a-f0-9]{64}', archive[7])
+            or first['state'] != 'observed' or second['state'] != 'observed'
             or not re.fullmatch('[a-f0-9]{64}', first['digest']) or first['digest'] != second['digest']
             or not 120 <= second['at'] - first['at'] <= 86400):
+        raise ValueError('Invalid retirement record')
+    if schema == 'media-original-retirement.v1':
+        if 'archiveIdentityMode' in retired or archive[7] != destination[7]:
+            raise ValueError('Invalid retirement record')
+    elif retired.get('archiveIdentityMode') != 'sampled-3mib' or is_full_sample(destination[4]):
         raise ValueError('Invalid retirement record')
 
 

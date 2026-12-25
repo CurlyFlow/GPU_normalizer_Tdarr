@@ -197,3 +197,73 @@ def path_identity(path):
             return identity
         earlier = identity
     raise ValueError('Package file kept moving during content fingerprinting')
+
+
+SAMPLED_IDENTITY_WINDOW = 1024 * 1024
+
+
+def is_full_sample(size):
+    """True when sampled_identity hashes every byte (plain SHA-256) instead of 3 windows."""
+    return type(size) is int and 0 <= size <= 3 * SAMPLED_IDENTITY_WINDOW
+
+
+def _read_exact(handle, offset, length):
+    handle.seek(offset)
+    chunks = []
+    remaining = length
+    while remaining:
+        chunk = handle.read(remaining)
+        if not chunk:
+            raise ValueError('Package file ended before its admitted size')
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b''.join(chunks)
+
+
+def _sampled_identity_once(path):
+    item = while_moving(path.lstat)
+    generation = lambda info: tuple(getattr(info, field) for field in FILE_IDENTITY_FIELDS)
+    if not stat.S_ISREG(item.st_mode):
+        return True, (*generation(item), None)
+    descriptor = while_moving(lambda: os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
+    try:
+        before = while_moving(lambda: os.fstat(descriptor))
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink > 1 or not _maybe_relocated(before, item):
+            raise ValueError('Package file changed before content fingerprinting')
+        size = before.st_size
+        content = hashlib.sha256()
+        with os.fdopen(descriptor, 'rb', closefd=False) as handle:
+            if is_full_sample(size):
+                for chunk in _file_chunks(handle, size):
+                    content.update(chunk)
+            else:
+                window = SAMPLED_IDENTITY_WINDOW
+                offsets = (0, (size - window) // 2, size - window)
+                content.update(f'sampled-v1:{size}:'.encode())
+                for offset in offsets:
+                    content.update(_read_exact(handle, offset, window))
+                handle.seek(size)
+                if handle.read(1):
+                    raise ValueError('Package file grew beyond its admitted size')
+        looks = (while_moving(lambda: os.fstat(descriptor)), while_moving(path.lstat))
+        if not all(_maybe_relocated(before, look) for look in looks):
+            raise ValueError('Package file identity changed after content fingerprinting')
+        settled = before.st_nlink == 1 and all(generation(look) == generation(before) for look in looks)
+        return settled, (*generation(before), content.hexdigest())
+    finally:
+        os.close(descriptor)
+
+
+def sampled_identity(path):
+    """Metadata and full SHA-256 (<= 3 MiB) or 3 x 1 MiB sampled SHA-256 (> 3 MiB)."""
+    earlier = None
+    for delay in (None, *_REREAD_DELAYS_SEC):
+        if delay:
+            time.sleep(delay)
+        settled, identity = _sampled_identity_once(path)
+        if earlier is not None and (identity[4], identity[7]) != (earlier[4], earlier[7]):
+            raise ValueError('Package file identity changed after content fingerprinting')
+        if settled:
+            return identity
+        earlier = identity
+    raise ValueError('Package file kept moving during content fingerprinting')
