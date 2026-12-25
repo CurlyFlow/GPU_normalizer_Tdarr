@@ -81,7 +81,7 @@ function buildQualityTasks(root, { skipLocal = false } = {}) {
   }
   clones("dup-tooling", tooling, "python,bash,javascript", 20, 150,
     ["--ignore", "**/_runner.mjs", "--formats-exts", "javascript:js,mjs,cjs"]);
-  const shells = ["scripts/quality-check", "scripts/quality-owner", "install.sh", "work/tdarr", "work/tdarr-owner"]
+  const shells = ["scripts/quality-check", "scripts/quality-owner", "install.sh", "work/tdarr-owner"]
     .filter(exists).concat(filesIn(root, "work/tdarr.d", /\.sh$/));
   const batchCount = Math.min(4, Math.max(1, Math.ceil(shells.length / 8)));
   const chunkSize = Math.ceil(shells.length / batchCount);
