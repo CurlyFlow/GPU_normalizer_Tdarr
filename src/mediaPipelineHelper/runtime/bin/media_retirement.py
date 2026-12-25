@@ -3,6 +3,7 @@
 Default whenever Media finish has an Arr connection: an original is kept only until
 its ordinary import is proven twice. `.retain` pins a library or one original.
 """
+from contextlib import contextmanager
 from datetime import datetime
 import fcntl
 import os
@@ -25,6 +26,60 @@ from tdarr_media_names import probe_naming_facts
 
 
 _HOLD_ERRORS = (ValueError, KeyError, TypeError, OSError, AttributeError, IndexError, OverflowError, PolicyError)
+_STAGED_LIMIT = 4096
+_CLI_STDIN_LIMIT = 4 * 1024 * 1024
+
+
+def _staged_job_path(row):
+    original = row.get('originalLibraryFile') if isinstance(row, dict) else None
+    name = original.get('_id') if isinstance(original, dict) else None
+    if not isinstance(name, str) or '\x00' in name or not Path(name).is_absolute() or '..' in Path(name).parts:
+        raise ValueError('Staged job has an unknown file identity')
+    return Path(name), original
+
+
+class _IdleRetirementAuthority:
+    """Job-less exclusive namespace authority for idle verified-import retirement."""
+
+    def __init__(self, library_id, state_root, read_staged):
+        if not isinstance(library_id, str) or not library_id:
+            raise ValueError('Exact Tdarr library identity is required')
+        self.library_id = library_id
+        self.state_root = Path(state_root)
+        self.read_staged = read_staged
+        self.job_file = None
+        self.active = False
+
+    @contextmanager
+    def acquire(self, package, staging_root, completed_root):
+        if self.active or package is not None:
+            raise ValueError('Idle retirement authority requires no active package')
+        roots = sorted({Path(staging_root), Path(completed_root)})
+        root = self.state_root
+        if (any(not path.is_absolute() for path in roots)
+                or not root.is_absolute() or root.resolve(strict=True) != root
+                or any(root == path or path in root.parents for path in roots)):
+            raise ValueError('Private state must be outside all operation roots')
+        info = root.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError('Private state directory ownership is unsafe')
+        with package_namespace(staging_root, completed_root):
+            self.active = True
+            try:
+                self.assert_owner()
+                yield self
+            finally:
+                self.active = False
+
+    def assert_owner(self):
+        if not self.active:
+            raise PermissionError('Terminal rename lease is not held')
+        rows = self.read_staged()
+        if not isinstance(rows, list) or len(rows) > _STAGED_LIMIT:
+            raise ValueError('Complete staged-job evidence is required')
+        for row in rows:
+            _staged_job_path(row)
+        return True
 
 
 class HoldReason(ValueError):
@@ -352,7 +407,8 @@ def _observe(request, authority, plan_path, read_file, read, now):
     owner = plan['publicationOwner']
     if (ticket['application'] != inputs['arr'] or ticket['plan'] != publication_record_digest(plan)
             or not ticket['policy'] or not _policy(authority.state_root, inputs['arr'])
-            or owner['library'] != authority.library_id or source.parent == authority.job_file.parent
+            or owner['library'] != authority.library_id
+            or (authority.job_file is not None and source.parent == authority.job_file.parent)
             or source.parent.parent != Path(request['stagingRoot']) or output.parent.parent != Path(request['completedRoot'])):
         raise HoldReason('admission-invalid', 'Publication outside automatic retirement scope')
     observed = SimpleNamespace(job_file=source, library_id=owner['library'], state_root=plan_path.parent,
@@ -396,28 +452,29 @@ def _observe(request, authority, plan_path, read_file, read, now):
                            imported=(file, history), registration=registration, original_meta=original_meta)
 
 
-def _check_one(request, authority, ticket, read_file, read, clock):
+def _check_one(request, authority, ticket, read_file, read, clock, *, require_job=True):
     # Invalidate the prior observation before any fallible read. A process
     # interrupted after intent cannot authorize another unlink on restart.
     head = ticket.with_suffix('.cleanup-state')
     def lease():
-        return authority.acquire(authority.job_file.parent, request['stagingRoot'], request['completedRoot'])
+        return authority.acquire(authority.job_file.parent if require_job else None,
+                                 request['stagingRoot'], request['completedRoot'])
 
     def sole_owner(*paths):
         # Concurrent jobs elsewhere are irrelevant to a private retained original.
-        # Hold while this job is not processing or any staged job touches the
-        # publication's source package, output, archive or private state.
+        # Hold while this job is not processing (when job-driven) or any staged
+        # job touches the publication's source package, output, archive or private state.
         scope = {authority.state_root, *paths}
         rows = authority.read_staged()
-        if not isinstance(rows, list) or len(rows) > 4096:
+        if not isinstance(rows, list) or len(rows) > _STAGED_LIMIT:
             return False
-        own = False
+        own = not require_job
         for row in rows:
-            original = row.get('originalLibraryFile') if isinstance(row, dict) else None
-            if not isinstance(original, dict) or not isinstance(original.get('_id'), str):
+            try:
+                path, original = _staged_job_path(row)
+            except ValueError:
                 return False
-            path = Path(original['_id'])
-            if path == authority.job_file and original.get('DB') == authority.library_id:
+            if require_job and path == authority.job_file and original.get('DB') == authority.library_id:
                 own = own or row.get('status') == 'processing'
             elif any(path == root or root in path.parents for root in scope):
                 return False
@@ -572,6 +629,102 @@ def sweep(request, read_staged, read_file, *, read=arr_get, now=time.time):
     return count
 
 
+def sweep_idle(request, read_staged, read_file, *, read=arr_get, now=time.time):
+    """Retire due verified imports without requiring an active Media finish job."""
+    library_id = request['libraryId']
+    state_root = request['stateRoot']
+    staging_root = request['stagingRoot']
+    completed_root = request['completedRoot']
+    cleanup = request['cleanup']
+    if not isinstance(library_id, str) or not library_id:
+        raise ValueError('Exact Tdarr library identity is required')
+    budget = request.get('budgetSeconds', SWEEP_SECONDS)
+    if isinstance(budget, bool) or not isinstance(budget, (int, float)) or not 0 < budget <= SWEEP_SECONDS:
+        raise ValueError('Invalid sweep budget')
+    if not _connection_valid(cleanup) or not _policy(Path(state_root), cleanup['arr']):
+        return None
+    authority = _IdleRetirementAuthority(library_id, state_root, read_staged)
+    with authority.acquire(None, staging_root, completed_root):
+        due = _due_tickets(authority.state_root, now())
+    checked = observed = retired = held = skipped = 0
+    deadline = now() + budget
+    for ticket in due:
+        if now() >= deadline:
+            break
+        head = ticket.with_suffix('.cleanup-state')
+        try:
+            with regular_file_descriptor(ticket) as (descriptor, _):
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    skipped += 1
+                    continue
+                before_head = private_json(head, missing_ok=True)
+                try:
+                    delta = _check_one(request, authority, ticket, read_file, read, now, require_job=False)
+                except _HOLD_ERRORS:
+                    checked += 1
+                    held += 1
+                    continue
+                if delta:
+                    checked += 1
+                    retired += delta
+                    continue
+                after_head = private_json(head, missing_ok=True)
+                if after_head == before_head:
+                    skipped += 1
+                elif isinstance(after_head, dict) and after_head.get('state') == 'observed':
+                    checked += 1
+                    observed += 1
+                else:
+                    checked += 1
+                    held += 1
+        except BlockingIOError:
+            skipped += 1
+            continue
+        except _HOLD_ERRORS:
+            held += 1
+            continue
+    return {'due': len(due), 'checked': checked, 'observed': observed,
+            'retired': retired, 'held': held, 'skipped': skipped}
+
+
+def _cli_sweep_idle(stdin_buffer):
+    import json
+    from tdarr_api import configured_reader
+
+    raw = stdin_buffer.read(_CLI_STDIN_LIMIT + 1)
+    if len(raw) > _CLI_STDIN_LIMIT:
+        raise SystemExit('sweep-idle request exceeds maximum size')
+    try:
+        payload = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise SystemExit('Invalid sweep-idle JSON request') from None
+    if not isinstance(payload, dict) or 'tdarr' not in payload:
+        raise SystemExit('sweep-idle requires a JSON object with tdarr config')
+    tdarr_config = payload.pop('tdarr')
+    try:
+        read_tdarr = configured_reader(tdarr_config)
+    except ValueError:
+        raise SystemExit('Invalid Tdarr runtime connection') from None
+
+    def libraries():
+        rows = read_tdarr('LibrarySettingsJSONDB', 'getAll', '')
+        if not isinstance(rows, list):
+            raise ValueError('Complete Tdarr library list is required')
+        return [row['folder'] for row in rows
+                if isinstance(row, dict) and isinstance(row.get('folder'), str) and row['folder'].startswith('/')]
+
+    try:
+        return sweep_idle(
+            {**payload, 'libraries': libraries},
+            lambda: read_tdarr('StagedJSONDB', 'getAll', ''),
+            lambda file: read_tdarr('FileJSONDB', 'getById', file),
+        )
+    except Exception as error:
+        raise SystemExit(f'sweep-idle failed: {type(error).__name__}') from None
+
+
 def adopt(root, application):
     """Enroll publications finished before default retirement through the same proof."""
     root = Path(root)
@@ -603,6 +756,9 @@ def adopt(root, application):
 if __name__ == '__main__':
     import json
     import sys
-    if len(sys.argv) != 4 or sys.argv[1] != 'adopt':
-        raise SystemExit('usage: media_retirement.py adopt <state-root> <radarr|sonarr>')
-    print(json.dumps(adopt(sys.argv[2], sys.argv[3])))
+    if len(sys.argv) == 4 and sys.argv[1] == 'adopt':
+        print(json.dumps(adopt(sys.argv[2], sys.argv[3])))
+    elif len(sys.argv) == 2 and sys.argv[1] == 'sweep-idle':
+        print(json.dumps(_cli_sweep_idle(sys.stdin.buffer)))
+    else:
+        raise SystemExit('usage: media_retirement.py <adopt <state-root> <radarr|sonarr> | sweep-idle>')
