@@ -3,7 +3,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
-const { fileDigest, sameFileGeneration } = require("../evidence/mediaEvidenceFiles");
+const { missedInput, repeatMissed, repeatRead } = require("../../ownedProcessLifetime");
+const { canonicalPath, fileDigest, sameFileGeneration } = require("../evidence/mediaEvidenceFiles");
 const { inspectStreams } = require("../evidence/mediaSourceProbe");
 const { verifyCopiedAudio } = require("./mediaCopiedAudio");
 const { stereoReferenceRecipe, singleAudioReferenceRecipe } = require("./mediaAudioReferenceRecipe");
@@ -23,8 +24,12 @@ function referenceMeasurement(line) {
   } catch { return null; }
 }
 
+// No wall-clock timeout here: the verification worker's pause-safe running-time limit owns this sync tool.
 function prepareReference(ffmpeg, args, output) {
-  const result = spawnSync(ffmpeg, [...args, output], { encoding: "utf8", timeout: 900000, maxBuffer: 1024 * 1024 });
+  const result = repeatRead(() => {
+    fs.rmSync(output, { force: true });
+    return spawnSync(ffmpeg, [...args, output], { encoding: "utf8", maxBuffer: 1024 * 1024 });
+  });
   if (result.error || result.status !== 0) throw Error("Independent audio reference preparation incomplete");
   fs.chmodSync(output, 0o600);
 }
@@ -108,21 +113,38 @@ async function createNormalizationReference(request, map, directory, tools) {
   const start = beginReference({ reference_inputs: environment, source_audio_index: map.sourceIndex,
     settings: map.inputs, stereo: map.stereo, recipe }, prepared, request.ffmpegPath);
   const referenceWork = path.join(directory, "cpu-oracle");
-  fs.mkdirSync(referenceWork, { mode: 0o700 });
-  let measurement = null;
   const preparedStreams = inspectStreams(prepared, tools.ffprobe);
-  const execution = request.plugin.sha256 === CPU_PLUGIN_SHA256 ? createCpuExecutionObserver({
-    ffmpegPath: request.ffmpegPath, prepared, inputs: map.inputs,
-    sourceRate: Number(preparedStreams.find(stream => stream.type === "audio")?.sample_rate),
-  }) : null;
-  const result = await cpu.plugin({ inputFileObj: { _id: prepared, ffProbeData: { streams: preparedStreams } },
-    inputs: { ...map.inputs }, ffmpegPath: request.ffmpegPath, platform: process.platform, workerType: "transcodecpu",
-    workDir: referenceWork, variables: {}, deps: { fsextra: { ensureDirSync: dir => fs.mkdirSync(dir, { recursive: true, mode: 0o700 }) } },
-    jobLog(line) { measurement = referenceMeasurement(line) || measurement; if (execution) execution.observe(line); },
-    logFullCliOutput: Boolean(execution), updateWorker() {} });
+  // A missed input open repeats the whole reference run, with an empty directory and a new observer.
+  const missedOutcome = await repeatMissed(async () => {
+    fs.rmSync(referenceWork, { recursive: true, force: true });
+    fs.mkdirSync(referenceWork, { mode: 0o700 });
+    let measured = null, words = "";
+    const observer = request.plugin.sha256 === CPU_PLUGIN_SHA256 ? createCpuExecutionObserver({
+      ffmpegPath: request.ffmpegPath, prepared, inputs: map.inputs,
+      sourceRate: Number(preparedStreams.find(stream => stream.type === "audio")?.sample_rate),
+    }) : null;
+    try {
+      const outcome = await cpu.plugin({ inputFileObj: { _id: prepared, ffProbeData: { streams: preparedStreams } },
+        inputs: { ...map.inputs }, ffmpegPath: request.ffmpegPath, platform: process.platform, workerType: "transcodecpu",
+        workDir: referenceWork, variables: {}, deps: { fsextra: { ensureDirSync: dir => fs.mkdirSync(dir, { recursive: true, mode: 0o700 }) } },
+        jobLog(line) {
+          words = `${words}\n${line}`.slice(-16384);
+          measured = referenceMeasurement(line) || measured;
+          if (observer) observer.observe(line);
+        },
+        logFullCliOutput: Boolean(observer), updateWorker() {} });
+      return { result: outcome, measurement: measured, execution: observer };
+    } catch (error) { return { error, diagnostic: words }; }
+  }, outcome => {
+    if (!outcome.error) return false;
+    const text = outcome.diagnostic || outcome.error.message || "";
+    return text.includes("Error opening input") && missedInput(text);
+  });
+  if (missedOutcome.error) throw missedOutcome.error;
+  const { result, measurement, execution } = missedOutcome;
   if (result.outputNumber !== 1 || typeof result.outputFileObj?._id !== "string") throw Error("Unsupported CPU reference outcome");
   const output = result.outputFileObj._id;
-  if (output !== prepared && (!path.resolve(output).startsWith(referenceWork + path.sep) || fs.realpathSync(output) !== output)) {
+  if (output !== prepared && (!path.resolve(output).startsWith(referenceWork + path.sep) || !canonicalPath(output))) {
     throw Error("CPU reference output escapes its private verifier directory");
   }
   const proof = finishReference(start, output, request.ffmpegPath);

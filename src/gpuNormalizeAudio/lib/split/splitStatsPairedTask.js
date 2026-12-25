@@ -73,6 +73,7 @@ function createPairedSplitStatsTaskStarter({
       label: `GPU paired streaming stats ${planLabelFor(plan)} + ${planLabelFor(partner)}`,
       allowedCodes: [0],
       capturePath: "",
+      errorFiles: [plan.measureErr, partner.measureErr],
       logOnSuccess: debugLogging,
       parseLine,
     }).then((res) => {

@@ -1,13 +1,14 @@
 "use strict";
 
 const fs = require("node:fs");
+const os = require("node:os");
 const assert = require("node:assert/strict");
 const { videoEvidence } = require("../clock/mediaClockEvidence");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
 const { readEvidenceLines } = require("./mediaEvidenceFiles");
 const { unexpectedMediaDiagnostics } = require("./mediaSourceProbe");
-const { ownProcessLifetime } = require("../../ownedProcessLifetime");
+const { ownProcessLifetime, limitRunningTime, repeatMissed, repeatRead } = require("../../ownedProcessLifetime");
 const { observationValue, observeSync } = require("./mediaEvidenceObservation");
 
 function framehashArgs(file, selector, codec, evidence, nativeVideo = null) {
@@ -24,7 +25,9 @@ function framehashCacheKey(file, selector, codec) {
   return `${file}\0${selector}\0${codec}`;
 }
 
-function framehashToFileAsync(file, selector, codec, ffmpegPath, evidence, nativeVideo = null) {
+function framehashToFileAsync(...request) { return repeatMissed(() => framehashToFileOnce(...request)); }
+
+function framehashToFileOnce(file, selector, codec, ffmpegPath, evidence, nativeVideo = null) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, framehashArgs(file, selector, codec, evidence, nativeVideo),
       { stdio: ["ignore", "ignore", "pipe"] });
@@ -33,17 +36,17 @@ function framehashToFileAsync(file, selector, codec, ffmpegPath, evidence, nativ
     const finish = error => {
       if (settled) return;
       settled = true;
-      clearTimeout(deadline);
+      cancelLimit();
       if (error) {
         try { fs.rmSync(evidence, { force: true }); } catch {}
         return reject(error);
       }
       return resolve(evidence);
     };
-    const deadline = setTimeout(() => {
+    const cancelLimit = limitRunningTime(900000, () => {
       failure ??= new Error("Complete packet/frame evidence failed: timeout");
       lifetime.stop();
-    }, 900000);
+    });
     child.stderr.on("data", chunk => {
       if (stderr.length < 16384) stderr += chunk.toString("utf8");
     });
@@ -64,6 +67,17 @@ function framehashToFileAsync(file, selector, codec, ffmpegPath, evidence, nativ
   });
 }
 
+// Every run starts without the outputs of the one before.
+// No wall-clock timeout here: the verification worker's pause-safe running-time limit owns this sync tool.
+function runEvidence(ffmpegPath, args, outputs, stdout = os.devNull) {
+  return repeatRead(() => {
+    for (const output of outputs) fs.rmSync(output, { force: true });
+    const fd = fs.openSync(stdout, "w", 0o600);
+    try { return spawnSync(ffmpegPath, args, { stdio: ["ignore", fd, "pipe"], encoding: "utf8", maxBuffer: 1024 * 1024 }); }
+    finally { fs.closeSync(fd); }
+  });
+}
+
 // Isolated verification worker only. Evidence remains streamed and privately owned.
 function* framehash(file, selector, codec, ffmpegPath, directory, nativeVideo = null, evidenceCache = null) {
   if (evidenceCache?.framehashes && nativeVideo === null) {
@@ -75,8 +89,7 @@ function* framehash(file, selector, codec, ffmpegPath, directory, nativeVideo = 
     if (evidenceCache.directory) {
       const evidence = observeSync(evidenceCache.framehashes, key, () => {
         const output = path.join(evidenceCache.directory, `packets-${++evidenceCache.nextId}.framehash`);
-        const result = spawnSync(ffmpegPath, framehashArgs(file, selector, codec, output, null),
-          { encoding: "utf8", timeout: 900000, maxBuffer: 1024 * 1024 });
+        const result = runEvidence(ffmpegPath, framehashArgs(file, selector, codec, output, null), [output]);
         const unexpected = unexpectedMediaDiagnostics(result.stderr);
         if (result.error || result.status !== 0 || unexpected) {
           try { fs.rmSync(output, { force: true }); } catch {}
@@ -91,8 +104,7 @@ function* framehash(file, selector, codec, ffmpegPath, directory, nativeVideo = 
   const owned = fs.mkdtempSync(path.join(directory, ".av-evidence-"));
   try {
     const evidence = path.join(owned, "packets.framehash");
-    const result = spawnSync(ffmpegPath, framehashArgs(file, selector, codec, evidence, nativeVideo),
-      { encoding: "utf8", timeout: 900000, maxBuffer: 1024 * 1024 });
+    const result = runEvidence(ffmpegPath, framehashArgs(file, selector, codec, evidence, nativeVideo), [evidence]);
     const unexpected = unexpectedMediaDiagnostics(result.stderr);
     if (result.error || result.status !== 0 || unexpected) {
       throw new Error(`Complete packet/frame evidence failed: ${String(unexpected || result.error || "missing exit").slice(-1000)}`);
@@ -117,19 +129,6 @@ function pairedDecodePlan([source, candidate]) {
   return { input: ["-threads", "4"], filter: "", filterThreads: "2" };
 }
 
-// Timeout diagnostics only. Ignore buffered or torn rows; a flushed ordinal
-// never establishes a pixel match, a decode rate or a complete tail.
-function lastFlushedPair(fd) {
-  try {
-    const size = fs.fstatSync(fd).size;
-    const tail = Buffer.alloc(Math.min(size, 4096));
-    if (fs.readSync(fd, tail, 0, tail.length, size - tail.length) !== tail.length) return "unknown";
-    const rows = tail.toString("utf8").split("\n");
-    if (size > tail.length) rows.shift();
-    return rows.at(-2)?.match(/^n:([1-9]\d{0,9}) mse_avg:/)?.[1] ?? "unknown";
-  } catch { return "unknown"; }
-}
-
 // Compare all three native planes directly across the decoder initialization
 // window (all frames when <= INBAND_DECODE_WINDOW). Full-stream packet SHA-256
 // and clock equality already bind every remaining access unit deterministically.
@@ -150,17 +149,9 @@ function pairedDecodedShift(files, indexes, streams, ffmpegPath, directory, acce
     const outputs = clocks.flatMap((file, i) => ["-map", `[t${i}]`, "-c:v", "wrapped_avframe",
       "-fps_mode", "passthrough", "-enc_time_base", streams[i].time_base, "-f", "framehash", file]);
     const stats = path.join(owned, "planes.txt");
-    const fd = fs.openSync(stats, "wx+", 0o600);
-    let result;
-    try {
-      result = spawnSync(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-xerror",
+    const result = runEvidence(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-xerror",
         "-noauto_conversion_filters", "-copyts", ...files.flatMap(file => [...plan.input, "-noautorotate", "-i", file]),
-        "-filter_complex_threads", plan.filterThreads, "-filter_complex", graph, ...outputs],
-      { stdio: ["ignore", fd, "pipe"], encoding: "utf8", timeout: 900000, maxBuffer: 1024 * 1024 });
-      if (result.error?.code === "ETIMEDOUT") {
-        throw Error(`Decoded video comparison failed: ETIMEDOUT lastFlushedPair=${lastFlushedPair(fd)} accessUnits=${expectedFrames}`);
-      }
-    } finally { fs.closeSync(fd); }
+        "-filter_complex_threads", plan.filterThreads, "-filter_complex", graph, ...outputs], clocks, stats);
     const unexpected = unexpectedMediaDiagnostics(result.stderr);
     if (result.error || result.status !== 0 || unexpected) {
       throw new Error(`Decoded video comparison failed: ${String(unexpected || result.error || "missing exit").slice(-1000)}`);

@@ -3,7 +3,7 @@ import json
 import urllib.parse
 import urllib.request
 
-from arr_import_recovery import bounded_request
+from arr_import_recovery import bounded_request, expired, repeat_expired
 
 READS = {('StagedJSONDB', 'getAll'), ('FileJSONDB', 'getById'), ('LibrarySettingsJSONDB', 'getAll')}
 
@@ -37,18 +37,24 @@ def configured_reader(config):
     def read(collection, mode, doc_id):
         if (collection, mode) not in READS:
             raise ValueError('Unsupported runtime read')
-        return request(collection, mode, doc_id)
+        # A pause freezes the server too and outlasts the socket timeout.
+        return repeat_expired(lambda: request(collection, mode, doc_id))
     return read
 
 
 def configured_file_remover(config):
-    request = configured_transport(config)
+    request, read = configured_transport(config), configured_reader(config)
     def remove(file):
         from pathlib import Path
         path = Path(file)
         if not path.is_absolute() or '..' in path.parts or '\x00' in file or path.exists():
             raise ValueError('FileDB cleanup requires an exact already-absent media file')
-        request('FileJSONDB', 'removeOne', file)
-        if request('FileJSONDB', 'getById', file):
+        try:
+            request('FileJSONDB', 'removeOne', file)
+        except OSError as error:
+            # Never sent twice; the read below settles whether it happened.
+            if not expired(error):
+                raise
+        if read('FileJSONDB', 'getById', file):
             raise ValueError('FileDB cleanup was not acknowledged')
     return remove

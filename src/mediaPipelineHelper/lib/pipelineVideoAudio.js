@@ -10,6 +10,7 @@ const { probeAudioTimeline } = require("./media/audio/mediaNativeAudioClock");
 const { planAacPreservation, encodeClockPlan } = require("./audio/audioClockPlan");
 const { snapshotCarrier, runPreservingCarrier } = require("./media/container/mediaTransportCarrier");
 const { audioPresentation, storedAudioPresentation, comparePreservedWindows, compareStageAudioWindows } = require("./media/audio/mediaAudioWindow");
+const { fileStat } = require("./media/evidence/mediaDigestCore");
 const { fileDigest, confirmFileDigest, sameFileGeneration } = require("./media/evidence/mediaEvidenceFiles");
 const { framehash } = require("./media/evidence/mediaFrameEvidence");
 const { comparePacketPayloads, copiedVideoShift } = require("./media/clock/mediaClockEvidence");
@@ -52,7 +53,7 @@ function verifyPreservedPayloads(source, template, output, sourceStreams, templa
 function repairVideoAudio(request, sourceStreams, templateStreams, offset, directory, tools) {
   const source = sourceStreams.filter(stream => stream.type === "audio"), candidate = templateStreams.filter(stream => stream.type === "audio");
   const available = fs.statfsSync(directory, { bigint: true });
-  const required = BigInt(fs.statSync(request.sourceFile).size + fs.statSync(request.candidateFile).size) * 2n + 67108864n;
+  const required = BigInt(fileStat(request.sourceFile).size + fileStat(request.candidateFile).size) * 2n + 67108864n;
   assert.ok(available.bavail * available.bsize >= required, "Insufficient capacity for audio-preserving video mux");
   const presentation = audioPresentation(request.sourceFile);
   assert.equal(presentation.tracks.length, source.length); assert.equal(candidate.length, source.length);

@@ -10,7 +10,7 @@ const { StringDecoder } = require("node:string_decoder");
 const { readEvidenceLines } = require("../evidence/mediaEvidenceFiles");
 const { createAudioTimelineAccumulator } = require("../clock/mediaClockEvidence");
 const { unexpectedMediaDiagnostics } = require("../evidence/mediaSourceProbe");
-const { ownProcessLifetime } = require("../../ownedProcessLifetime");
+const { ownProcessLifetime, limitRunningTime, repeatMissed, repeatRead } = require("../../ownedProcessLifetime");
 
 const STREAM_FIELDS = ["index", "codec_type", "sample_rate", "channels", "time_base"];
 const FRAME_FIELDS = ["media_type", "stream_index", "pts", "nb_samples", "channels"];
@@ -167,12 +167,14 @@ function produceAudioTimeline(file, index, stream, ffprobePath, directory, overr
   const owned = fs.mkdtempSync(path.join(directory, ".audio-frame-clock-"));
   const output = path.join(owned, "frames.txt");
   try {
-    const fd = fs.openSync(output, "wx", 0o600);
-    let result;
-    try {
-      result = spawnSync(ffprobePath, audioProbeArgs(file, index),
+    const result = repeatRead(() => {
+      const fd = fs.openSync(output, "w", 0o600);
+      try {
+        // Keep timeout + repeatRead: also called from outputFinalizer via mkvMuxOffsets and mediaOriginalAudioWindow outside verification workers.
+        return spawnSync(ffprobePath, audioProbeArgs(file, index),
         { stdio: ["ignore", fd, "pipe"], encoding: "utf8", timeout: 900000, maxBuffer: 1024 * 1024 });
-    } finally { fs.closeSync(fd); }
+      } finally { fs.closeSync(fd); }
+    });
     const unexpected = unexpectedMediaDiagnostics(result.stderr);
     if (result.error || result.status !== 0 || unexpected) {
       throw Error(`Complete native audio frame inspection failed: ${result.error?.message || unexpected.slice(-4000) || result.status}`);
@@ -191,14 +193,17 @@ function probeAudioTimelineAsync(file, index, stream, ffprobePath, directory, ov
     () => produceAudioTimelineAsync(file, index, stream, ffprobePath, directory, overrideTick));
 }
 
-function streamFfprobeLines(ffprobePath, args, onLine, onFinish) {
+// A probe that could not open its input has written no line, so the caller's parser is untouched.
+function streamFfprobeLines(...request) { return repeatMissed(() => streamFfprobeLinesOnce(...request)); }
+
+function streamFfprobeLinesOnce(ffprobePath, args, onLine, onFinish) {
   return new Promise((resolve, reject) => {
     let stderr = "", pending = "", settled = false, parseError = null;
     const decoder = new StringDecoder("utf8");
     const finish = (error, value) => {
       if (settled) return;
       settled = true;
-      clearTimeout(deadline);
+      cancelLimit();
       if (error) return reject(error);
       return resolve(value);
     };
@@ -209,10 +214,10 @@ function streamFfprobeLines(ffprobePath, args, onLine, onFinish) {
       return reject(error);
     }
     const lifetime = ownProcessLifetime(child);
-    const deadline = setTimeout(() => {
+    const cancelLimit = limitRunningTime(900000, () => {
       parseError ??= Error("Complete native audio frame inspection failed: timeout");
       lifetime.stop();
-    }, 900000);
+    });
     const consume = (text) => {
       if (parseError) return;
       pending += text;

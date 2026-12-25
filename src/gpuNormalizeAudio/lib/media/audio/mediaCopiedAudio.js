@@ -1,15 +1,42 @@
 "use strict";
 
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const { spawn } = require("node:child_process");
-const { nativePcmFormat, PcmFingerprint } = require("../evidence/mediaPcmEvidence");
+const { DECODER_TRIMMED_PACKET_SAMPLES } = require("../../audio/audioSampleCounts");
+const { openEvidenceFile } = require("../evidence/mediaDigestCore");
+const { nativePcmFormat, pcmBytes, PcmFingerprint } = require("../evidence/mediaPcmEvidence");
 const { framehash } = require("../evidence/mediaFrameEvidence");
 const { comparePacketPayloads } = require("../clock/mediaClockEvidence");
-const { unexpectedMediaDiagnostics } = require("../evidence/mediaSourceProbe");
-const { ownProcessLifetime } = require("../../ownedProcessLifetime");
+const { isMkvToMp4Promotion } = require("../evidence/mediaMetadataEvidence");
+const { inspectMedia, unexpectedMediaDiagnostics } = require("../evidence/mediaSourceProbe");
+const { ownProcessLifetime, limitRunningTime, repeatMissed, withDiagnostic } = require("../../ownedProcessLifetime");
 
-function decodedFingerprint(executable, file, index, format, channels) {
+function containerSignature(file) {
+  const { fd } = openEvidenceFile(file);
+  try {
+    const head = Buffer.alloc(12);
+    const bytes = fs.readSync(fd, head, 0, head.length, 0);
+    if (bytes >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return "matroska";
+    if (bytes >= 8 && ["ftyp", "moov", "free", "wide", "mdat", "skip", "pnot"].includes(head.toString("ascii", 4, 8))) return "mov";
+    return null;
+  } finally { fs.closeSync(fd); }
+}
+
+function isMatroskaToMoviePromotion(sourceFile, candidateFile, ffprobePath) {
+  if (ffprobePath) {
+    return isMkvToMp4Promotion(inspectMedia(sourceFile, ffprobePath), inspectMedia(candidateFile, ffprobePath));
+  }
+  return containerSignature(sourceFile) === "matroska" && containerSignature(candidateFile) === "mov";
+}
+
+// limit: fingerprint only the first `limit` bytes; the complete stream still has to decode.
+function decodedFingerprint(...request) { return repeatMissed(() => decodedFingerprintOnce(...request)); }
+
+function decodedFingerprintOnce(executable, file, index, format, channels, limit = Infinity) {
   return new Promise((resolve, reject) => {
     const fingerprint = new PcmFingerprint(format);
+    let remaining = limit;
     const child = spawn(executable, ["-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1",
       "-xerror", "-i", file, "-map", `0:a:${index}`, "-vn", "-sn", "-dn",
       ...(Number.isSafeInteger(channels) && channels > 0 ? ["-ac", String(channels)] : []),
@@ -20,10 +47,12 @@ function decodedFingerprint(executable, file, index, format, channels) {
     const lifetime = ownProcessLifetime(child);
     let failure = null, stderr = "", diagnosticBytes = 0;
     const stop = error => { failure ??= error; lifetime.stop(); };
-    const deadline = setTimeout(() => stop(Error("Copied audio decode deadline exceeded")), 900000);
+    const cancelLimit = limitRunningTime(900000, () => stop(Error("Copied audio decode deadline exceeded")));
     child.stdout.on("data", chunk => {
       if (failure) return;
-      try { fingerprint.update(chunk); } catch (error) { stop(error); }
+      const kept = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+      remaining -= kept.length;
+      try { if (kept.length) fingerprint.update(kept); } catch (error) { stop(error); }
     });
     child.stderr.on("data", chunk => {
       diagnosticBytes += chunk.length;
@@ -42,8 +71,8 @@ function decodedFingerprint(executable, file, index, format, channels) {
         const result = fingerprint.finish();
         if (!result.aligned || !result.finite || result.samples === 0) throw Error("Copied audio samples are empty, non-finite or unaligned");
         resolve(result);
-      } catch (error) { reject(error); }
-      finally { clearTimeout(deadline); }
+      } catch (error) { reject(withDiagnostic(error, stderr)); }
+      finally { cancelLimit(); }
     });
   });
 }
@@ -57,6 +86,7 @@ async function verifyCopiedAudio({
   candidateStreams,
   audioMap,
   ffmpegPath,
+  ffprobePath = null,
   directory = null,
   evidenceCache = null,
   allowPacketCopyFastPath = false,
@@ -112,6 +142,20 @@ async function verifyCopiedAudio({
       if (candOutcome.status === "rejected") throw candOutcome.reason;
       evidence.source = sourceOutcome.value;
       evidence.candidate = candOutcome.value;
+      const tail = evidence.candidate.bytes - evidence.source.bytes;
+      const maximumTail = before.codec_name === after.codec_name
+        ? Number(DECODER_TRIMMED_PACKET_SAMPLES.get(before.codec_name) ?? 0n) * channels * pcmBytes(format) : 0;
+      if (tail > 0 && tail < maximumTail && isMatroskaToMoviePromotion(sourceFile, candidateFile, ffprobePath)) {
+        // Every original sample must be there, in place, out of the very same packets: then what
+        // follows is the last packet's own padding. Side data is where Matroska states its trim.
+        assert.ok(directory, "Copied audio decoded samples changed");
+        comparePacketPayloads(
+          framehash(sourceFile, `0:a:${map.sourceIndex}`, "copy", ffmpegPath, directory, null, evidenceCache),
+          framehash(candidateFile, `0:a:${map.candidateIndex}`, "copy", ffmpegPath, directory, null, evidenceCache),
+          { sideData: false });
+        evidence.tailBytes = tail;
+        evidence.candidate = await decodedFingerprint(ffmpegPath, candidateFile, map.candidateIndex, format, channels, evidence.source.bytes);
+      }
       if (evidence.source.bytes !== evidence.candidate.bytes || evidence.source.sha256 !== evidence.candidate.sha256) {
         throw Error("Copied audio decoded samples changed");
       }

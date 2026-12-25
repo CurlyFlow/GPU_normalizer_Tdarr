@@ -14,7 +14,7 @@ import logging
 from media_file_observation import same_anonymous_device
 from media_history_projection import project_history, validate_category
 from media_package_transaction import publication_entry
-from media_private_state import private_json, retain_private
+from media_private_state import private_json, retain_private, state_records
 from tdarr_media_names import package_identity
 
 
@@ -93,9 +93,7 @@ class PublicationHistory:
         return local / logical.relative_to(root)
 
     def plans(self, scope):
-        paths = sorted(self.filesystem_path(scope['stateRoot']).glob('*.plan'))
-        if len(paths) > 1000:
-            raise ValueError('Adapter plan inventory exceeds its bound')
+        paths = state_records(self.filesystem_path(scope['stateRoot']), '*.plan')
         result = {}
         for path in paths:
             plan = private_json(path)
@@ -243,9 +241,7 @@ def committed_publication_for_file(state_root, file, publication_path=None):
             raise ValueError('Explicit publication receipt is outside its namespace')
         paths = [selected]
     else:
-        paths = sorted(root.glob('*.plan'))
-    if len(paths) > 1000:
-        raise ValueError('Publication inventory exceeds its bound')
+        paths = state_records(root, '*.plan')
     matches = []
     for path in paths:
         if not path.with_suffix('.result').exists():

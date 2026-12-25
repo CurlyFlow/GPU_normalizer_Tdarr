@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { isoBoxes } = require("./mediaIsoBoxes");
+const { fileExists, fileStat, openToRead } = require("../evidence/mediaDigestCore");
 const { reduceRational } = require("../../audio/audioClockPlan");
 
 function escapeFfmetadata(value) {
@@ -194,7 +195,7 @@ function addBoxSize(buf, box, delta) {
 
 function writeReplacedMoov(mp4File, stat, moov, moovBuf) {
   const temp = path.join(path.dirname(mp4File), `.iso-dvwc-${randomUUID()}.tmp`);
-  const inFd = fs.openSync(mp4File, "r");
+  const inFd = openToRead(mp4File);
   let outFd = -1;
   let renamed = false;
   try {
@@ -230,10 +231,10 @@ function ensureMp4Av1DoviBoxes(sourceStreams, mp4File) {
     .filter(stream => (stream.codec_type || stream.type) === "video")
     .map(stream => ((stream.codec_name === "av1" && Number(doviSideData(stream)?.dv_profile) >= 10)
       ? doviSideData(stream) : null));
-  if (!av1Dovi.some(Boolean) || !mp4File || !fs.existsSync(mp4File)) return false;
+  if (!av1Dovi.some(Boolean) || !mp4File || !fileExists(mp4File)) return false;
 
-  const stat = fs.statSync(mp4File);
-  const fd = fs.openSync(mp4File, "r");
+  const stat = fileStat(mp4File);
+  const fd = openToRead(mp4File);
   let top, moov, hasMoof = false;
   try {
     const reader = isoBoxes((offset, length) => {
@@ -252,7 +253,7 @@ function ensureMp4Av1DoviBoxes(sourceStreams, mp4File) {
   if (!moov) return false;
 
   let moovBuf = Buffer.alloc(moov.end - moov.offset);
-  const rfd = fs.openSync(mp4File, "r");
+  const rfd = openToRead(mp4File);
   try {
     assert.equal(fs.readSync(rfd, moovBuf, 0, moovBuf.length, moov.offset), moovBuf.length);
   } finally {

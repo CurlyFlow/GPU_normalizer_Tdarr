@@ -5,12 +5,12 @@ import stat
 
 from media_history_store import publication_record_digest
 from media_private_state import retain_private, private_json
-from media_file_observation import path_identity, path_metadata
+from media_file_observation import canonical_file, path_identity, path_metadata
 
 
 def content_identity(source, verified_digest=None):
     source = Path(source)
-    if source.resolve(strict=True) != source or not source.is_file():
+    if not canonical_file(source):
         raise ValueError('Decision source is not canonical media')
     fingerprint = (list(path_identity(source)) if verified_digest is None
                    else [*path_metadata(source), verified_digest])

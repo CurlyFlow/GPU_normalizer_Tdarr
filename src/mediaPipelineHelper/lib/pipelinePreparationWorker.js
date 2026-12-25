@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const { runVerificationProcess, serveVerificationWorker } = require("./media/evidence/mediaVerificationProcess");
-const { confirmFileDigestAsync, readRetainedReceipt, sameFileGeneration, writePrivateReceipt } = require("./media/evidence/mediaEvidenceFiles");
+const { canonicalPath: canonical, confirmFileDigestAsync, readRetainedReceipt, sameFileGeneration, writePrivateReceipt } = require("./media/evidence/mediaEvidenceFiles");
 const { decoderIdentity } = require("./media/evidence/mediaEvidenceTools");
 const { inspectStreams } = require("./media/evidence/mediaSourceProbe");
 const { moduleEvidence } = require("./media/audio/mediaReferenceProof");
@@ -13,11 +13,6 @@ const { preparationCarriers } = require("./pipelineFinishCarriers");
 
 const SCHEMA = "media-preparation-carriers.v1";
 const SCOPE = "original-to-prepared-carriers";
-
-function canonical(file) {
-  return typeof file === "string" && !file.includes("\0") && path.isAbsolute(file)
-    && path.resolve(file) === file && fs.realpathSync(file) === file;
-}
 
 function validatePreparationRequest(request) {
   if (!request || Object.keys(request).sort().join() !== "actual,clock,directory,ffmpegPath,ffprobePath,mapping,originalFile,preparedFile"

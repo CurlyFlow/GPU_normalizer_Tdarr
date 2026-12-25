@@ -4,7 +4,7 @@ import json
 import stat
 from pathlib import Path
 
-from media_private_state import private_json, retain_private
+from media_private_state import private_json, retain_private, state_records
 from media_decision_audit import read_decision
 from media_original_retention import same_retained_generation
 from media_package_transaction import sync_directory
@@ -27,9 +27,7 @@ def retention_root(authority, original):
 
 def has_retained_source(authority, output):
     """A rename before checkpoint can veto pruning or reprocessing, never permit Move."""
-    for index, root in enumerate(authority.state_root.glob('*.retention')):
-        if index >= 4096:
-            raise ValueError('Retained original inventory exceeds bound')
+    for root in state_records(authority.state_root, '*.retention'):
         folder = root / 'original'
         if root.is_symlink() or folder.is_symlink():
             raise ValueError('Unsafe retained original directory')

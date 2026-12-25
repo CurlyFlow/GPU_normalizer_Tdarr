@@ -17,6 +17,7 @@ const {
 const { rejectInput } = require("../inputRejection");
 const { inputDefaults } = require("../audio/audioInputDefaults");
 const { installedNormalizerVersion } = require("../output/outputAudioSpecs");
+const { fileExists } = require("../media/evidence/mediaDigestCore");
 const { inspectMedia } = require("../media/evidence/mediaSourceProbe");
 const { mediaTools } = require("../media/evidence/mediaTools");
 const { detectTargetedRefresh, isAlreadyNormalized96kMp4 } = require("../versionRefresh");
@@ -131,7 +132,7 @@ function initializePluginRun({ args, details }) {
   ).toLowerCase();
   let probeForRefresh = args.inputFileObj?.ffProbeData || null;
   if (!earlyResult && !wrapped && (existingTag || isAlreadyNormalized96kMp4(streams, container))
-      && !Array.isArray(probeForRefresh?.chapters) && args.inputFileObj?._id && fs.existsSync(args.inputFileObj._id)) {
+      && !Array.isArray(probeForRefresh?.chapters) && args.inputFileObj?._id && fileExists(args.inputFileObj._id)) {
     try {
       probeForRefresh = inspectMedia(args.inputFileObj._id, mediaTools(args).ffprobe);
     } catch (_) {

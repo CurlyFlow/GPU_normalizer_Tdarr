@@ -237,11 +237,15 @@ def finish_rejection(authority, path, plan, message, source, wait, now, *,
     retain_private(path, outgoing)
     receipt = path.with_suffix('.rejection-result')
     deadline = now() + 180
-    while not receipt.exists():
+    while True:
+        # Sampled before the look: a pause in between must not hide an acknowledgement.
+        expired = now() >= deadline
+        if receipt.exists():
+            break
         authority.assert_owner()
         if path.with_suffix('.rejection-error').exists():
             raise ValueError('Native downloader refused the plugin rejection request')
-        if now() >= deadline:
+        if expired:
             raise TimeoutError('Native downloader did not acknowledge plugin rejection')
         wait(1)
     result = private_json(receipt)

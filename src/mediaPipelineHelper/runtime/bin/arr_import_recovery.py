@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlencode
@@ -14,6 +15,7 @@ IDENTITY_REJECTION = {
     'sonarr': 'Found matching series via grab history, but release was matched to series by ID. Automatic import is not possible. See the FAQ for details.',
 }
 IMPORT_COMMAND = {'radarr': 'DownloadedMoviesScan', 'sonarr': 'DownloadedEpisodesScan'}
+TERMINAL_COMMAND_STATUSES = {'completed', 'failed', 'aborted', 'cancelled', 'expired'}
 
 
 def import_receipt_path(inputs, file, download_id, root, *, legacy=False):
@@ -95,8 +97,9 @@ def validate_import_records(records, kind, file, download_id):
     if terminal is not None and (type(terminal.get('imported')) is not bool
             or terminal.get('application') != kind or terminal.get('commandId') != submitted['commandId']
             or terminal.get('entityIds') != plan['entityIds']
-            or terminal.get('commandStatus') not in {'completed', 'failed', 'aborted', 'cancelled'}
-            or (not terminal['imported'] and terminal.get('status') != 'command-terminal-without-verified-import')):
+            or terminal.get('commandStatus') not in TERMINAL_COMMAND_STATUSES
+            or (not terminal['imported'] and terminal.get('status') not in {
+                'command-terminal-without-verified-import', 'command-expired-source-absent'})):
         raise ValueError('Invalid terminal import receipt')
     return plan, submitted['commandId'], terminal
 
@@ -318,12 +321,20 @@ def recover_import(kind, file, download_id, read, submit, receipt, timeout=120, 
             records = [{**intent, 'plan': plan, 'priorHistoryIds': prior_ids}, {'commandId': command_id}]
         deadline = time.monotonic() + timeout
         status = None
-        while time.monotonic() < deadline:
-            command = read('command/' + str(command_id))
+        while True:
+            # Sampled before the look: Arr goes on working while this job is paused.
+            overdue = time.monotonic() >= deadline
+            try:
+                command = read('command/' + str(command_id))
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+                error.close()
+                command = {'status': 'expired'}
             history = read('history?page=1&pageSize=1000&sortKey=date&sortDirection=descending')
             imported = import_history_events(file, download_id, plan, records[0]['priorHistoryIds'], history['records'])
             status = command.get('status')
-            if (status in {'completed', 'failed', 'aborted', 'cancelled'}
+            if (status in TERMINAL_COMMAND_STATUSES
                     and imported_files_match(kind, plan, imported, read)):
                 # Arr can fail in VerifyImport after committing the file and history.
                 # Preserve that command outcome; never resubmit a proven import.
@@ -333,12 +344,15 @@ def recover_import(kind, file, download_id, read, submit, receipt, timeout=120, 
                     result['resolvedDownloadIds'] = sorted({entry['downloadId'] for entry in imported if entry.get('downloadId')})
                 record(result)
                 return result
+            if overdue or status == 'expired':
+                break
             time.sleep(interval)
         # A terminal command is not an import. Preserve a bounded negative
-        # observation only while its exact published input remains available.
+        # observation only while its exact published input remains available,
+        # or when Arr already purged the command and the source is absent.
         # This closes that ACK without ever resubmitting its command.
         media = Path(file)
-        if (status in {'completed', 'failed', 'aborted', 'cancelled'}
+        if (status in TERMINAL_COMMAND_STATUSES
                 and media.is_file() and not media.is_symlink() and media.stat().st_nlink == 1
                 and plan.get('sourceSize') == media.stat().st_size):
             result = {'imported': False, 'observationComplete': True, 'application': kind,
@@ -346,7 +360,16 @@ def recover_import(kind, file, download_id, read, submit, receipt, timeout=120, 
                       'status': 'command-terminal-without-verified-import'}
             record(result)
             return result
+        if status == 'expired' and not media.exists() and not media.is_symlink():
+            result = {'imported': False, 'observationComplete': True, 'application': kind,
+                      'commandId': command_id, 'entityIds': plan['entityIds'], 'commandStatus': 'expired',
+                      'status': 'command-expired-source-absent'}
+            record(result)
+            return result
         raise TimeoutError('Import is not yet proven; resume observation with the same receipt')
+
+
+EXPIRED_READS = 5
 
 
 class PolicyError(RuntimeError):
@@ -367,13 +390,28 @@ def bounded_request(request, timeout):
     return body
 
 
+def expired(error):
+    return isinstance(getattr(error, 'reason', error), TimeoutError)
+
+
+def repeat_expired(read):
+    """A pause outlasts the socket timeout. A read runs again, an effect never does."""
+    for _ in range(EXPIRED_READS - 1):
+        try:
+            return read()
+        except OSError as error:
+            if not expired(error):
+                raise
+    return read()
+
+
 def arr_get(inputs, endpoint):
     request = urllib.request.Request(
         inputs['arr_host'].rstrip('/') + '/api/v3/' + endpoint,
         headers={'X-Api-Key': inputs['arr_api_key'], 'Accept': 'application/json'},
         method='GET',
     )
-    return json.loads(bounded_request(request, timeout=15))
+    return json.loads(repeat_expired(lambda: bounded_request(request, timeout=15)))
 
 
 def arr_scan(inputs, command):

@@ -114,14 +114,17 @@ def finalize_move(request, read_staged, read_file=None, *, min_file_size_bytes=0
             return deferred(objects, file, 'rescan')
 
 
+class StepStoppedError(BaseException):
+    """The parent's SIGTERM. No handler for a failed read, file or ticket may swallow or repeat it."""
+
+
 def main():
 
     def interrupted(*_):
-        raise TimeoutError('Final media step interrupted')
+        raise StepStoppedError('Final media step interrupted')
 
     signal.signal(signal.SIGTERM, interrupted)
-    signal.signal(signal.SIGALRM, interrupted)
-    signal.alarm(14400)
+    # The parent owns the time limit and sends SIGTERM; an alarm here would count paused time.
     try:
         if sys.argv[1:] == ['--owned-process-group']:
             from media_scan_process import adopt_process_group
@@ -215,7 +218,7 @@ def main():
                                    remove_file=configured_file_remover(config),
                                    preserve_directory_name=preserve_dir)
         print(json.dumps(result))
-    except Exception as error:
+    except (Exception, StepStoppedError) as error:
         location = traceback.extract_tb(error.__traceback__)[-1]
         # Code identity is safe operational evidence; messages/locals can contain
         # private media names, API origins or credentials and are never emitted.
@@ -223,8 +226,6 @@ def main():
                           **({'failureCode': error.code} if isinstance(error, FlowOwnershipError) else {}),
                           'failureLocation': f'{Path(location.filename).name}:{location.lineno}'}))
         raise SystemExit(1) from None
-    finally:
-        signal.alarm(0)
 
 
 if __name__ == '__main__':

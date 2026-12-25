@@ -13,16 +13,14 @@ import re
 import sys
 
 from media_history_store import verify_committed, retain_committed, publication_record_digest
-from media_private_state import private_json, retain_private
+from media_private_state import private_json, retain_private, state_records
 from media_package_transaction import publish_package, package_namespace
 from media_publication import retarget_file_objects
 from tdarr_media_names import package_identity, process
 
 
 def superseded_plans(path, base, registration):
-    paths = sorted(path.parent.glob('*.plan'))
-    if len(paths) > 1000:
-        raise ValueError('Correction inventory exceeds its bound')
+    paths = state_records(path.parent, '*.plan')
     previous = []
     for other in paths:
         plan = private_json(other)

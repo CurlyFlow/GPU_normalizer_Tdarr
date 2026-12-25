@@ -9,16 +9,27 @@ function entityId(value) {
   return Number.isSafeInteger(id) && id > 0 ? id : -1;
 }
 
+// A pause outlasts the request timeout. A read runs again, the refresh below never does.
+async function readArr(args, request) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await args.deps.axios({ ...request, method: "get" });
+    } catch (error) {
+      if (attempt === 5 || !["ECONNABORTED", "ETIMEDOUT"].includes(error?.code)) throw error;
+    }
+  }
+}
+
 async function getId(args, app, host, request, title) {
   const imdb = /\b(tt|nm|co|ev|ch|ni)\d{7,10}\b/i.exec(title)?.[0] || "";
   const entity = app === "radarr" ? "movie" : "series";
   if (imdb) {
-    const response = await args.deps.axios({ ...request, method: "get",
+    const response = await readArr(args, { ...request,
       url: `${host}/api/v3/${entity}/lookup?term=imdb:${imdb}` });
     const id = entityId(response.data?.[0]?.id);
     if (id !== -1) return id;
   }
-  const response = await args.deps.axios({ ...request, method: "get",
+  const response = await readArr(args, { ...request,
       url: `${host}/api/v3/parse?title=${encodeURIComponent(title)}` });
   return entityId(response.data?.[entity]?.id);
 }
@@ -58,7 +69,8 @@ async function notifyPublishedPackage(args) {
         receiptDirectory: String(args.inputs.recovery_receipt_directory),
         publicationDirectory: String(args.inputs.namingStateDirectory),
         ...(args.variables.gpuNormalizeAudioNaming?.publicationPlan
-          ? { publicationPlan: args.variables.gpuNormalizeAudioNaming.publicationPlan } : {}) });
+          ? { publicationPlan: args.variables.gpuNormalizeAudioNaming.publicationPlan } : {}) },
+        () => args.jobLog("Waiting for the ordinary Arr import of the published file."));
       notified = notified || result.imported === true;
       args.variables = { ...args.variables, gpuNormalizeAudioImport: {
         ...result, state: result.imported ? "imported" : (notified ? "refreshQueued" : "importPending"),

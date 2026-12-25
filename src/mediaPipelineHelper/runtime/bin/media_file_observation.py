@@ -1,17 +1,38 @@
 """Regular-file descriptor admission and complete path/descriptor settlement."""
 
 from contextlib import contextmanager
+import errno
 import hashlib
 import os
 from pathlib import Path
 import re
 import stat
+import time
 
 
 FILE_IDENTITY_FIELDS = ('st_dev', 'st_ino', 'st_mode', 'st_nlink', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
 _STAMP = re.compile(r'\d+:\d+:\d+:-?\d+:-?\d+', re.ASCII)
 _SHA256 = re.compile(r'[a-f0-9]{64}', re.ASCII)
 _MAX_SAFE_BYTES = 2 ** 53 - 1
+MOVING_ATTEMPTS = 5
+_MOVING_DELAY_SEC = 0.02
+# Before each repeated read. mergerfs may report the attributes from before a move for a second.
+_REREAD_DELAYS_SEC = (0, 0.05, 0.25, 1.1)
+
+
+def while_moving(attempt):
+    """While the tiered cache swaps a file, its path is missing or stale for an instant."""
+    for left in range(MOVING_ATTEMPTS - 1, -1, -1):
+        try:
+            return attempt()
+        except OSError as error:
+            if not left or error.errno not in (errno.ENOENT, errno.ESTALE):
+                raise
+        time.sleep(_MOVING_DELAY_SEC)
+
+
+def canonical_file(path):
+    return path.is_absolute() and while_moving(lambda: path.resolve(strict=True)) == path
 
 
 def _content(identity):
@@ -64,29 +85,39 @@ def same_file_metadata(actual, expected, *, renamed=False):
     return tuple(actual[1:6]) == tuple(expected[1:6]) and (renamed or actual[6] == expected[6])
 
 
-def _assert_stable(path, descriptor, generation):
-    fields = (*FILE_IDENTITY_FIELDS, 'st_uid', 'st_gid')
-    after, current = os.fstat(descriptor), path.lstat()
-    if tuple(getattr(after, field) for field in fields) != generation:
+def same_except_moved(actual, expected):
+    """Metadata of a work-cache file the cache may have moved: device, inode, ctime may differ, links be 0."""
+    return (max(actual[3], expected[3]) <= 1
+            and (actual[2], *actual[4:6]) == (expected[2], *expected[4:6]))
+
+
+def _assert_stable(path, descriptor, before, movable):
+    fields = ('st_mode', 'st_size', 'st_mtime_ns', 'st_uid', 'st_gid')
+    if not movable:
+        fields = (*FILE_IDENTITY_FIELDS, 'st_uid', 'st_gid')
+    values = lambda info, names: tuple(getattr(info, name) for name in names)
+    look = while_moving if movable else lambda attempt: attempt()
+    after, current = look(lambda: os.fstat(descriptor)), look(path.lstat)
+    if values(after, fields) != values(before, fields):
         raise ValueError('Package file changed during content fingerprinting')
-    if tuple(getattr(current, field) for field in fields) != generation:
+    if values(current, fields) != values(before, fields) or current.st_nlink > 1:
         raise ValueError('Package file identity changed after content fingerprinting')
 
 
 @contextmanager
-def _open_regular_descriptor(path, expected=None):
+def _open_regular_descriptor(path, expected=None, movable=False):
     path = Path(path)
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    same = same_except_moved if movable else lambda actual, wanted: tuple(actual) == tuple(wanted)
+    look = while_moving if movable else lambda attempt: attempt()
+    descriptor = look(lambda: os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
     try:
-        before = os.fstat(descriptor)
+        before = look(lambda: os.fstat(descriptor))
         metadata = tuple(getattr(before, field) for field in FILE_IDENTITY_FIELDS)
-        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
-                or (expected is not None and metadata != tuple(expected))
-                or path_metadata(path) != metadata):
+        if (not stat.S_ISREG(before.st_mode) or (before.st_nlink > 1 if movable else before.st_nlink != 1)
+                or (expected is not None and not same(metadata, expected))
+                or not same(look(lambda: path_metadata(path)), metadata)):
             raise ValueError('Package file changed before content fingerprinting')
-        fields = (*FILE_IDENTITY_FIELDS, 'st_uid', 'st_gid')
-        generation = tuple(getattr(before, field) for field in fields)
-        check_stable = lambda: _assert_stable(path, descriptor, generation)
+        check_stable = lambda: _assert_stable(path, descriptor, before, movable)
         yield descriptor, metadata, check_stable
         check_stable()
     finally:
@@ -114,67 +145,55 @@ def _file_chunks(handle, size, on_eof=None):
 
 
 @contextmanager
-def regular_file_observation(path, expected=None):
-    """One nonblocking descriptor owns admission, bounded bytes and settlement."""
-    with _open_regular_descriptor(path, expected) as (descriptor, metadata, check_stable):
+def regular_file_observation(path, expected=None, *, movable=False):
+    """One nonblocking descriptor owns admission, bounded bytes and settlement.
+
+    movable: the file lies in the work cache, which may move it meanwhile; the caller must
+    compare the bytes it received with the admitted content."""
+    with _open_regular_descriptor(path, expected, movable) as (descriptor, metadata, check_stable):
         with os.fdopen(descriptor, 'rb', closefd=False) as handle:
             yield _file_chunks(handle, metadata[4], on_eof=check_stable)
 
 
-def _was_atomically_relocated(before, after, current):
-    fd_fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_mode', 'st_uid', 'st_gid')
-    path_fields = ('st_size', 'st_mtime_ns', 'st_mode', 'st_nlink', 'st_uid', 'st_gid')
-    return (stat.S_ISREG(after.st_mode) and stat.S_ISREG(current.st_mode)
-            and after.st_nlink == 0
-            and tuple(getattr(after, f) for f in fd_fields) == tuple(getattr(before, f) for f in fd_fields)
-            and (current.st_dev, current.st_ino) != (before.st_dev, before.st_ino)
-            and tuple(getattr(current, f) for f in path_fields) == tuple(getattr(before, f) for f in path_fields))
+def _maybe_relocated(before, after):
+    # Inode, ctime and link count (0 for an instant) prove nothing here; path_identity compares the content.
+    fields = ('st_size', 'st_mtime_ns', 'st_mode', 'st_uid', 'st_gid')
+    return after.st_nlink <= 1 and all(getattr(after, field) == getattr(before, field) for field in fields)
 
 
-def _regular_identity_once(path, allow_relocation):
-    item = path.lstat()
-    metadata = tuple(getattr(item, field) for field in FILE_IDENTITY_FIELDS)
+def _regular_identity_once(path):
+    item = while_moving(path.lstat)
+    generation = lambda info: tuple(getattr(info, field) for field in FILE_IDENTITY_FIELDS)
     if not stat.S_ISREG(item.st_mode):
-        return True, (*metadata, None)
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        return True, (*generation(item), None)
+    descriptor = while_moving(lambda: os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
     try:
-        before = os.fstat(descriptor)
-        fd_meta = tuple(getattr(before, field) for field in FILE_IDENTITY_FIELDS)
-        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+        before = while_moving(lambda: os.fstat(descriptor))
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink > 1 or not _maybe_relocated(before, item):
             raise ValueError('Package file changed before content fingerprinting')
-        if fd_meta != metadata:
-            if not allow_relocation:
-                raise ValueError('Package file changed before content fingerprinting')
-            current = path.lstat()
-            if (not stat.S_ISREG(current.st_mode)
-                    or (before.st_dev, before.st_ino) == (item.st_dev, item.st_ino)
-                    or (before.st_size, before.st_mtime_ns, before.st_mode, before.st_uid, before.st_gid)
-                    != (item.st_size, item.st_mtime_ns, item.st_mode, item.st_uid, item.st_gid)
-                    or tuple(getattr(current, f) for f in FILE_IDENTITY_FIELDS) != fd_meta):
-                raise ValueError('Package file changed before content fingerprinting')
         content = hashlib.sha256()
         with os.fdopen(descriptor, 'rb', closefd=False) as handle:
             for chunk in _file_chunks(handle, before.st_size):
                 content.update(chunk)
-        digest = content.hexdigest()
-        after = os.fstat(descriptor)
-        current = path.lstat()
-        fields = (*FILE_IDENTITY_FIELDS, 'st_uid', 'st_gid')
-        generation = tuple(getattr(before, field) for field in fields)
-        if tuple(getattr(after, field) for field in fields) == generation and tuple(getattr(current, field) for field in fields) == generation:
-            return True, (*fd_meta, digest)
-        if allow_relocation and _was_atomically_relocated(before, after, current):
-            return False, (*fd_meta, digest)
-        raise ValueError('Package file identity changed after content fingerprinting')
+        looks = (while_moving(lambda: os.fstat(descriptor)), while_moving(path.lstat))
+        if not all(_maybe_relocated(before, look) for look in looks):
+            raise ValueError('Package file identity changed after content fingerprinting')
+        settled = before.st_nlink == 1 and all(generation(look) == generation(before) for look in looks)
+        return settled, (*generation(before), content.hexdigest())
     finally:
         os.close(descriptor)
 
 
 def path_identity(path):
-    settled, first = _regular_identity_once(path, True)
-    if settled:
-        return first
-    _settled, second = _regular_identity_once(path, False)
-    if second[4] != first[4] or second[7] != first[7]:
-        raise ValueError('Package file identity changed after content fingerprinting')
-    return second
+    """Metadata and SHA-256 of one quiet read. Bytes that differ between two reads are a change, not a move."""
+    earlier = None
+    for delay in (None, *_REREAD_DELAYS_SEC):
+        if delay:
+            time.sleep(delay)
+        settled, identity = _regular_identity_once(path)
+        if earlier is not None and (identity[4], identity[7]) != (earlier[4], earlier[7]):
+            raise ValueError('Package file identity changed after content fingerprinting')
+        if settled:
+            return identity
+        earlier = identity
+    raise ValueError('Package file kept moving during content fingerprinting')

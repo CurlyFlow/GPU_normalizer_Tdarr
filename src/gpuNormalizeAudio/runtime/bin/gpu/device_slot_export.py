@@ -152,9 +152,11 @@ class DeviceSlotExporter:
         ack_path = record.get('ack_path') or ''
         if not ack_path:
             return
-        deadline = time.monotonic() + (self.hold_seconds if self.hold_seconds > 0 else 300.0)
+        # Count rounds, not clock time: a paused container freezes the consumer too.
+        rounds = int((self.hold_seconds if self.hold_seconds > 0 else 300.0) / 0.01)
         while not os.path.exists(ack_path):
-            if time.monotonic() >= deadline:
+            rounds -= 1
+            if rounds < 0:
                 raise RuntimeError(f'timed out waiting for loudnorm device slot ack: {ack_path}')
             time.sleep(0.01)
         self._free_retained_record(self.retained_slots.pop(0))
@@ -174,14 +176,15 @@ class DeviceSlotExporter:
                 ready.write(f'chunks={self.chunk_index}\n')
         if self.release_file:
             timeout = self.hold_seconds if self.hold_seconds > 0 else 300.0
-            deadline = time.monotonic() + timeout
+            rounds = int(timeout / 0.05)
             print(
                 f'LOUDNORM_DEVICE_SLOT_WAIT release_file={self.release_file} chunks={self.chunk_index} timeout_sec={timeout:.3f}',
                 file=os.sys.stderr,
                 flush=True,
             )
             while not os.path.exists(self.release_file):
-                if time.monotonic() >= deadline:
+                rounds -= 1
+                if rounds < 0:
                     raise RuntimeError('timed out waiting for loudnorm device slot release file')
                 time.sleep(0.05)
             print('LOUDNORM_DEVICE_SLOT_RELEASED', file=os.sys.stderr, flush=True)

@@ -218,7 +218,7 @@ function createAudioPlanRuntimeContext({
   ];
   const allIntermediateFiles = runtimePlans.flatMap(cleanupFilesForPlan);
   // A retimed output retains the encoded input until complete finish acceptance.
-  // Without transport, the temporary package has already been renamed away.
+  // Without transport, the temporary package was renamed; outputFinalizer drops a copy left under its name.
   const cleanupAll = `rm -f ${allIntermediateFiles.map(q).join(" ")}`;
 
   return {

@@ -11,7 +11,7 @@ import re
 import stat
 
 from media_history_store import canonical_root, publication_record_digest
-from media_private_state import private_json, retain_private
+from media_private_state import private_json, retain_private, state_records
 from media_package_transaction import component, move_exclusive, package_namespace, sync_directory
 from media_file_observation import path_identity, regular_file_descriptor, same_file_metadata
 
@@ -111,11 +111,8 @@ def reserve_original(acceptance, admission, assert_owner, *, limit=1024 ** 4):
     with package_namespace(state, state):
         _owned(assert_owner)
         used = 0
-        for index, root in enumerate(state.iterdir()):
-            if index >= 100000:
-                raise ValueError('Retention inventory exceeds bound')
-            if root.name.endswith('.retention'):
-                used += _reserved_bytes(root)
+        for root in state_records(state, '*.retention'):
+            used += _reserved_bytes(root)
         if used + requested > limit:
             raise ValueError(f'Original retention budget exceeded: used={used} requested={requested} limit={limit}')
         _owned(assert_owner)

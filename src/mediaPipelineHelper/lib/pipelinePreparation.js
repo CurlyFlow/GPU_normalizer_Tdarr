@@ -19,6 +19,7 @@ const {
   pushPlexMp4VideoTagArgs,
   shiftedInputs,
   sourceVideoTimescale,
+  unfilledInputShift,
 } = require("./mp4ContainerPolicy");
 
 function isDescriptive(stream, includeSdh) {
@@ -49,12 +50,9 @@ function canPromoteMkvToMp4(file, retained) {
   if (String(file.container || "").toLowerCase() !== "mkv") return false;
   return retained.every(stream => {
     if (stream.codec_type === "video") return MP4_COPYABLE_VIDEO.has(stream.codec_name);
-    if (stream.codec_type === "audio") {
-      // FFmpeg movenc.c drops Matroska CodecDelay (negative start_pts) on non-AAC audio
-      // during MKV->MP4 copy; keep MKV through prepare so audio normalization preserves timing.
-      if (stream.codec_name !== "aac" && Number(stream.start_pts) < 0) return false;
-      return MP4_COPYABLE_AUDIO.has(stream.codec_name);
-    }
+    // Audio starting before zero (Matroska CodecDelay) needs no exception: FFmpeg rebases
+    // every stream by the format start, so nothing is negative when movenc sees it.
+    if (stream.codec_type === "audio") return MP4_COPYABLE_AUDIO.has(stream.codec_name);
     if (stream.codec_type === "subtitle") {
       return MP4_COPYABLE_SUBS.has(stream.codec_name) || MP4_CONVERTIBLE_SUBTITLE_CODECS.has(stream.codec_name);
     }
@@ -112,12 +110,14 @@ function planPreparation(file, original, settings, exists = fs.existsSync) {
   const retained = streams.filter(stream => !removed.includes(stream));
   const promoteMp4 = canPromoteMkvToMp4(file, retained);
   const container = promoteMp4 ? "mp4" : file.container;
-  const inputs = ["-i", file._id];
+  const formatStart = file.ffProbeData?.format?.start_time;
+  const shift = promoteMp4 ? coarseAudioStartShift(retained, formatStart) : null;
+  const inputs = shiftedInputs(["-i", file._id], shift);
   const inBand = new Set(promoteMp4 ? retained.filter(stream => stream.codec_type === "video"
     && stream.codec_name === "hevc" && stream.extradata_size === 23) : []);
   // nofillin prevents guessed HEVC DTS, but also suppresses audio DTS and
   // collapses copied audio timestamps. Isolate that demuxer to in-band video.
-  if (inBand.size) inputs.push("-fflags", "+nofillin", "-i", file._id);
+  if (inBand.size) inputs.push("-fflags", "+nofillin", ...shiftedInputs(["-i", file._id], unfilledInputShift(shift, formatStart)));
   const maps = inBand.size
     ? retained.flatMap(stream => ["-map", `${inBand.has(stream) ? 1 : 0}:${stream.index}`])
     : ["-map", "0", ...removed.flatMap((s) => ["-map", `-0:${s.index}`])];
@@ -143,9 +143,8 @@ function planPreparation(file, original, settings, exists = fs.existsSync) {
   pushMp4MetadataTagsArgs(outputs, container);
   const extractions = [...targets].filter(([target]) => !exists(target));
   const remuxRequired = removed.length > 0 || promoteMp4;
-  const shift = promoteMp4 ? coarseAudioStartShift(retained, file.ffProbeData?.format?.start_time) : null;
   return { changed: remuxRequired || extractions.length > 0, remuxRequired, container,
-    inputs: shiftedInputs(inputs, shift), outputs,
+    inputs, outputs,
     retainedStreamIndices: retained.map(stream => stream.index),
     subtitleTargets: [...targets].map(([file, sourceIndex]) => ({ sourceIndex, file })),
     extraOutputs: extractions.flatMap(([target, index]) => ["-map", `0:${index}`, "-c:s", "srt", target]) };

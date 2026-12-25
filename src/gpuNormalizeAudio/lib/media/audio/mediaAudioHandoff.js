@@ -1,9 +1,8 @@
 "use strict";
 
-const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { fileDigest, confirmFileDigest, sameFileGeneration, readRetainedReceipt, retainedReceipt, writePrivateReceipt } = require("../evidence/mediaEvidenceFiles");
+const { canonicalPath, fileDigest, confirmFileDigest, sameFileGeneration, readRetainedReceipt, retainedReceipt, writePrivateReceipt } = require("../evidence/mediaEvidenceFiles");
 const { validateReceipt } = require("../clock/mediaClockProtocol");
 const { CPU_PLUGIN_SHA256, validateValueReceipt } = require("./mediaAudioValueProtocol");
 const { createAudioSelectionIntent, approveAudioValueMaps, audioValueMaps } = require("../../audio/audioValueSelection");
@@ -33,8 +32,8 @@ function bindAudioHandoff(args, temporary, output, { audioSpecs = null, outputCo
           || JSON.stringify(values.decoder) !== JSON.stringify(clock.decoder)
           || JSON.stringify(values.prober) !== JSON.stringify(clock.prober)) throw Error("Audio proofs bind different generations");
     }
-    if (temporary === output || path.dirname(temporary) !== path.dirname(output) || fs.existsSync(temporary)
-        || fs.realpathSync(output) !== output) throw Error("Audio handoff is not the expected completed rename");
+    // The old name proves nothing: the cache may put a copy back there while it moves the file.
+    if (temporary === output || path.dirname(temporary) !== path.dirname(output) || !canonicalPath(output)) throw Error("Audio handoff is not the expected completed rename");
     const proofInputs = values ? values.inputs : clock.inputs;
     const expectedSource = proofInputs.find(input => input.file === args.inputFileObj._id)?.identity;
     const source = { file: args.inputFileObj._id, identity: confirmFileDigest(args.inputFileObj._id, expectedSource) };

@@ -43,9 +43,10 @@ function snapshotCarrier(directory) {
   return { installed: { file: source, identity: before }, snapshot: { file: target, identity: snapshot }, version };
 }
 
+// No wall-clock timeout here: the verification worker's pause-safe running-time limit owns this sync tool.
 function executeCarrier(carrier, argumentsList) {
   const result = spawnSync(carrier.snapshot.file, argumentsList,
-    { encoding: "utf8", timeout: 900000, maxBuffer: 1024 * 1024 });
+    { encoding: "utf8", maxBuffer: 1024 * 1024 });
   if (result.error || result.status !== 0 || result.stderr || result.stdout) {
     const detail = String(result.stderr || result.error?.message || result.stdout || "").trim().split(/\r?\n/)[0]?.slice(0, 240);
     throw Error(detail ? `Source-built audio clock transport failed: ${detail}` : "Source-built audio clock transport failed");

@@ -1,5 +1,6 @@
 "use strict";
 
+const fs = require("node:fs");
 const {
   ffmpegProgressFraction,
   logProfileStage,
@@ -122,6 +123,8 @@ async function publishOutputPackage({
   logProfileStage(args, { scope: "plugin", name: "publish_output", wall_sec: publishRes.wallSec });
   try {
     const cleanupFinalRes = await runChecked(cleanupAll, { label: "cleanup GPU normalize intermediates" });
+    // A cache move during the rename leaves a second copy under the old name.
+    fs.rmSync(tmpOutputFilePath, { force: true });
     transaction.cleanup = "done";
     logProfileStage(args, { scope: "plugin", name: "cleanup", wall_sec: cleanupFinalRes.wallSec });
   } catch (err) {

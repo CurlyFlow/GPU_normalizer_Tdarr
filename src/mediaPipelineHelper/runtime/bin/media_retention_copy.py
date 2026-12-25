@@ -56,7 +56,7 @@ def retained_copy_identity(record, source, target, expected):
 
 def copy_candidate(source, target, record, expected, assert_owner, checkpoint=lambda _: None):
     """The work cache may have moved the candidate since admission: it is admitted by its bytes,
-    then copied through a descriptor bound to exactly that observation."""
+    then copied through one descriptor. The bytes of the copy decide, not the source's inode."""
     source, target, record = map(Path, (source, target, record))
     pending = target.with_suffix(target.suffix + '.pending')
     assert_owner()
@@ -82,9 +82,9 @@ def copy_candidate(source, target, record, expected, assert_owner, checkpoint=la
                 raise PermissionError('Exact copy ownership is required before discarding partial work')
             pending.unlink()
             sync_directory(pending.parent)
-        # The source stays pinned to the admitted observation through the pending
-        # readback. Both source and promoted bytes are rehashed for the receipt.
-        with regular_file_observation(source, observed[:7]) as chunks:
+        # One open source descriptor feeds the pending copy until its readback. Both source
+        # and promoted bytes are rehashed for the receipt.
+        with regular_file_observation(source, observed[:7], movable=True) as chunks:
             write_candidate_chunks(chunks, pending, expected[4], checkpoint)
             actual = list(path_identity(pending))
         if actual[4] != expected[4] or actual[7] != expected[7]:

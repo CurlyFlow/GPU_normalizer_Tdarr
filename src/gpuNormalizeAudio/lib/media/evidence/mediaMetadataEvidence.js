@@ -45,6 +45,14 @@ function isMkvToMp4Promotion(before, after) {
     && String(after?.format?.format_name || "").split(",").includes("mov");
 }
 
+function isMatroskaRemux(before, after) {
+  return [before, after].every(format => String(format?.format_name || "").split(",").includes("matroska"));
+}
+
+// matroskaenc.c mkv_write_trailer writes every track's end time as its DURATION tag, so a
+// remux states its own value. Packet clocks and counts prove the real duration separately.
+const MATROSKA_DURATION_TAG = /^\d{2,}:[0-5]\d:[0-5]\d\.\d{9}$/;
+
 function tags(value, generated = [], pattern = null) {
   const result = {};
   for (const [raw, text] of Object.entries(value || {})) {
@@ -175,6 +183,10 @@ function verifyStreamMetadata(source, candidate, transformed = false, options = 
     delete before.creation_time;
     delete after.creation_time;
   }
+  if (isMatroskaRemux(options.sourceFormat, options.candidateFormat) && MATROSKA_DURATION_TAG.test(after.duration ?? "")) {
+    delete before.duration;
+    delete after.duration;
+  }
   before.language = containerPromotion ? canonicalMp4Language(before.language) : (before.language || "und");
   after.language ||= "und";
   // ISO MP4 (`movenc.c` `mov_write_track_udta_tag`) cannot carry arbitrary Matroska
@@ -279,7 +291,8 @@ function verifyPreparedMediaCarriers(source, candidate, streamMaps, offset) {
     const after = candidate.streams.find(stream => stream.index === map.preparedIndex);
     const promotedSubtitle = containerPromotion && before.codec_type === "subtitle"
       && ["subrip", "ass"].includes(before.codec_name) && after.codec_name === "mov_text";
-    verifyStreamMetadata(before, after, promotedSubtitle, { containerPromotion, allowDefaultPromotion, candidateFormat: candidate.format });
+    verifyStreamMetadata(before, after, promotedSubtitle, { containerPromotion, allowDefaultPromotion,
+      sourceFormat: source.format, candidateFormat: candidate.format });
     verifyCopiedStreamProperties(before, after, { containerPromotion });
     return { map, before, after, promotedSubtitle };
   });

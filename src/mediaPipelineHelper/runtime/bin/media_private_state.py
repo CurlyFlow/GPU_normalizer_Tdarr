@@ -2,14 +2,26 @@
 
 from contextlib import contextmanager
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
 import stat
 
+from media_file_observation import while_moving
 from media_package_transaction import move_exclusive, sync_directory
 
 MAX_BYTES = 4 * 1024 * 1024
+# Every finished job leaves its records for good. The bound only stops a runaway listing.
+MAX_RECORDS = 100_000
+
+
+def state_records(root, pattern):
+    """The one listing of a publication state root, sorted; every reader shares its bound."""
+    records = list(islice(Path(root).glob(pattern), MAX_RECORDS + 1))
+    if len(records) > MAX_RECORDS:
+        raise ValueError('Publication state inventory exceeds its bound')
+    return sorted(records)
 
 
 def _generation(info):
@@ -25,38 +37,50 @@ def _canonical_path(path):
     return path
 
 
-def _admit(info):
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+def _admit(info, movable=False):
+    # A file being moved has no link for an instant.
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink not in ((0, 1) if movable else (1,))
             or info.st_uid != os.geteuid() or info.st_mode & 0o077):
         raise ValueError('Private state ownership is unsafe')
     if info.st_size > MAX_BYTES:
         raise ValueError('Private state is oversized')
 
 
-def _stable(path, descriptor, before):
-    after = os.fstat(descriptor)
+def _unmoved_generation(info):
+    return tuple(getattr(info, field) for field in ('st_mode', 'st_uid', 'st_gid', 'st_size', 'st_mtime_ns'))
+
+
+def _look(attempt, movable):
+    return while_moving(attempt) if movable else attempt()
+
+
+def _stable(path, descriptor, before, movable=False):
+    after = _look(lambda: os.fstat(descriptor), movable)
     try:
-        current = path.lstat()
+        current = _look(path.lstat, movable)
     except OSError as error:
         raise ValueError('Private state path changed') from error
-    _admit(after)
-    _admit(current)
-    if _generation(before) != _generation(after) or _generation(after) != _generation(current):
+    _admit(current, movable)
+    # A receipt in the work cache may be moved while it is read; its reader compares the content.
+    generation = _unmoved_generation if movable else _generation
+    if not movable:
+        _admit(after)
+    if generation(before) != generation(after) or generation(after) != generation(current):
         raise ValueError('Private state generation changed')
 
 
 @contextmanager
-def _private_stream(path, flags):
+def _private_stream(path, flags, movable=False):
     try:
-        descriptor = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        descriptor = _look(lambda: os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600), movable)
     except (FileNotFoundError, FileExistsError):
         raise
     except OSError as error:
         raise ValueError('Private state cannot be admitted') from error
     try:
-        before = os.fstat(descriptor)
-        _admit(before)
-        _stable(path, descriptor, before)
+        before = _look(lambda: os.fstat(descriptor), movable)
+        _admit(before, movable)
+        _stable(path, descriptor, before, movable)
         mode = 'wb' if flags & os.O_WRONLY else 'rb'
         with os.fdopen(descriptor, mode, closefd=False) as stream:
             yield stream, before
@@ -71,11 +95,11 @@ def _unique_fields(pairs):
     return value
 
 
-def _read_private_raw(path):
+def _read_private_raw(path, movable=False):
     path = _canonical_path(path)
-    with _private_stream(path, os.O_RDONLY) as (stream, before):
+    with _private_stream(path, os.O_RDONLY, movable) as (stream, before):
         data = stream.read(before.st_size + 1)
-        _stable(path, stream.fileno(), before)
+        _stable(path, stream.fileno(), before, movable)
         if len(data) != before.st_size:
             raise ValueError('Private state payload changed')
         return path, data, before
@@ -88,7 +112,7 @@ def _read_private(path):
 
 def private_json_observation(path):
     """Read private JSON and its content binding from one stable descriptor observation."""
-    canonical, data, before = _read_private_raw(path)
+    canonical, data, before = _read_private_raw(path, movable=True)
     if not data:
         raise ValueError('Complete regular-file acceptance identity is required')
     value = json.loads(data, object_pairs_hook=_unique_fields)

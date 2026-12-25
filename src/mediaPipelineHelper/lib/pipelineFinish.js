@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { fileStamp, confirmFileDigest, sameFileGeneration, retainedReceipt } = require("./media/evidence/mediaEvidenceFiles");
+const { whileMoving, confirmFileDigest, sameFileGeneration, retainedReceipt } = require("./media/evidence/mediaEvidenceFiles");
 const { verifyAudioHopInWorker } = require("./pipelineFinishHopWorker");
 const { verifyFinishInWorker } = require("./pipelineFinishWorker");
 const { hopScope, releasesPreparedCopy } = require("./pipelineFinishProtocol");
@@ -25,22 +25,22 @@ function releasePreparedCopy(args, hop) {
     return false;
   }
   const proven = hop.inputs.find(input => input.file === preparedFile).identity;
-  const current = fs.lstatSync(preparedFile, { bigint: true });
+  const current = whileMoving(() => fs.lstatSync(preparedFile, { bigint: true }));
   // The tiered work cache may have moved the closed copy: its bytes decide.
   const confirmed = current.isFile() ? confirmFileDigest(preparedFile, proven) : null;
   if (!confirmed || !sameFileGeneration(proven, confirmed)) {
     throw Error("Prepared copy changed after its audio hop proof");
   }
-  const after = fs.lstatSync(preparedFile, { bigint: true });
-  if (!after.isFile() || fileStamp(after) !== confirmed.stamp) {
+  const after = whileMoving(() => fs.lstatSync(preparedFile, { bigint: true }));
+  if (!after.isFile() || after.size !== current.size || after.mtimeNs !== current.mtimeNs) {
     throw Error("Prepared copy changed after its audio hop proof");
   }
   // Another name for the same bytes: not provably this job's sole copy, so it is not removed.
-  if (after.nlink !== 1n) {
+  if (after.nlink > 1n) {
     args.jobLog("Prepared copy has another link; it is not provably this job's sole copy and is kept.");
     return false;
   }
-  fs.unlinkSync(preparedFile);
+  whileMoving(() => fs.unlinkSync(preparedFile));
   const parent = fs.openSync(path.dirname(preparedFile), "r");
   try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
   args.jobLog("Prepared copy released after its verified audio hop; original unchanged.");

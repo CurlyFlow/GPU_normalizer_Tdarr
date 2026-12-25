@@ -52,9 +52,9 @@ async function admitCheckpoint({ working, publish, runPhase }, wait = delay) {
   let result = await inspect();
   if (!result.awaitOriginal) return result;
   // Never occupy a CPU slot or namespace lease needed by the original job.
-  const deadline = performance.now() + 14400000;
-  while (result.awaitOriginal) {
-    if (performance.now() >= deadline) throw Error("Original job did not release its replacement");
+  // Four hours in rounds, not clock time: both jobs stand still while Tdarr is paused.
+  for (let rounds = 1440; result.awaitOriginal; rounds -= 1) {
+    if (rounds === 0) throw Error("Original job did not release its replacement");
     working.jobLog("Waiting for the original job to release its verified replacement.");
     await wait(10000);
     result = await inspect();

@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const { fileStat } = require("../evidence/mediaDigestCore");
 const { inspectMedia } = require("../evidence/mediaSourceProbe");
 const { normalizesAudio } = require("./mediaAudioValueProtocol");
 
@@ -26,7 +27,7 @@ function requireReferenceCapacity(request, map, directory, ffprobe) {
   if (map.kind === "copy") return;
   const media = inspectMedia(request.sourceFile, ffprobe);
   const audio = media.streams.filter(stream => stream.codec_type === "audio");
-  const required = referenceCapacityBytes(fs.statSync(request.sourceFile).size, media.format?.duration,
+  const required = referenceCapacityBytes(fileStat(request.sourceFile).size, media.format?.duration,
     audio[map.sourceIndex], map, audio.length);
   const capacity = fs.statfsSync(directory, { bigint: true });
   if (capacity.bavail * capacity.bsize < BigInt(required)) throw Error("Insufficient private capacity for independent audio reference");

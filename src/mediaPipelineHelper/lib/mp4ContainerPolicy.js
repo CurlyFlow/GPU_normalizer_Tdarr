@@ -76,6 +76,18 @@ function pushPlexFinalMp4Flags(outputs) {
   );
 }
 
+function secondsToMicros(value) {
+  const match = String(value ?? "0").match(/^(-?)(\d+)(?:\.(\d{1,6}))?$/);
+  if (!match) return null;
+  const micros = BigInt(match[2]) * 1000000n + BigInt((match[3] || "").padEnd(6, "0") || "0");
+  return match[1] ? -micros : micros;
+}
+
+function microsToSeconds(micros) {
+  const size = micros < 0n ? -micros : micros;
+  return `${micros < 0n ? "-" : ""}${size / 1000000n}.${String(size % 1000000n).padStart(6, "0")}`;
+}
+
 // FFmpeg stream copy rescales audio from a coarse input time base (Matroska 1/1000)
 // to 1/sample_rate through av_rescale_delta(). Its state starts at 0, not
 // AV_NOPTS_VALUE, so a first packet exactly one input tick from the rebased origin
@@ -83,10 +95,8 @@ function pushPlexFinalMp4Flags(outputs) {
 // every input by whole ticks until no copied audio starts at +-1 tick. Relative
 // A/V/subtitle timing stays exact; verifiers measure the translation as common_offset.
 function coarseAudioStartShift(streams, formatStartTime) {
-  const match = String(formatStartTime ?? "0").match(/^(-?)(\d+)(?:\.(\d{1,6}))?$/);
-  if (!match) return null;
-  const originMicros = BigInt(match[1] + match[2]) * 1000000n
-    + (match[1] ? -1n : 1n) * BigInt((match[3] || "").padEnd(6, "0") || "0");
+  const originMicros = secondsToMicros(formatStartTime);
+  if (originMicros === null) return null;
   let ticksPerSecond = null;
   const starts = [];
   for (const stream of streams || []) {
@@ -105,8 +115,7 @@ function coarseAudioStartShift(streams, formatStartTime) {
   for (let shift = 0n; shift <= 8n; shift += 1n) {
     if (starts.every(start => start + shift !== 1n && start + shift !== -1n)) {
       if (shift === 0n) return null;
-      const micros = shift * (1000000n / ticksPerSecond);
-      return `${micros / 1000000n}.${String(micros % 1000000n).padStart(6, "0")}`;
+      return microsToSeconds(shift * (1000000n / ticksPerSecond));
     }
   }
   return null;
@@ -123,6 +132,13 @@ function shiftedInputs(inputs, shift) {
   return shifted;
 }
 
+// FFmpeg rebases an input by its own start time, which a "+nofillin" input does not
+// have. State the rebase its sibling inputs get, or its streams stay behind theirs.
+function unfilledInputShift(shift, formatStartTime) {
+  const micros = (secondsToMicros(shift) ?? 0n) - (secondsToMicros(formatStartTime) ?? 0n);
+  return micros === 0n ? null : microsToSeconds(micros);
+}
+
 module.exports = {
   HEVC_CHROMA_SAMPLE_LOC,
   PLEX_DIRECT_VIDEO_CODECS,
@@ -134,4 +150,5 @@ module.exports = {
   pushPlexMp4VideoTagArgs,
   shiftedInputs,
   sourceVideoTimescale,
+  unfilledInputShift,
 };

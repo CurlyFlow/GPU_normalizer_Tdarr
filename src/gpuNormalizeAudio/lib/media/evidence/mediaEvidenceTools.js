@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { fileDigest } = require("./mediaEvidenceFiles");
+const { repeatRead } = require("../../ownedProcessLifetime");
 
 function decoderIdentity(command) {
   const candidates = command.includes(path.sep) ? [command]
@@ -25,7 +26,7 @@ function decoderIdentity(command) {
     try { fs.readSync(fd, magic, 0, 4, 0); } finally { fs.closeSync(fd); }
     if (!magic.equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) throw new Error("Unattested non-native FFmpeg launcher");
   }
-  const version = spawnSync(command, ["-version"], { encoding: "utf8", timeout: 30000, maxBuffer: 50 * 1024 * 1024 });
+  const version = repeatRead(() => spawnSync(command, ["-version"], { encoding: "utf8", timeout: 30000, maxBuffer: 50 * 1024 * 1024 }));
   if (version.error || version.status !== 0 || !version.stdout) throw new Error("Cannot identify the audio decoder");
   return { executable: resolved, sha256: executableIdentity.sha256, bytes: executableIdentity.bytes, native, version: version.stdout };
 }

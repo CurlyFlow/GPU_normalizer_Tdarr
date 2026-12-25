@@ -14,7 +14,8 @@ if (!Number.isSafeInteger(minimum) || minimum < 1) throw Error("Missing release 
 const output = fs.mkdtempSync(path.join(os.tmpdir(), "release-clones-"));
 try {
   execFileSync(path.resolve(__dirname, "../node_modules/.bin/jscpd"),
-    [...args, "--reporters", "json", "--output", output], { timeout: 30000 });
+    [...args, "--reporters", "json", "--output", output],
+    { timeout: 300000, killSignal: "SIGKILL" });
   const report = JSON.parse(fs.readFileSync(path.join(output, "jscpd-report.json"), "utf8"));
   const total = report.statistics.total;
   if (!Array.isArray(report.duplicates) || total.clones !== report.duplicates.length || !(total.sources > 0)) {

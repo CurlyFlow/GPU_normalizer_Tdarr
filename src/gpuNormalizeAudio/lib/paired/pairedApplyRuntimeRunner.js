@@ -23,6 +23,7 @@ async function runPairedApplyRuntime({
     label: `GPU paired streaming apply ${fallbackLabel} + ${originalLabel}`,
     allowedCodes: [0, 42],
     capturePath: "",
+    errorFiles: [fallbackPlan.sourceErr, originalPlan.sourceErr],
     logOnSuccess: debugLogging,
     parseLine: (line) => {
       if (pairStereoFallbackApplyShellProfile && args.logFullCliOutput !== true && line.includes("profile_stage ") && line.includes("paired_apply_shell")) args.jobLog(line);

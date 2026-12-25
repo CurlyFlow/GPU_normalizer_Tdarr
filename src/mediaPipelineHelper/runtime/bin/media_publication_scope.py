@@ -2,10 +2,9 @@
 import hashlib
 import json
 import stat
-from itertools import islice
 from pathlib import Path
 
-from media_private_state import private_json
+from media_private_state import private_json, state_records
 
 
 def publication_scope(library, package, state, legacy_plan, completed_root):
@@ -43,9 +42,7 @@ def publication_scope(library, package, state, legacy_plan, completed_root):
 
     # A crash after the namespace move can leave only the hidden/final location.
     # Resolve its exact journal identity; never choose a newest timestamp.
-    paths = list(islice(state.glob('*.plan'), 1001))
-    if len(paths) > 1000:
-        raise ValueError('Publication generation inventory exceeds bound')
+    paths = state_records(state, '*.plan')
     candidates = []
     for path in paths:
         plan = private_json(path)

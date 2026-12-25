@@ -5,13 +5,13 @@ from pathlib import Path
 import shutil
 
 from media_private_state import private_json_observation
-from media_file_observation import path_identity, path_metadata, regular_file_observation, same_generation
+from media_file_observation import canonical_file, path_identity, path_metadata, regular_file_observation, same_generation
 from media_module_closure import javascript_closure
 
 
 def bound_identity(file):
     file = Path(file)
-    if not file.is_absolute() or file.resolve(strict=True) != file:
+    if not canonical_file(file):
         raise ValueError('Canonical acceptance file is required')
     identity = list(path_identity(file))
     if identity[7] is None or identity[4] < 1:

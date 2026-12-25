@@ -1,7 +1,7 @@
 "use strict";
 
-const fs = require("node:fs");
 const path = require("node:path");
+const { canonicalPath } = require("../evidence/mediaEvidenceFiles");
 const { validateNativePcmPair } = require("../evidence/mediaPcmEvidence");
 
 const SCHEMA = "media-clock-verification.v3";
@@ -10,8 +10,7 @@ const MAX_BYTES = 4 * 1024 * 1024;
 
 function validateEofBinding(binding, directory) {
   if (!binding || Object.keys(binding).sort().join() !== "file,identity"
-      || typeof binding.file !== "string" || binding.file.includes("\0") || !path.isAbsolute(binding.file)
-      || path.resolve(binding.file) !== binding.file || fs.realpathSync(binding.file) !== binding.file
+      || !canonicalPath(binding.file)
       || Object.keys(binding.identity || {}).sort().join() !== "bytes,sha256,stamp"
       || !/^[a-f0-9]{64}$/.test(binding.identity.sha256)
       || !Number.isSafeInteger(binding.identity.bytes) || binding.identity.bytes < 1
@@ -47,8 +46,7 @@ function validateSourceClockTick(tick) {
 
 function validateTransportBinding(binding, directory) {
   if (!binding || Object.keys(binding).sort().join() !== "file,identity"
-      || typeof binding.file !== "string" || binding.file.includes("\0") || !path.isAbsolute(binding.file)
-      || path.resolve(binding.file) !== binding.file || fs.realpathSync(binding.file) !== binding.file
+      || !canonicalPath(binding.file)
       || Object.keys(binding.identity || {}).sort().join() !== "bytes,sha256,stamp"
       || !/^[a-f0-9]{64}$/.test(binding.identity.sha256)
       || !Number.isSafeInteger(binding.identity.bytes) || binding.identity.bytes < 1
@@ -69,10 +67,7 @@ function validateRequest(request, { allowVerifiedTransport = false } = {}) {
     throw Error("Invalid clock verification request");
   }
   for (const key of ["sourceFile", "candidateFile", "directory"]) {
-    if (typeof request[key] !== "string" || request[key].includes("\0") || !path.isAbsolute(request[key])
-        || path.resolve(request[key]) !== request[key] || fs.realpathSync(request[key]) !== request[key]) {
-      throw Error("Clock verification requires canonical paths");
-    }
+    if (!canonicalPath(request[key])) throw Error("Clock verification requires canonical paths");
   }
   if (hasEof) validateEofBinding(request.eofContext, request.directory);
   if (hasTick) validateSourceClockTick(request.sourceClockTick);

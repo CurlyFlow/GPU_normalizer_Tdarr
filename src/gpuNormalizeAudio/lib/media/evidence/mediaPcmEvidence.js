@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const os = require('node:os');
-const { openEvidenceFile, assertStableEvidenceFile } = require('./mediaDigestCore');
+const { openEvidenceFile, assertOrRelocated, fileDigest } = require('./mediaDigestCore');
 
 const IS_LITTLE_ENDIAN = os.endianness() === 'LE';
 
@@ -120,10 +120,14 @@ function compareRaw(srcCpuRaw, gpuRaw, opts = {}) {
       samples += want / width;
       offset += want;
     }
-    for (let index = 0; index < descriptors.length; index++) {
-      assertStableEvidenceFile([srcCpuRaw, gpuRaw][index], descriptors[index], before[index]);
-    }
     const evidence = fingerprints.map(value => value.finish());
+    for (const [index, file] of [srcCpuRaw, gpuRaw].entries()) {
+      const { size } = before[index];
+      if (!assertOrRelocated(file, descriptors[index], before[index], size, true)
+          && size === BigInt(totalBytes) && fileDigest(file).sha256 !== evidence[index].sha256) {
+        throw new Error('Raw audio changed while reading');
+      }
+    }
     const actualHashes = evidence.map(value => value.sha256);
     const expected = [opts.srcCpuIdentity, opts.gpuIdentity];
     const identityMatch = expected.every((identity, index) => !identity

@@ -4,6 +4,56 @@ const fs = require("node:fs");
 const active = new Set();
 const stopOnExit = () => { for (const kill of active) kill(); };
 
+// A limit on running time. Tdarr may be paused for hours with every process frozen,
+// while the clock goes on; counted ticks stand still with the work they bound.
+function limitRunningTime(limitMs, expire) {
+  const tickMs = Math.min(1000, limitMs);
+  let left = Math.ceil(limitMs / tickMs);
+  const timer = setInterval(() => {
+    if (--left > 0) return;
+    clearInterval(timer);
+    expire();
+  }, tickMs);
+  return () => clearInterval(timer);
+}
+
+// A tool that only reads runs again for two reasons outside the media:
+// - spawnSync knows only clock time, so every pause of Tdarr costs one repeat;
+// - the cache moves files, and at that instant opening the path finds nothing.
+// A real hang and a file that is really gone still fail.
+const READ_RUNS = 5;
+const MISSED_INPUT = /: (?:No such file or directory|Stale file handle)\s*$/m;
+const MOVED_DELAY_MS = 20;
+
+function missedInput(text) { return MISSED_INPUT.test(String(text || "")); }
+
+function repeatRead(run) {
+  for (let attempt = 1; ; attempt += 1) {
+    const result = run();
+    const missed = result.status !== 0 && missedInput(result.stderr);
+    if (attempt === READ_RUNS || (!missed && result.error?.code !== "ETIMEDOUT")) return result;
+    if (missed) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, MOVED_DELAY_MS);
+  }
+}
+
+// A tool's raw words decide a repeat only; they stay out of logs and serialized errors.
+function withDiagnostic(error, value = "") {
+  return Object.defineProperty(error, "diagnostic", { value, configurable: true });
+}
+
+// The same for asynchronous tools: `missed` reads the tool's own words from a result or an error.
+async function repeatMissed(run, missed = () => false) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const result = await run();
+      if (attempt === READ_RUNS || !missed(result)) return result;
+    } catch (error) {
+      if (attempt === READ_RUNS || !missedInput(error.diagnostic || error.message)) throw error;
+    }
+    await new Promise(resolve => setTimeout(resolve, MOVED_DELAY_MS));
+  }
+}
+
 function liveProcessGroup(pid) {
   try { process.kill(-pid, 0); }
   catch (error) { if (error.code === "ESRCH") return false; throw error; }
@@ -49,9 +99,8 @@ function ownProcessLifetime(child, { group = false } = {}) {
       const liveDescendant = Boolean(inspectGroup && liveProcessGroup(child.pid));
       if (liveDescendant) {
         kill();
-        const deadline = Date.now() + 5000;
-        while (liveProcessGroup(child.pid)) {
-          if (Date.now() >= deadline) throw Error("Owned process group did not settle");
+        for (let rounds = 200; liveProcessGroup(child.pid); rounds -= 1) {
+          if (rounds === 0) throw Error("Owned process group did not settle");
           await new Promise(done => setTimeout(done, 25));
         }
       }
@@ -65,4 +114,4 @@ function ownProcessLifetime(child, { group = false } = {}) {
   return { stop, kill, closed };
 }
 
-module.exports = { ownProcessLifetime };
+module.exports = { ownProcessLifetime, limitRunningTime, missedInput, repeatMissed, repeatRead, withDiagnostic };

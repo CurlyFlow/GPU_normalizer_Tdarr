@@ -3,14 +3,16 @@
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
-const { fileDigest, sameFileGeneration } = require("./media/evidence/mediaEvidenceFiles");
+const { fileExists } = require("./media/evidence/mediaDigestCore");
+const { whileMoving, canonicalPath, fileDigest, sameFileGeneration } = require("./media/evidence/mediaEvidenceFiles");
 const { inspectStreams } = require("./media/evidence/mediaSourceProbe");
 const { subtitleCues } = require("./media/evidence/mediaSubtitleEvidence");
 const { MP4_CONVERTIBLE_SUBTITLE_CODECS } = require("./output/outputAudioSpecs");
+const { repeatRead } = require("./ownedProcessLifetime");
 
 function subtitleIdentity(file) {
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.nlink !== 1 || fs.realpathSync(file) !== file) throw Error("Subtitle companion is not a canonical single-link file");
+  const stat = whileMoving(() => fs.lstatSync(file));
+  if (!stat.isFile() || stat.nlink > 1 || !canonicalPath(file)) throw Error("Subtitle companion is not a canonical single-link file");
   return fileDigest(file);
 }
 
@@ -18,9 +20,9 @@ function subtitleIdentity(file) {
 // as the text it stores, against the source (SubRip or ASS) decoded by the same subrip encoder.
 // Every cue, empty or duplicated, with its markup and millisecond timing must match.
 function verifySubripCompanion(sourceFile, sourceIndex, companionFile, ffmpeg) {
-  const run = spawnSync(ffmpeg, ["-hide_banner", "-v", "error", "-nostdin", "-xerror", "-copyts", "-i", sourceFile,
+  const run = repeatRead(() => spawnSync(ffmpeg, ["-hide_banner", "-v", "error", "-nostdin", "-xerror", "-copyts", "-i", sourceFile,
     "-map", `0:${sourceIndex}`, "-c:s", "srt", "-f", "srt", "pipe:1"],
-  { encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  { encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 }));
   if (run.error || run.status !== 0 || run.stderr.trim()) throw Error("Source subtitle could not be decoded");
   assert.deepEqual(subtitleCues(fs.readFileSync(companionFile, "utf8")), subtitleCues(run.stdout),
     "Extracted subtitle cues or timestamps changed");
@@ -28,7 +30,7 @@ function verifySubripCompanion(sourceFile, sourceIndex, companionFile, ffmpeg) {
 
 function bindSubtitleExtractions(targets, allowMissing) {
   return targets.flatMap(target => {
-    if (allowMissing && !fs.existsSync(target.file)) return [];
+    if (allowMissing && !fileExists(target.file)) return [];
     return [{ ...target, identity: subtitleIdentity(target.file) }];
   });
 }

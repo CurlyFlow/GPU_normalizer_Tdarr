@@ -1,7 +1,7 @@
 "use strict";
 
-const fs = require("node:fs");
 const path = require("node:path");
+const { fileStat } = require("./mediaDigestCore");
 const { inspectMedia } = require("./mediaSourceProbe");
 const { isOutOfDurationMp4Chapter } = require("../container/mediaIsoCarriers");
 
@@ -50,7 +50,7 @@ function verifyMediaSanity({
   requireMp4 = false,
 }) {
   if (typeof file !== "string" || !file) throw new Error("Sanity check requires a media file path");
-  const stat = fs.statSync(file);
+  const stat = fileStat(file);
   if (!stat.isFile() || stat.size < 1) throw new Error("Output media file is missing or empty");
   if (requireMp4 && path.extname(file).toLowerCase() !== ".mp4") {
     throw new Error("Expected MP4 output container");

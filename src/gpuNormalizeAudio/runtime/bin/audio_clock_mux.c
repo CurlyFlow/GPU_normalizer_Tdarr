@@ -225,13 +225,11 @@ int main(int argc, char **argv)
     int plan_fd = -1, result = AVERROR(EINVAL), fragmented = 0;
     uint64_t packets = 0;
     av_log_set_level(AV_LOG_WARNING);
-    plan_fd = open(argv[3], O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    if (plan_fd < 0 || fstat(plan_fd, &plan_before) || !S_ISREG(plan_before.st_mode)
-        || plan_before.st_nlink != 1 || plan_before.st_uid != getuid() || (plan_before.st_mode & 077)
+    plan_fd = clock_open_file(argv[3], &plan_before);
+    if (plan_fd < 0 || plan_before.st_uid != getuid() || (plan_before.st_mode & 077)
         || plan_before.st_size < 1 || plan_before.st_size > 8 * 1024 * 1024 || load_clock_plan(plan_fd, &plan)) goto done;
-    source.fd = open(argv[1], O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    if (source.fd < 0 || fstat(source.fd, &original) || !S_ISREG(original.st_mode)
-        || original.st_nlink != 1 || original.st_size <= 0 || original.st_size > INT64_MAX / 4) goto done;
+    source.fd = clock_open_file(argv[1], &original);
+    if (source.fd < 0 || original.st_size <= 0 || original.st_size > INT64_MAX / 4) goto done;
     target.bound = original.st_size * 2 + 64 * INT64_C(1024) * 1024;
     input = avformat_alloc_context();
     if (!input) { result = AVERROR(ENOMEM); goto done; }

@@ -88,12 +88,13 @@ class DirectMuxFdPlumbing:
             raise
 
     def open_fifo_writer_fd_with_retry(self, path, timeout_sec=10.0):
-        deadline = time.monotonic() + timeout_sec
+        rounds = int(timeout_sec / 0.01)  # rounds, not clock time: a pause freezes the reader too
         while True:
             try:
                 return self.open_fifo_writer_fd(path)
             except OSError as exc:
-                if exc.errno != errno.ENXIO or time.monotonic() >= deadline:
+                rounds -= 1
+                if exc.errno != errno.ENXIO or rounds < 0:
                     raise
                 time.sleep(0.01)
 

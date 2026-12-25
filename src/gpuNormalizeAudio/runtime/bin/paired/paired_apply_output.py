@@ -27,12 +27,15 @@ class PairedOutputCapture:
                 handles = [stack.enter_context(open(path, 'ab', buffering=0)) for path in self.paths]
                 selector = stack.enter_context(selectors.DefaultSelector())
                 selector.register(pipe, selectors.EVENT_READ)
-                deadline = None
+                remaining, seen = self.grace_seconds, None
                 while True:
                     if self.root_closed.is_set():
-                        if deadline is None:
-                            deadline = time.monotonic() + self.grace_seconds
-                        if time.monotonic() >= deadline:
+                        # Running time only: a paused container freezes the pipe, not the clock.
+                        now = time.monotonic()
+                        # A round waits at most 0.1 s, so a pause costs one round.
+                        remaining -= 0 if seen is None else min(now - seen, 0.1)
+                        seen = now
+                        if remaining <= 0:
                             raise RuntimeError('Paired output pipe did not settle after root exit')
                     if not selector.select(0.1):
                         continue

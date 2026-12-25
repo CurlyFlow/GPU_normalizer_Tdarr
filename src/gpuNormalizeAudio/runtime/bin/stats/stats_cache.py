@@ -1,6 +1,7 @@
 import array
 import ctypes
 from contextlib import contextmanager
+import hashlib
 import json
 import math
 import os
@@ -12,41 +13,35 @@ from stats_pass_state import StatsPassResult
 
 MAGIC = 'loudnorm-gpu-stats-cache-v1'
 MAX_HEADER_BYTES = 64 * 1024
+TAIL_BLOCK_BYTES = 1024 * 1024
 
 
-def _file_generation(info):
-    return tuple(getattr(info, key) for key in
-                 ('st_dev', 'st_ino', 'st_mode', 'st_nlink', 'st_size', 'st_mtime_ns', 'st_ctime_ns'))
-
-
+# The checksum in the header proves the bytes. File number and times do not: the cache disk
+# moves files between RAM and disk, also while they are read.
 @contextmanager
 def _cache_file(path, *, write=False):
     flags = (os.O_WRONLY | os.O_CREAT) if write else os.O_RDONLY
     try:
         descriptor = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         with os.fdopen(descriptor, 'wb' if write else 'rb') as fh:
-            before = os.fstat(fh.fileno())
-            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != os.geteuid():
+            info = os.fstat(fh.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1 or info.st_uid != os.geteuid():
                 raise RuntimeError('stats cache must be an owned single-link regular file')
             if write:
                 os.fchmod(fh.fileno(), 0o600)
                 os.ftruncate(fh.fileno(), 0)
-            elif before.st_mode & 0o077:
+            elif info.st_mode & 0o077:
                 raise RuntimeError('stats cache must be private')
             yield fh
             if write:
                 fh.flush()
                 os.fsync(fh.fileno())
-            after = os.fstat(fh.fileno())
-            current = os.stat(path, follow_symlinks=False)
-            if after.st_nlink != 1 or after.st_uid != os.geteuid() or after.st_mode & 0o077:
-                raise RuntimeError('stats cache ownership changed during access')
-            if _file_generation(after) != _file_generation(current):
-                raise RuntimeError('stats cache path changed during access')
-            if not write and _file_generation(before) != _file_generation(after):
-                raise RuntimeError('stats cache changed during read')
     except OSError as error:
         raise RuntimeError('stats cache file access failed') from error
+
+
+def _header_line(header):
+    return json.dumps(header, separators=(',', ':')).encode('utf-8')
 
 
 def _validate_header(header, args, cfg):
@@ -119,14 +114,15 @@ def _read_cache_header(fh, args, cfg):
         header = json.loads(line, object_pairs_hook=_header_pairs)
     except (ValueError, UnicodeError) as error:
         raise RuntimeError('invalid stats cache header') from error
+    checksum = header.pop('sha256', None)
     _validate_header(header, args, cfg)
     payload_bytes = header['windows'] * 12 + header['state_bytes'] + header['source_exact_doubles'] * 8
     if os.fstat(fh.fileno()).st_size != len(line) + payload_bytes:
         raise RuntimeError('stats cache payload extent is invalid')
-    return header
+    return header, checksum, hashlib.sha256(_header_line(header))
 
 
-def _read_array(fh, typecode, count, label):
+def _read_array(fh, digest, typecode, count, label):
     values = array.array(typecode)
     try:
         values.fromfile(fh, count)
@@ -134,6 +130,7 @@ def _read_array(fh, typecode, count, label):
         raise RuntimeError(f'short stats cache read for {label}') from error
     if len(values) != count:
         raise RuntimeError(f'short stats cache read for {label}')
+    digest.update(values)
     return values
 
 
@@ -164,31 +161,37 @@ def dump_stats_cache(path, cuda, args, cfg, buffers, stats_result):
     source_exact_sums = array.array('d')
     if source_exact_doubles:
         source_exact_sums = copy_device_array(cuda, buffers.d_source_exact_sums, 'd', source_exact_doubles, 'stats cache source_exact_sums')
+    payload = [sums, peaks, start_states, source_exact_sums]
+    digest = hashlib.sha256(_header_line(header))
+    for values in payload:
+        digest.update(values)
     with _cache_file(path, write=True) as fh:
-        fh.write((json.dumps(header, separators=(',', ':')) + '\n').encode('utf-8'))
-        sums.tofile(fh)
-        peaks.tofile(fh)
-        start_states.tofile(fh)
-        if source_exact_doubles:
-            source_exact_sums.tofile(fh)
+        fh.write(_header_line(header | {'sha256': digest.hexdigest()}) + b'\n')
+        for values in payload:
+            values.tofile(fh)
 
 
 def load_stats_cache(path, cuda, args, cfg, buffers):
     with _cache_file(path) as fh:
-        header = _read_cache_header(fh, args, cfg)
+        header, checksum, digest = _read_cache_header(fh, args, cfg)
         windows = header['windows']
         state_bytes = header['state_bytes']
-        sums = _read_array(fh, 'd', windows, 'sums')
-        peaks = _read_array(fh, 'I', windows, 'peaks')
+        sums = _read_array(fh, digest, 'd', windows, 'sums')
+        peaks = _read_array(fh, digest, 'I', windows, 'peaks')
         state_copy_bytes = min(state_bytes, cfg.input_shape.windows * args.channels * 4 * 8)
-        start_states = _read_array(fh, 'd', state_copy_bytes // 8, 'start_states')
+        start_states = _read_array(fh, digest, 'd', state_copy_bytes // 8, 'start_states')
         # Streaming producers may retain unused allocation states after actual
         # EOF shrinks the frame count. Keep v1 semantics without allocating that tail.
-        fh.seek(state_bytes - state_copy_bytes, os.SEEK_CUR)
+        tail = state_bytes - state_copy_bytes
+        while tail and (block := fh.read(min(tail, TAIL_BLOCK_BYTES))):
+            digest.update(block)
+            tail -= len(block)
         source_exact_sums = array.array('d')
         source_exact_doubles = header['source_exact_doubles']
         if source_exact_doubles:
-            source_exact_sums = _read_array(fh, 'd', source_exact_doubles, 'source_exact_sums')
+            source_exact_sums = _read_array(fh, digest, 'd', source_exact_doubles, 'source_exact_sums')
+    if digest.hexdigest() != checksum:
+        raise RuntimeError('stats cache content differs from its checksum')
 
     chk(cuda.cuMemcpyHtoD_v2(buffers.d_sums, ctypes.c_void_p(sums.buffer_info()[0]), sums.itemsize * len(sums)), 'cuMemcpyHtoD(stats cache sums)')
     chk(cuda.cuMemcpyHtoD_v2(buffers.d_peaks, ctypes.c_void_p(peaks.buffer_info()[0]), peaks.itemsize * len(peaks)), 'cuMemcpyHtoD(stats cache peaks)')

@@ -1,18 +1,15 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const sourceProbe = require("../evidence/mediaSourceProbe");
 const { decoderIdentity } = require("../evidence/mediaEvidenceTools");
-const { confirmFileDigest, sameFileGeneration } = require("../evidence/mediaEvidenceFiles");
+const { canonicalPath, confirmFileDigest, sameFileGeneration } = require("../evidence/mediaEvidenceFiles");
 const { storedAudioPresentation, aacWindow } = require("./mediaAudioWindow");
 const { probeAudioTimeline } = require("./mediaNativeAudioClock");
 const { reduceRational } = require("../../audio/audioClockPlan");
 
 function openOriginalAudio(file, audioIndex, ffprobePath, expectedIdentity = null) {
-  assert.ok(typeof file === "string" && !file.includes("\0") && path.isAbsolute(file)
-    && path.resolve(file) === file && fs.realpathSync(file) === file, "Original audio path is not canonical");
+  assert.ok(canonicalPath(file), "Original audio path is not canonical");
   assert.ok(Number.isSafeInteger(audioIndex) && audioIndex >= 0 && audioIndex < 256, "Invalid original audio ordinal");
   const prober = decoderIdentity(ffprobePath), identity = confirmFileDigest(file, expectedIdentity);
   const unchanged = () => assert.ok(sameFileGeneration(identity, confirmFileDigest(file, identity)), "Original audio window input changed");

@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { runtimeBin } = require("../pluginPaths");
 const { isMovieContainer, AAC_MOVIE_TIMESCALE, pushOutputAudioMetadata } = require("./outputAudioSpecs");
+const { fileExists } = require("../media/evidence/mediaDigestCore");
 const { mediaTools } = require("../media/evidence/mediaTools");
 const { decoderIdentity } = require("../media/evidence/mediaEvidenceTools");
 const { inspectMedia, inspectStreams } = require("../media/evidence/mediaSourceProbe");
@@ -13,7 +14,7 @@ const { audioPresentation } = require("../media/audio/mediaAudioWindow");
 const { planAacClock, encodeClockPlan } = require("../audio/audioClockPlan");
 const { sourceClockTickForPreparation } = require("../pipeline/pipelinePreparationMap");
 const { snapshotCarrier } = require("../media/container/mediaTransportCarrier");
-const { ownProcessLifetime } = require("../ownedProcessLifetime");
+const { ownProcessLifetime, limitRunningTime, missedInput, repeatMissed } = require("../ownedProcessLifetime");
 
 function runProcessAsync(executable, argv, timeoutMs = 900000) {
   return new Promise((resolve, reject) => {
@@ -21,9 +22,9 @@ function runProcessAsync(executable, argv, timeoutMs = 900000) {
     const lifetime = ownProcessLifetime(child);
     let stdout = "", stderr = "", failure = null;
     const stop = error => { failure ??= error; lifetime.stop(); };
-    const timer = setTimeout(() => {
+    const cancelLimit = limitRunningTime(timeoutMs, () => {
       stop(new Error(`${path.basename(executable)} timed out`));
-    }, timeoutMs);
+    });
     child.stdout.on("data", chunk => { stdout += chunk.toString("utf8", 0, 4096).slice(0, 4096 - stdout.length); });
     child.stderr.on("data", chunk => { stderr += chunk.toString("utf8", 0, 4096).slice(0, 4096 - stderr.length); });
     child.stdout.on("error", stop);
@@ -34,7 +35,7 @@ function runProcessAsync(executable, argv, timeoutMs = 900000) {
     });
     child.on("close", async (code, signal) => {
       try { await lifetime.closed; } catch (error) { failure ??= error; }
-      clearTimeout(timer);
+      cancelLimit();
       if (failure) return reject(failure);
       resolve({ code, signal, stdout, stderr });
     });
@@ -72,7 +73,7 @@ async function tryDirectClockFinalMux({
   tmpOutputFilePath,
 }) {
   if (process.env.LOUDNORM_GPU_DIRECT_CLOCK_MUX === "0") return { used: false };
-  if (!inputFile || !isMovieContainer(container) || !fs.existsSync(inputFile)) return { used: false };
+  if (!inputFile || !isMovieContainer(container) || !fileExists(inputFile)) return { used: false };
   if (!Array.isArray(audioSpecs) || audioSpecs.length === 0
       || !audioSpecs.every(spec => spec.kind === "normalizedFile" && spec.plan?.normalizedAudio)) {
     return { used: false };
@@ -109,7 +110,8 @@ async function tryDirectClockFinalMux({
       return [idx, timeline];
     }));
     const buildAndProbeBundleTask = (async () => {
-      const bundleRes = await runProcessAsync(ffmpegExec, buildAudioBundleArgs(audioSpecs, inputStreams, bundlePath));
+      const bundleArgs = buildAudioBundleArgs(audioSpecs, inputStreams, bundlePath);
+      const bundleRes = await repeatMissed(() => runProcessAsync(ffmpegExec, bundleArgs), result => result.code !== 0 && missedInput(result.stderr));
       if (bundleRes.signal || bundleRes.code !== 0) {
         throw new Error(`Audio bundle mux failed: ${bundleRes.stderr.trim()}`);
       }

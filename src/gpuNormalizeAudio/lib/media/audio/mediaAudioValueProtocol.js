@@ -1,20 +1,14 @@
 "use strict";
 
-const fs = require("node:fs");
 const path = require("node:path");
 const { validateNativePcmPair } = require("../evidence/mediaPcmEvidence");
-const { sameFileGeneration } = require("../evidence/mediaEvidenceFiles");
+const { canonicalPath: canonical, sameFileGeneration } = require("../evidence/mediaEvidenceFiles");
 
 const SCHEMA = "media-audio-values.v2";
 const SCOPE = "complete-native-audio-values-only";
 const CPU_PLUGIN_SHA256 = "7e1f92d9aa6ab0ee5b97894119ff29418a9e4bb47679c5e120a0fb5aa0064d01";
 const digest = value => /^[a-f0-9]{64}$/.test(value || "");
 const normalizesAudio = map => ["normalize", "normalizeAac"].includes(map.kind);
-
-function canonical(file) {
-  return typeof file === "string" && !file.includes("\0") && path.isAbsolute(file)
-    && path.resolve(file) === file && fs.realpathSync(file) === file;
-}
 
 function validateValueRequest(request) {
   const basis = request && Object.hasOwn(request, "basis");

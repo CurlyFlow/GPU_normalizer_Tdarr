@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { pushChapterCarrierExclusions, pushMp4CleanSubtitleArgs, pushMp4ConvertibleSubtitleArgs } = require("./output/outputAudioSpecs");
 const { movieHeaderTimescale } = require("./output/movieTimescale");
+const { withMovie } = require("./media/container/mediaMovieFile");
 const { isRegeneratedChapterCarrier } = require("./audio/audioChannelHelpers");
 const {
   coarseAudioStartShift,
@@ -53,9 +54,23 @@ function selectedVideoSidecars(original, settings, preparation) {
   return selectedSidecars(original, settings).filter(sidecar => !extracted.has(sidecar.file));
 }
 
+// FFmpeg reads no duration from fragmented mov_text: cues would last 0 ms and later ones
+// get lost. The track has no gaps, so the next packet is the end (needs FFmpeg 7.1).
+const FRAGMENTED_TEXT_DURATIONS = ["-bsf:s", "setts=duration=if(eq(NEXT_PTS\\,NOPTS)\\,DURATION\\,NEXT_PTS-PTS)"];
+
+function fragmentedTextInput(file) {
+  if (!file.ffProbeData.streams.some(stream => stream.codec_name === "mov_text")) return [];
+  try { return withMovie(file._id, (_reader, top) => top.some(box => box.type === "moof")) ? FRAGMENTED_TEXT_DURATIONS : []; }
+  catch (error) {
+    // Not a readable movie. One that is only out of reach must not lose its cues silently.
+    if (error.errno || error.code === "EVIDENCE_MOVING") throw error;
+    return [];
+  }
+}
+
 function planVideo(file, settings, sidecars, encoder = { encoder: "hevc_nvenc", outputArgs: [] }, movieTimescale = null) {
   const streams = file.ffProbeData.streams;
-  const inputs = ["-i", file._id, ...sidecars.flatMap((s) => ["-sub_charenc", "UTF-8", "-f", "srt", "-i", s.file])];
+  const inputs = [...fragmentedTextInput(file), "-i", file._id, ...sidecars.flatMap((s) => ["-sub_charenc", "UTF-8", "-f", "srt", "-i", s.file])];
   const outputs = ["-map", "0", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy"];
   pushChapterCarrierExclusions(outputs, "mp4", streams);
   let videoIndex = 0;

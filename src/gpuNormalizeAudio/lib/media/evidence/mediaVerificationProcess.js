@@ -1,7 +1,7 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
-const { ownProcessLifetime } = require("../../ownedProcessLifetime");
+const { ownProcessLifetime, limitRunningTime } = require("../../ownedProcessLifetime");
 const MAX_BYTES = 4 * 1024 * 1024;
 
 // Media workers share one process-group, progress and cancellation owner.
@@ -37,10 +37,10 @@ async function runOwnedJsonProcess(executable, argv, request, validate, {
     const onAbort = () => stop("aborted");
     signal?.addEventListener("abort", onAbort, { once: true });
     if (signal?.aborted) stop("aborted");
-    const deadline = setTimeout(() => stop("timeout"), timeoutMs);
+    const cancelLimit = limitRunningTime(timeoutMs, () => stop("timeout"));
     const progress = setInterval(() => { try { onProgress(); } catch { stop("progress_error"); } }, 60000);
     const cleanup = () => {
-      clearTimeout(deadline); clearInterval(progress);
+      cancelLimit(); clearInterval(progress);
       signal?.removeEventListener("abort", onAbort);
     };
     child.stdout.on("data", chunk => {
@@ -76,7 +76,7 @@ async function runOwnedJsonProcess(executable, argv, request, validate, {
         const value = JSON.parse(output);
         validate(value, request);
         return resolve(value);
-      } catch { return reject(Error(invalidError)); }
+      } catch (error) { return reject(Error(`${invalidError} (${String(error?.message).slice(0, 300)})`)); }
     });
     try { child.stdin.end(input); } catch { stop("stdin_error"); }
   });

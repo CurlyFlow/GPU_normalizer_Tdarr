@@ -5,12 +5,10 @@ const crypto = require("node:crypto");
 const path = require("node:path");
 const { StringDecoder } = require("node:string_decoder");
 const { Worker } = require("node:worker_threads");
-const { promisify } = require("node:util");
-const { fileStamp, fileDigest, confirmFileDigest, tryConfirmStamp, openEvidenceFile, assertStableEvidenceFile, assertOrRelocated, wasAtomicallyRelocated, readEvidenceBuffer } = require("./mediaDigestCore");
+const { whileMoving, canonicalPath, fileStamp, fileDigest, confirmFileDigest, tryConfirmStamp, openEvidenceFile, assertOrRelocated, readEvidenceBuffer } = require("./mediaDigestCore");
 require("./mediaDigestWorker");
 
 const WORKER_DIGEST_MIN_BYTES = 8 * 1024 * 1024;
-const readAsync = promisify(fs.read);
 
 function fileDigestInWorker(file) {
   return new Promise((resolve, reject) => {
@@ -27,37 +25,11 @@ function fileDigestInWorker(file) {
   });
 }
 
-async function fileDigestAsyncOnce(file, allowRelocation) {
-  const { fd, before } = openEvidenceFile(file);
-  try {
-    const hash = crypto.createHash('sha256'), buffer = Buffer.allocUnsafe(1024 * 1024);
-    let bytes = 0;
-    while (true) {
-      const { bytesRead } = await readAsync(fd, buffer, 0, buffer.length, null);
-      if (bytesRead <= 0) break;
-      hash.update(buffer.subarray(0, bytesRead));
-      bytes += bytesRead;
-    }
-    const settled = assertOrRelocated(file, fd, before, bytes, allowRelocation);
-    return { settled, sha256: hash.digest('hex'), bytes, stamp: fileStamp(before) };
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
+// Only a large file is worth a worker; the small one is hashed before a worker has started.
 async function fileDigestAsync(file) {
-  const probe = await fs.promises.lstat(file, { bigint: true });
-  if (!probe.isFile()) throw new Error("Evidence input is not a regular file");
-  if (probe.size >= BigInt(WORKER_DIGEST_MIN_BYTES)) {
-    return await fileDigestInWorker(file);
-  }
-  const first = await fileDigestAsyncOnce(file, true);
-  if (first.settled) return { sha256: first.sha256, bytes: first.bytes, stamp: first.stamp };
-  const second = await fileDigestAsyncOnce(file, false);
-  if (second.bytes !== first.bytes || second.sha256 !== first.sha256) {
-    throw new Error("Evidence input changed while reading");
-  }
-  return { sha256: second.sha256, bytes: second.bytes, stamp: second.stamp };
+  const info = whileMoving(() => fs.lstatSync(file, { bigint: true }));
+  if (!info.isFile()) throw Error("Evidence input is not a regular file");
+  return info.size >= BigInt(WORKER_DIGEST_MIN_BYTES) ? await fileDigestInWorker(file) : fileDigest(file);
 }
 
 function* readEvidenceLines(file) {
@@ -65,11 +37,12 @@ function* readEvidenceLines(file) {
   try {
     const size = Number(before.size);
     if (size <= 0) throw new Error('Packet evidence is empty or exceeds4GiB');
-    const buffer = Buffer.allocUnsafe(64 * 1024), decoder = new StringDecoder('utf8');
+    const buffer = Buffer.allocUnsafe(64 * 1024), decoder = new StringDecoder('utf8'), hash = crypto.createHash('sha256');
     let pending = '', bytes = 0, read;
     while ((read = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) {
       bytes += read;
       if (bytes > size) throw new Error('Packet evidence changed while reading');
+      hash.update(buffer.subarray(0, read));
       pending += decoder.write(buffer.subarray(0, read));
       let start = 0, newline;
       while ((newline = pending.indexOf('\n', start)) >= 0) {
@@ -82,7 +55,9 @@ function* readEvidenceLines(file) {
     }
     pending += decoder.end();
     if (bytes !== size) throw new Error('Incomplete packet evidence read');
-    assertStableEvidenceFile(file, fd, before, bytes);
+    if (!assertOrRelocated(file, fd, before, bytes, true) && fileDigest(file).sha256 !== hash.digest('hex')) {
+      throw new Error('Packet evidence changed while reading');
+    }
     if (pending) yield pending.replace(/\r$/, '');
   } finally {
     fs.closeSync(fd);
@@ -165,4 +140,4 @@ async function confirmFileDigestAsync(file, expectedIdentity, options) {
   return tryConfirmStamp(file, expectedIdentity, options) || await fileDigestAsync(file);
 }
 
-module.exports = { fileStamp, fileDigest, fileDigestAsync, confirmFileDigest, confirmFileDigestAsync, openEvidenceFile, assertStableEvidenceFile, assertOrRelocated, wasAtomicallyRelocated, readEvidenceLines, sameFileGeneration, sameEvidence, retainedReceipt, writePrivateReceipt, readRetainedReceipt };
+module.exports = { whileMoving, canonicalPath, fileStamp, fileDigest, fileDigestAsync, confirmFileDigest, confirmFileDigestAsync, openEvidenceFile, assertOrRelocated, readEvidenceLines, sameFileGeneration, sameEvidence, retainedReceipt, writePrivateReceipt, readRetainedReceipt };

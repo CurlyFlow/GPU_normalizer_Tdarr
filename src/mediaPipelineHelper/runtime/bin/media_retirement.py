@@ -5,7 +5,6 @@ its ordinary import is proven twice. `.retain` pins a library or one original.
 """
 from datetime import datetime
 import fcntl
-from itertools import islice
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -20,9 +19,44 @@ from media_file_observation import path_identity, path_metadata, regular_file_de
 from media_flow_authority import FlowAuthority, FlowOwnershipError
 from media_history_store import publication_record_digest, verify_committed
 from media_package_transaction import package_namespace, sync_directory
-from media_private_state import private_json, replace_private, retain_private
+from media_private_state import private_json, replace_private, retain_private, state_records
 from media_verified_replacement import replacement_paths
 from tdarr_media_names import probe_naming_facts
+
+
+_HOLD_ERRORS = (ValueError, KeyError, TypeError, OSError, AttributeError, IndexError, OverflowError, PolicyError)
+
+
+class HoldReason(ValueError):
+    """Static, secret-free reason code for a held retirement ticket."""
+
+    def __init__(self, code, message):
+        self.code = code
+        super().__init__(message)
+
+
+def _hold_reason_code(error):
+    if isinstance(error, HoldReason):
+        return error.code
+    if isinstance(error, PolicyError):
+        return 'policy-error'
+    if isinstance(error, BlockingIOError):
+        return 'lock-busy'
+    return 'unexpected-' + type(error).__name__
+
+
+def _call_with_hold_reason(code, func, *args):
+    try:
+        return func(*args)
+    except HoldReason:
+        raise
+    except ValueError as error:
+        raise HoldReason(code, str(error)) from error
+
+
+def _write_hold(head, at, reason, authority):
+    replace_private(head, {'state': 'hold', 'at': at, 'reason': reason},
+                    before_commit=authority.assert_owner)
 
 
 def _private_directory(folder):
@@ -66,12 +100,12 @@ def retained_terminal_proof(path, plan, report, decisions, registration):
             or report['publishedName'] != result['publishedName'] or registration['nzo_id'] != report['downloadId']
             or source.parent.exists() or source.parent.is_symlink() or output.exists() or output.is_symlink()
             or not verify_committed(path, plan)):
-        raise ValueError('Publication scope or terminal ownership differs')
+        raise HoldReason('terminal-mismatch', 'Publication scope or terminal ownership differs')
     observed = SimpleNamespace(job_file=source, library_id=owner['library'], state_root=path.parent,
                                publication_owner=owner)
     paths = replacement_paths(observed, create=False)
     if not retention_clear(paths['original']):
-        raise ValueError('Pinned or active retention transaction')
+        raise HoldReason('pinned-or-active', 'Pinned or active retention transaction')
     admission = private_json(paths['acceptance'])
     installed = private_json(paths['journal'].with_suffix('.json.installed'))
     scope = admission['scope']
@@ -81,15 +115,15 @@ def retained_terminal_proof(path, plan, report, decisions, registration):
             or scope['completedRoot'] != str(output.parent.parent) or scope['stagingRoot'] != str(source.parent.parent)
             or plan['source'] != str(paths['destination']) or plan['evidence']['finishedIdentity'] != finished
             or admission['expected']['candidate'][7] != finished[7]):
-        raise ValueError('Publication differs from retained admission')
-    require_retirable_admission(admission)
+        raise HoldReason('admission-invalid', 'Publication differs from retained admission')
+    _call_with_hold_reason('admission-invalid', require_retirable_admission, admission)
     matches = []
     for decision in decisions:
         record = read_decision(path.parent, decision, '.decision-after')
         if record['mediaAfterActual'].get('publicationReceipt') == report['receipt']:
             matches.append((decision, record))
     if len(matches) != 1:
-        raise ValueError('Expected exactly one terminal processing decision')
+        raise HoldReason('terminal-mismatch', 'Expected exactly one terminal processing decision')
     decision, after = matches[0]
     before = read_decision(path.parent, after['beforeEvidence'], '.decision-before')
     actual = after['mediaAfterActual']
@@ -103,11 +137,11 @@ def retained_terminal_proof(path, plan, report, decisions, registration):
             or actual['status'] != 'published-and-byte-verified' or actual['output'] != str(output)
             or not same_retained_generation(actual['fileIdentity'], finished, True)
             or archived[4] != finished[4] or archived[7] != finished[7]):
-        raise ValueError('Terminal decision differs from the original or imported generation')
-    verify_retention_history(observed, paths, admission, installed)
+        raise HoldReason('terminal-mismatch', 'Terminal decision differs from the original or imported generation')
+    _call_with_hold_reason('terminal-mismatch', verify_retention_history, observed, paths, admission, installed)
     if (not retention_clear(paths['original']) or list(path_metadata(Path(archive['path']))) != list(archived[:7])
             or not same_file_metadata(list(path_metadata(paths['original'])), installed['retainedIdentity'][:7])):
-        raise ValueError('Archive or retained generation changed')
+        raise HoldReason('terminal-mismatch', 'Archive or retained generation changed')
     return {'terminal': decision.stem, 'retainedIdentity': list(map(str, installed['retainedIdentity'])),
             'transaction': publication_record_digest([admission, installed, plan, result, registration]),
             'archiveIdentity': list(map(str, archived))}
@@ -155,16 +189,16 @@ def _connection_valid(inputs):
 def _import_event(kind, events, download):
     key = {'radarr': 'movieId', 'sonarr': 'episodeId'}[kind]
     if len(events) != 2 or {row['eventType'] for row in events} != {'downloadFolderImported', 'grabbed'}:
-        raise ValueError('Ambiguous download history')
+        raise HoldReason('ambiguous-download-history', 'Ambiguous download history')
     for row in events:
         if (row['downloadId'] != download or type(row['id']) is not int or row['id'] <= 0
                 or type(row.get(key)) is not int or row[key] <= 0 or ('movieId' in row and 'episodeId' in row)):
-            raise ValueError('Mismatched import history')
+            raise HoldReason('import-mismatch', 'Mismatched import history')
     grabbed, imported = sorted(events, key=lambda row: row['id'])
     dates = [datetime.fromisoformat(row['date'].replace('Z', '+00:00')) for row in (grabbed, imported)]
     if (grabbed['eventType'] != 'grabbed' or grabbed['id'] == imported['id'] or grabbed[key] != imported[key]
             or any(date.tzinfo is None for date in dates) or dates[0] > dates[1]):
-        raise ValueError('Unconfirmed ordinary import')
+        raise HoldReason('import-mismatch', 'Unconfirmed ordinary import')
     return key, imported, dates[1]
 
 
@@ -192,34 +226,35 @@ def imported_archive(inputs, read, download, result, now):
                 or type(value.get('pageSize')) is not int or value['pageSize'] != 1000
                 or type(value['totalRecords']) is not int
                 or not value['totalRecords'] == len(rows) <= 1000):
-            raise ValueError('Incomplete import observation')
+            code = 'unsettled-queue' if endpoint.startswith('queue') else 'import-mismatch'
+            raise HoldReason(code, 'Incomplete import observation')
         return rows
 
     if not isinstance(download, str) or not download or download != download.strip():
-        raise ValueError('Unregistered download')
+        raise HoldReason('unregistered-download', 'Unregistered download')
     queue = page('queue?page=1&pageSize=1000')
     if any(not isinstance(row.get('downloadId'), str) or not row['downloadId'].strip()
            or row['downloadId'].strip().casefold() == download.casefold() for row in queue):
-        raise ValueError('Unsettled queue')
+        raise HoldReason('unsettled-queue', 'Unsettled queue')
     events = page('history?' + urlencode({'page': 1, 'pageSize': 1000, 'downloadId': download}))
     kind = inputs['arr']
     key, event, date = _import_event(kind, events, download)
     entity = event[key]
     if (now - date.timestamp() < 120 or event['sourceTitle'] not in _published_titles(result)
             or event['data']['droppedPath'] != result['notifyPath']):
-        raise ValueError('Unsettled import')
+        raise HoldReason('import-mismatch', 'Unsettled import')
     records = {}
     def lookup(endpoint):
         records[endpoint] = read(inputs, endpoint)
         if type(records[endpoint]['id']) is not int:
-            raise ValueError('Invalid archive identifier')
+            raise HoldReason('import-mismatch', 'Invalid archive identifier')
         return records[endpoint]
     if not imported_files_match(kind, {'entityKey': key, 'entityIds': [entity]}, [event], lookup):
-        raise ValueError('Imported file changed')
+        raise HoldReason('import-mismatch', 'Imported file changed')
     file = (records[f'movie/{entity}']['movieFile'] if kind == 'radarr'
             else records['episodefile/' + str(records[f'episode/{entity}']['episodeFileId'])])
     if not _imported_file_matches(file, result) or str(event['data']['fileId']) != str(file['id']):
-        raise ValueError('Imported title or file differs')
+        raise HoldReason('import-mismatch', 'Imported title or file differs')
     return file, publication_record_digest(events)
 
 
@@ -235,13 +270,13 @@ def download_registration(inputs, read, plan_path, result):
     rows = value['records']
     if (not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows)
             or value.get('page') != 1 or value.get('pageSize') != 1000 or len(rows) > 1000):
-        raise ValueError('Incomplete import observation')
+        raise HoldReason('import-mismatch', 'Incomplete import observation')
     titles = _published_titles(result)
     ids = {row.get('downloadId') for row in rows
            if row.get('eventType') == 'downloadFolderImported' and row.get('sourceTitle') in titles
            and isinstance(row.get('data'), dict) and row['data'].get('droppedPath') == result['notifyPath']}
     if len(ids) != 1:
-        raise ValueError('Unregistered download')
+        raise HoldReason('unregistered-download', 'Unregistered download')
     return {'nzo_id': next(iter(ids)), 'source': 'arr-import-history'}
 
 
@@ -253,7 +288,7 @@ def archive_view(inputs, read, file, libraries):
     roots = [PurePosixPath(row['path']) for row in read(inputs, 'rootfolder')]
     owners = [root for root in roots if root in reported.parents]
     if not reported.is_absolute() or '..' in reported.parts or len(owners) != 1:
-        raise ValueError('Archive outside one Arr root folder')
+        raise HoldReason('archive-view', 'Archive outside one Arr root folder')
     relative = reported.relative_to(owners[0])
     found = []
     for view in {Path(reported), *(Path(folder) / relative for folder in libraries)}:
@@ -264,7 +299,7 @@ def archive_view(inputs, read, file, libraries):
         if stat.S_ISREG(info.st_mode) and info.st_size == file['size']:
             found.append(view)
     if len(found) != 1:
-        raise ValueError('Archive view is not unique')
+        raise HoldReason('archive-view', 'Archive view is not unique')
     return found[0]
 
 
@@ -277,24 +312,22 @@ def _terminal(read_file, output, library):
         return None
     if (row['_id'] != str(output) or row['DB'] != library or row['TranscodeDecisionMaker'] != 'Transcode success'
             or row['HealthCheck'] != 'Health check success'):
-        raise ValueError('Unconfirmed terminal job')
+        raise HoldReason('terminal-mismatch', 'Unconfirmed terminal job')
     return publication_record_digest(row)
 
 
 def _unique_publication(path, source, output, download):
-    for index, other in enumerate(path.parent.glob('*.plan')):
-        if index >= 4096:
-            raise ValueError('Publication inventory exceeds bound')
+    for other in state_records(path.parent, '*.plan'):
         if other == path:
             continue
         plan = private_json(other)
         registration = private_json(other.with_suffix('.history-registration'), missing_ok=True)
         if (Path(plan['source']).parent == source.parent or plan['target'] == str(output)
                 or (registration is not None and registration['nzo_id'] == download)):
-            raise ValueError('Conflicting publication generation')
+            raise HoldReason('conflicting-publication', 'Conflicting publication generation')
     if (not _absent(path.with_suffix('.publication-correction'))
             or any(path.parent.glob(path.stem + '.quality-rejection*'))):
-        raise ValueError('Publication has a correction or rejection')
+        raise HoldReason('conflicting-publication', 'Publication has a correction or rejection')
 
 
 def _retirable(plan):
@@ -315,21 +348,23 @@ def _observe(request, authority, plan_path, read_file, read, now):
     result = private_json(plan_path.with_suffix('.result'))
     source, output = Path(result['originalSource']), Path(result['notifyPath'])
     if not _retirable(plan):
-        raise ValueError('Publication outside automatic retirement scope')
+        raise HoldReason('admission-invalid', 'Publication outside automatic retirement scope')
     owner = plan['publicationOwner']
     if (ticket['application'] != inputs['arr'] or ticket['plan'] != publication_record_digest(plan)
             or not ticket['policy'] or not _policy(authority.state_root, inputs['arr'])
             or owner['library'] != authority.library_id or source.parent == authority.job_file.parent
             or source.parent.parent != Path(request['stagingRoot']) or output.parent.parent != Path(request['completedRoot'])):
-        raise ValueError('Publication outside automatic retirement scope')
+        raise HoldReason('admission-invalid', 'Publication outside automatic retirement scope')
     observed = SimpleNamespace(job_file=source, library_id=owner['library'], state_root=plan_path.parent,
                                publication_owner=owner)
     paths = replacement_paths(observed, create=False)
     # Fail fast on pinned/invalid local retention state before hashing multi-GB archives.
-    if not retention_clear(paths['original']) or not verify_committed(plan_path, plan):
-        raise ValueError('Pinned or active retention transaction')
+    if not retention_clear(paths['original']):
+        raise HoldReason('pinned-or-active', 'Pinned or active retention transaction')
+    if not verify_committed(plan_path, plan):
+        raise HoldReason('admission-invalid', 'Pinned or active retention transaction')
     from media_integrity_admission import require_retirable_admission
-    require_retirable_admission(private_json(paths['acceptance']))
+    _call_with_hold_reason('admission-invalid', require_retirable_admission, private_json(paths['acceptance']))
     installed = private_json(paths['journal'].with_suffix('.json.installed'))
     terminal = _terminal(read_file, output, authority.library_id)
     registration = download_registration(inputs, read, plan_path, result)
@@ -337,25 +372,23 @@ def _observe(request, authority, plan_path, read_file, read, now):
     _unique_publication(plan_path, source, output, download)
     file, history = imported_archive(inputs, read, download, result, now)
     if file['size'] != installed['destinationIdentity'][4]:
-        raise ValueError('Archive size differs from published media')
+        raise HoldReason('import-mismatch', 'Archive size differs from published media')
     archive = archive_view(inputs, read, file, request['libraries']())
     if (archive.resolve(strict=True) != archive or archive.suffix.lower() != '.mp4'
             or any(Path(request[root]) in archive.parents for root in ('stateRoot', 'stagingRoot', 'completedRoot'))):
-        raise ValueError('Archive outside canonical library')
+        raise HoldReason('archive-view', 'Archive outside canonical library')
     if not probe_naming_facts(archive, request['ffprobe']):
-        raise ValueError('Unverified archive')
+        raise HoldReason('archive-view', 'Unverified archive')
     identity = list(path_identity(archive))
     if file['size'] != identity[4] or not identity[7]:
-        raise ValueError('Unverified archive')
+        raise HoldReason('archive-view', 'Unverified archive')
     report = {'originalSource': str(source), 'publishedPath': str(output), 'publishedName': result['publishedName'],
               'downloadId': download, 'receipt': str(plan_path.with_suffix('.result')),
               'files': [{'path': str(archive), 'actualMedia': {'identity': identity}}]}
-    decisions = list(islice(plan_path.parent.glob('*.decision-after'), 4097))
-    if len(decisions) > 4096:
-        raise ValueError('Decision inventory exceeds bound')
+    decisions = state_records(plan_path.parent, '*.decision-after')
     proof = retained_terminal_proof(plan_path, plan, report, decisions, registration)
     if Path(ticket['decision']) != plan_path.parent / (proof['terminal'] + '.decision-after'):
-        raise ValueError('Changed terminal decision')
+        raise HoldReason('terminal-mismatch', 'Changed terminal decision')
     original_meta = list(path_metadata(paths['original']))
     digest = publication_record_digest([proof, terminal, history, file, ticket])
     return SimpleNamespace(paths=paths, archive=archive, identity=identity, terminal=terminal, source=source,
@@ -394,72 +427,94 @@ def _check_one(request, authority, ticket, read_file, read, clock):
         result = private_json(ticket.with_suffix('.result'))
         return Path(result['originalSource']).parent, Path(result['notifyPath']).parent
 
-    with lease():
-        previous = private_json(head, missing_ok=True)
-        if previous and (previous['state'] not in ('hold', 'observed') or clock() - previous['at'] < 120):
-            return 0
-        replace_private(head, {'state': 'hold', 'at': clock()}, before_commit=authority.assert_owner)
-        if not sole_owner(*publication_paths()):
-            return 0
-    # Keep only the per-publication lock across Arr calls and full media reads.
-    plan_path = ticket.with_suffix('.plan')
-    checked = _observe(request, authority, plan_path, read_file, read, clock())
-    current = {'state': 'observed', 'at': clock(), 'digest': checked.digest}
-    if (not previous or previous['state'] != 'observed' or previous.get('digest') != checked.digest
-            or not 120 <= current['at'] - previous['at'] <= 86400):
+    entered_retiring = False
+    hold_at = None
+    try:
         with lease():
-            if sole_owner(checked.source.parent, checked.output.parent, checked.archive):
-                replace_private(head, current, before_commit=authority.assert_owner)
-        return 0
-    paths, proof, archive, identity = checked.paths, checked.proof, checked.archive, checked.identity
-    original = paths['original']
-    retained = [int(n) for n in proof['retainedIdentity'][:7]]
-    # Full content checks may take minutes. Refresh remote facts outside directory locks.
-    if imported_archive(request['cleanup'], read, checked.download,
-                        private_json(plan_path.with_suffix('.result')), clock()) != checked.imported:
-        raise ValueError('Import changed during verification')
-    record = {'schema': 'media-original-retirement.v1', 'first': previous, 'second': current,
-              'plan': plan_path.stem, 'retained': proof['retainedIdentity'],
-              'archive': proof['archiveIdentity'], 'proof': proof['transaction'],
-              'registration': checked.registration}
-    lock = paths['journal'].with_suffix('.json.lock')
-    with (lease(), package_namespace(authority.state_root, authority.state_root),
-          regular_file_descriptor(lock) as (descriptor, _), regular_file_descriptor(archive, identity[:7])):
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        _unique_publication(plan_path, checked.source, checked.output, checked.download)
-        transaction = [private_json(paths['acceptance']), private_json(paths['journal'].with_suffix('.json.installed')),
-                       private_json(plan_path), private_json(plan_path.with_suffix('.result')),
-                       private_json(plan_path.with_suffix('.history-registration'), missing_ok=True)
-                       or checked.registration]
-        if (proof['transaction'] != publication_record_digest(transaction)
-                or not verify_committed(plan_path, transaction[2])
-                or _terminal(read_file, checked.output, authority.library_id) != checked.terminal
-                or not sole_owner(checked.source.parent, checked.output.parent, archive)):
-            raise ValueError('Terminal job changed')
-        replace_private(head, {'state': 'retiring', **record}, before_commit=authority.assert_owner)
-        authority.assert_owner()
-        current_original_meta = list(path_metadata(original))
-        if (not sole_owner(checked.source.parent, checked.output.parent, archive) or checked.enrollment != private_json(ticket)
-                or not _policy(authority.state_root, request['cleanup']['arr'])
-                or not retention_clear(original)
-                or not _absent(checked.source.parent) or not _absent(checked.output)
-                or archive.resolve(strict=True) != archive
-                or list(path_metadata(archive)) != identity[:7]
-                or current_original_meta != checked.original_meta
-                or not same_file_metadata(current_original_meta, retained)):
-            raise ValueError('Retirement authority changed')
-        original.unlink()
-        sync_directory(original.parent)
-        retain_private(original.parent.parent / 'retired.json', record)
-        replace_private(head, {'state': 'retired', **record}, before_commit=authority.assert_owner)
-    return 1
+            previous = private_json(head, missing_ok=True)
+            if previous and (previous['state'] not in ('hold', 'observed') or clock() - previous['at'] < 120):
+                return 0
+            started = clock()
+            _write_hold(head, started, 'in-progress', authority)
+            hold_at = started
+            if not sole_owner(*publication_paths()):
+                _write_hold(head, hold_at, 'not-sole-owner', authority)
+                return 0
+        # Keep only the per-publication lock across Arr calls and full media reads.
+        plan_path = ticket.with_suffix('.plan')
+        checked = _observe(request, authority, plan_path, read_file, read, clock())
+        current = {'state': 'observed', 'at': clock(), 'digest': checked.digest}
+        if (not previous or previous['state'] != 'observed' or previous.get('digest') != checked.digest
+                or not 120 <= current['at'] - previous['at'] <= 86400):
+            with lease():
+                if sole_owner(checked.source.parent, checked.output.parent, checked.archive):
+                    replace_private(head, current, before_commit=authority.assert_owner)
+                else:
+                    _write_hold(head, hold_at, 'not-sole-owner', authority)
+            return 0
+        paths, proof, archive, identity = checked.paths, checked.proof, checked.archive, checked.identity
+        original = paths['original']
+        retained = [int(n) for n in proof['retainedIdentity'][:7]]
+        # Full content checks may take minutes. Refresh remote facts outside directory locks.
+        if imported_archive(request['cleanup'], read, checked.download,
+                            private_json(plan_path.with_suffix('.result')), clock()) != checked.imported:
+            raise HoldReason('import-mismatch', 'Import changed during verification')
+        record = {'schema': 'media-original-retirement.v1', 'first': previous, 'second': current,
+                  'plan': plan_path.stem, 'retained': proof['retainedIdentity'],
+                  'archive': proof['archiveIdentity'], 'proof': proof['transaction'],
+                  'registration': checked.registration}
+        lock = paths['journal'].with_suffix('.json.lock')
+        with (lease(), package_namespace(authority.state_root, authority.state_root),
+              regular_file_descriptor(lock) as (descriptor, _), regular_file_descriptor(archive, identity[:7])):
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _unique_publication(plan_path, checked.source, checked.output, checked.download)
+            transaction = [private_json(paths['acceptance']), private_json(paths['journal'].with_suffix('.json.installed')),
+                           private_json(plan_path), private_json(plan_path.with_suffix('.result')),
+                           private_json(plan_path.with_suffix('.history-registration'), missing_ok=True)
+                           or checked.registration]
+            if not sole_owner(checked.source.parent, checked.output.parent, archive):
+                raise HoldReason('not-sole-owner', 'Terminal job ownership changed')
+            if not verify_committed(plan_path, transaction[2]):
+                raise HoldReason('admission-invalid', 'Terminal job changed')
+            if (proof['transaction'] != publication_record_digest(transaction)
+                    or _terminal(read_file, checked.output, authority.library_id) != checked.terminal):
+                raise HoldReason('terminal-mismatch', 'Terminal job changed')
+            entered_retiring = True
+            replace_private(head, {'state': 'retiring', **record}, before_commit=authority.assert_owner)
+            authority.assert_owner()
+            current_original_meta = list(path_metadata(original))
+            if (not sole_owner(checked.source.parent, checked.output.parent, archive) or checked.enrollment != private_json(ticket)
+                    or not _policy(authority.state_root, request['cleanup']['arr'])
+                    or not retention_clear(original)
+                    or not _absent(checked.source.parent) or not _absent(checked.output)
+                    or archive.resolve(strict=True) != archive
+                    or list(path_metadata(archive)) != identity[:7]
+                    or current_original_meta != checked.original_meta
+                    or not same_file_metadata(current_original_meta, retained)):
+                raise ValueError('Retirement authority changed')
+            original.unlink()
+            sync_directory(original.parent)
+            retain_private(original.parent.parent / 'retired.json', record)
+            replace_private(head, {'state': 'retired', **record}, before_commit=authority.assert_owner)
+        return 1
+    except FlowOwnershipError:
+        raise
+    except _HOLD_ERRORS as error:
+        if not entered_retiring and hold_at is not None:
+            try:
+                with lease():
+                    _write_hold(head, hold_at, _hold_reason_code(error), authority)
+            except FlowOwnershipError as hold_error:
+                # Sibling episodes may enter the package during _observe(); keep
+                # the in-progress hold marker without aborting the Finish job.
+                if hold_error.code != 'TDARR_OWNER_CONFLICT':
+                    raise
+        raise
 
 
 def _due_tickets(root, now):
     due = []
-    for index, ticket in enumerate(root.glob('*.cleanup')):
-        if index >= 4096:
-            return []
+    for ticket in state_records(root, '*.cleanup'):
         if not re.fullmatch(r'[a-f0-9]{64}\.cleanup', ticket.name):
             continue
         try:
@@ -508,7 +563,11 @@ def sweep(request, read_staged, read_file, *, read=arr_get, now=time.time):
             with regular_file_descriptor(ticket) as (descriptor, _):
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 count += _check_one(request, authority, ticket, read_file, read, now)
-        except (ValueError, KeyError, TypeError, OSError, AttributeError, IndexError, OverflowError, PolicyError):
+        except FlowOwnershipError as error:
+            if error.code == 'TDARR_OWNER_CONFLICT':
+                return count
+            raise
+        except _HOLD_ERRORS:
             continue
     return count
 
@@ -519,18 +578,14 @@ def adopt(root, application):
     if not _policy(root, application):
         raise ValueError('Retirement needs a private state root and radarr or sonarr')
     receipts = {}
-    for index, after in enumerate(root.glob('*.decision-after')):
-        if index >= 100000:
-            raise ValueError('Decision inventory exceeds bound')
+    for after in state_records(root, '*.decision-after'):
         try:
             receipt = read_decision(root, after, '.decision-after')['mediaAfterActual']['publicationReceipt']
         except (ValueError, KeyError, TypeError, OSError, RecursionError):
             continue
         receipts.setdefault(receipt, []).append(after)
     counts = {'enrolled': 0, 'present': 0, 'held': 0}
-    for index, plan in enumerate(sorted(root.glob('*.plan'))):
-        if index >= 100000:
-            raise ValueError('Publication inventory exceeds bound')
+    for plan in state_records(root, '*.plan'):
         if not _absent(plan.with_suffix('.cleanup')):
             counts['present'] += 1
             continue

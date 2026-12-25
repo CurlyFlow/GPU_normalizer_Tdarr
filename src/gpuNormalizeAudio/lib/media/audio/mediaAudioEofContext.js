@@ -1,19 +1,18 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
 const { mediaTools } = require("../evidence/mediaTools");
 const { inspectMedia, inspectStreams } = require("../evidence/mediaSourceProbe");
 const { decoderIdentity } = require("../evidence/mediaEvidenceTools");
-const { fileDigest, confirmFileDigest, sameFileGeneration, sameEvidence, readRetainedReceipt, retainedReceipt, writePrivateReceipt } = require("../evidence/mediaEvidenceFiles");
+const { canonicalPath, fileDigest, confirmFileDigest, sameFileGeneration, sameEvidence, readRetainedReceipt, retainedReceipt, writePrivateReceipt } = require("../evidence/mediaEvidenceFiles");
 const { createAudioSelectionIntent, approveAudioValueMaps, audioValueMaps } = require("../../audio/audioValueSelection");
 const { CPU_PLUGIN_SHA256, normalizesAudio, validateValueReceipt } = require("./mediaAudioValueProtocol");
 const { audioReferenceInputs } = require("./mediaAudioReference");
 const { requireStageProducer } = require("../evidence/mediaStageProducer");
 const { requirePreparationEvidence } = require("../../pipeline/pipelinePreparationMap");
 const { observeNativeAudioWindow } = require("./mediaOriginalAudioWindow");
-const { normalizedAacCountDomain } = require("../../audio/audioSampleCounts");
+const { DECODER_TRIMMED_PACKET_SAMPLES, normalizedAacCountDomain } = require("../../audio/audioSampleCounts");
 const { storedAudioPresentation, validateDeclaredWindow } = require("./mediaAudioWindow");
 const { validateEofBinding } = require("../clock/mediaClockProtocol");
 const { assertNormalizedAacWindowCounts, reduceRational } = require("../../audio/audioClockPlan");
@@ -23,15 +22,10 @@ const SCHEMA = "media-audio-eof-context.v1";
 const SCOPE = "generation-bound-normalized-eof-context";
 const CONTEXT_KEYS = "candidate,decoder,preparation,prober,schema,scope,selection,source,streams,valueBasis";
 
-function canonicalPath(file) {
-  return typeof file === "string" && !file.includes("\0") && path.isAbsolute(file)
-    && path.resolve(file) === file && fs.realpathSync(file) === file;
-}
-
 function resolveCandidateFile(candidateFile, renamed) {
   if (!renamed || candidateFile !== renamed.from) return candidateFile;
   assert.equal(path.dirname(renamed.from), path.dirname(renamed.to), "Normalized EOF rename changed directory");
-  assert.ok(!fs.existsSync(renamed.from) && fs.realpathSync(renamed.to) === renamed.to,
+  assert.ok(canonicalPath(renamed.to),
     "Normalized EOF candidate rename is not complete");
   return renamed.to;
 }
@@ -85,8 +79,14 @@ function resolvePreparationAuthority(args, source, tools) {
   };
 }
 
-function resolveOriginalOrdinal(preparation, source, sourceIndex) {
-  if (!preparation) return { file: source.file, identity: source.identity, audioIndex: sourceIndex };
+// Prepare's MP4 copy of these codecs decodes their verified samples plus codec padding,
+// so the copy the normalizer reads owns the length, not the trimmed Matroska original.
+function preparedOwnsLength(stream) {
+  return DECODER_TRIMMED_PACKET_SAMPLES.has(stream?.codec_name);
+}
+
+function resolveOriginalOrdinal(preparation, source, sourceIndex, stream) {
+  if (!preparation || preparedOwnsLength(stream)) return { file: source.file, identity: source.identity, audioIndex: sourceIndex };
   const entry = preparation.mapping.streams.find(stream => stream.type === "audio" && stream.preparedOrdinal === sourceIndex);
   assert.ok(entry, "Prepared audio ordinal has no admitted original mapping");
   return { file: preparation.original.file, identity: preparation.original.identity, audioIndex: entry.sourceOrdinal };
@@ -142,7 +142,7 @@ function buildNormalizedEofContext(args, { valueBasis = null, selectionMaps = nu
     assert.ok(srcStream && candStream?.codec_name === "aac" && Number(candStream.channels) === map.channels,
       "Normalized EOF requires mapped AAC candidate output");
     const sourceRate = Number(srcStream.sample_rate), encodedRate = Number(candStream.sample_rate);
-    const origin = resolveOriginalOrdinal(preparation, source, map.sourceIndex);
+    const origin = resolveOriginalOrdinal(preparation, source, map.sourceIndex, srcStream);
     const originalWindow = observeNativeAudioWindow(origin.file, origin.audioIndex, rawTools.ffprobe, path.dirname(actualCandidate), origin.identity);
     assert.equal(originalWindow.sampleRate, sourceRate, "Prepared audio rate differs from admitted original");
     assert.ok(sameFileGeneration(originalWindow.identity, origin.identity), "Admitted original generation changed");
@@ -251,7 +251,8 @@ function maybeRetainNormalizedEofContext(args, { valueBasis = null, audioSpecs =
     const origStream = originalAudio[ordinals[index]];
     if (!srcStream || candStream?.codec_name !== "aac") return false;
     const sourceRate = Number(srcStream.sample_rate), encodedRate = Number(candStream.sample_rate);
-    const observed = observeNativeAudioWindow(originalFile, ordinals[index], rawTools.ffprobe, path.dirname(candidateFile));
+    const [windowFile, windowIndex] = preparedOwnsLength(srcStream) ? [sourceFile, map.sourceIndex] : [originalFile, ordinals[index]];
+    const observed = observeNativeAudioWindow(windowFile, windowIndex, rawTools.ffprobe, path.dirname(candidateFile));
     let cpuDecodedSamples;
     if (!basis) {
       cpuDecodedSamples = normalizedAacCountDomain({
@@ -340,7 +341,7 @@ function assertAudioMapMatchesEofContext(audioMap, eofContext) {
 function preparedOriginalEnd(eofContext, entry) {
   const raw = entry.originalWindow.window.declaredEnd;
   const prepShift = eofContext?.preparation?.commonOffset;
-  if (!prepShift) return raw;
+  if (!prepShift || entry.original.file === eofContext.source.file) return raw;
   const rawNum = BigInt(raw.numerator), rawDen = BigInt(raw.denominator);
   const shiftNum = BigInt(prepShift.numerator), shiftDen = BigInt(prepShift.denominator);
   assert.ok(rawDen > 0n && shiftDen > 0n, "Invalid preparation offset denominator");

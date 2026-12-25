@@ -5,10 +5,12 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { isMovieContainer } = require("./outputAudioSpecs");
+const { fileExists } = require("../media/evidence/mediaDigestCore");
 const { mediaTools } = require("../media/evidence/mediaTools");
 const { decoderIdentity } = require("../media/evidence/mediaEvidenceTools");
 const { inspectMedia, unexpectedMediaDiagnostics } = require("../media/evidence/mediaSourceProbe");
 const { probeAudioTimeline } = require("../media/audio/mediaNativeAudioClock");
+const { repeatRead } = require("../ownedProcessLifetime");
 
 function nativeTimestamp(value) {
   if (value <= -(1n << 63n) || value > (1n << 63n) - 1n) throw Error("MKV input clock exceeds native timestamp bounds");
@@ -20,14 +22,14 @@ function roundNearInf(value, denominator) {
 }
 
 function firstAudioPacketPts(ffprobeExec, file) {
-  const result = spawnSync(ffprobeExec, [
+  const result = repeatRead(() => spawnSync(ffprobeExec, [
     "-v", "error",
     "-select_streams", "a:0",
     "-read_intervals", "%+#1",
     "-show_entries", "packet=pts",
     "-of", "default=nw=1:nk=1",
     file,
-  ], { encoding: "utf8", timeout: 30000, maxBuffer: 4096 });
+  ], { encoding: "utf8", timeout: 30000, maxBuffer: 4096 }));
   if (result.error) throw result.error;
   if (result.status !== 0 || unexpectedMediaDiagnostics(result.stderr)) throw Error("MKV input packet inspection incomplete");
   const text = String(result.stdout || "").trim();
@@ -58,7 +60,7 @@ function normalizedInputOffset(sourceStart, packetPts, timeBase) {
 
 function computeMkvNormalizedInputOffsets({ args, container, inputFile, audioSpecs = [] }) {
   const offsets = new Map();
-  if (!inputFile || isMovieContainer(container) || !fs.existsSync(inputFile)) return offsets;
+  if (!inputFile || isMovieContainer(container) || !fileExists(inputFile)) return offsets;
   const normalizedSpecs = (audioSpecs || []).filter((spec) => spec.kind === "normalizedFile");
   if (!normalizedSpecs.length) return offsets;
 
@@ -78,7 +80,7 @@ function computeMkvNormalizedInputOffsets({ args, container, inputFile, audioSpe
     const sourceStartByIndex = new Map();
     for (const spec of normalizedSpecs) {
       const file = spec.plan?.normalizedAudio;
-      if (typeof file !== "string" || !file || !fs.existsSync(file)) throw Error("MKV normalized input is unavailable");
+      if (typeof file !== "string" || !file || !fileExists(file)) throw Error("MKV normalized input is unavailable");
       const sourceIdx = spec.plan.sourceAudioIdx;
       if (!Number.isSafeInteger(sourceIdx) || sourceIdx < 0 || !sourceAudio[sourceIdx]) throw Error("MKV source audio ordinal is unavailable");
       if (!sourceStartByIndex.has(sourceIdx)) {

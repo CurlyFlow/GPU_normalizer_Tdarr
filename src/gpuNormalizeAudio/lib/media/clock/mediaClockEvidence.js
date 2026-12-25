@@ -82,7 +82,9 @@ function videoEvidence(source, output, comparePayload, options = {}) {
     if (!headersMatch(before.headers, after.headers, options.allowEquivalentExtradata)) {
       assert.deepEqual(after.headers, before.headers, 'Video configuration changed');
     }
-    let offset, pendingDur = null, count = 0;
+    let offset, pendingDur = null, count = 0, outputDur = null, uniformOutputDur = true, guessed = null, priorDts = null, step = null;
+    // A subtitle's duration is its display time; only a frame has a regular step.
+    const frames = !before.headers.some(line => /^#media_type 0: (?!video$)/.test(line));
     const matroskaCoarse = before.base.numerator === 1n && before.base.denominator === 1000n
       && after.base.numerator === 1n && after.base.denominator === 1000n;
     while (true) {
@@ -94,7 +96,13 @@ function videoEvidence(source, output, comparePayload, options = {}) {
       if (pendingDur) {
         // ISO MP4 `stts` sample_delta is strictly `next.dts - cur.dts` (`row[1]`),
         // whereas B-frame `pts` (`row[2]`) is reordered.
-        assert.equal(BigInt(next[1]), pendingDur.expectedNextDts, 'Video packet duration changed');
+        const nextDts = BigInt(next[1]);
+        // Fragmented MP4 has no usable per-packet duration in FFmpeg 7's demuxer, which
+        // then reports one frame-rate guess for every packet. The source duration still
+        // has to be the real DTS step, and the guess must be uniform (checked at EOF).
+        if (frames && nextDts !== pendingDur.expectedNextDts && nextDts === pendingDur.sourceNextDts) {
+          guessed ??= { nextDts, expectedNextDts: pendingDur.expectedNextDts };
+        } else assert.equal(nextDts, pendingDur.expectedNextDts, 'Video packet duration changed');
         pendingDur = null;
       }
       offset ??= subtract(packetTime(next[1], after.base), packetTime(prior[1], before.base));
@@ -102,10 +110,15 @@ function videoEvidence(source, output, comparePayload, options = {}) {
       assert.equal(next[4], prior[4], 'Video packet/frame size changed');
       if (comparePayload) assert.deepEqual(next.slice(5), prior.slice(5), 'Video packet payload changed');
       count++;
+      if (priorDts !== null && (step === null || BigInt(next[1]) - priorDts < step)) step = BigInt(next[1]) - priorDts;
+      priorDts = BigInt(next[1]);
+      outputDur ??= next[3];
+      uniformOutputDur &&= next[3] === outputDur;
       const sameDur = sameTime(packetTime(next[3], after.base), packetTime(prior[3], before.base));
       if (!sameDur) {
         assert.ok(matroskaCoarse && BigInt(next[3]) > 0n, 'Video packet duration changed');
-        pendingDur = { expectedNextDts: BigInt(next[1]) + BigInt(next[3]), priorDur: BigInt(prior[3]), nextDur: BigInt(next[3]) };
+        pendingDur = { expectedNextDts: BigInt(next[1]) + BigInt(next[3]),
+          sourceNextDts: BigInt(next[1]) + BigInt(prior[3]), priorDur: BigInt(prior[3]), nextDur: BigInt(next[3]) };
       }
       for (const field of [1, 2]) {
         assert.ok(sameTime(subtract(packetTime(next[field], after.base), packetTime(prior[field], before.base)), offset),
@@ -113,8 +126,14 @@ function videoEvidence(source, output, comparePayload, options = {}) {
       }
     }
     if (pendingDur) {
+      // No later DTS proves the last duration. FFmpeg shortens it by the start offset on
+      // every MP4 copy, so the output may also state one regular frame step again: the
+      // shortest one, because the last gap of a variable frame rate can be seconds.
       assert.ok(pendingDur.priorDur > 0n && pendingDur.nextDur > 0n
-        && pendingDur.nextDur <= pendingDur.priorDur * 2n + 2n, 'Video packet duration changed');
+        && (pendingDur.nextDur <= pendingDur.priorDur * 2n + 2n || (frames && step !== null && pendingDur.nextDur <= step + 1n)), 'Video packet duration changed');
+    }
+    if (guessed && !uniformOutputDur) {
+      assert.equal(guessed.nextDts, guessed.expectedNextDts, 'Video packet duration changed');
     }
     assert.ok(offset !== undefined, 'Missing packet evidence');
     return { offset, count };
@@ -161,7 +180,8 @@ function copiedVideoOffset(source, output) {
 
 // Encoded payload proof only. Presentation/decode clocks and valid windows are
 // independent obligations; deliberately changed timestamps cannot pass those here.
-function comparePacketPayloads(source, output) {
+function comparePacketPayloads(source, output, { sideData = true } = {}) {
+  const end = sideData ? undefined : 6;
   try {
     const before = packetEvidence(source), after = packetEvidence(output);
     let packets = 0;
@@ -170,7 +190,7 @@ function comparePacketPayloads(source, output) {
       assert.equal(right.done, left.done, 'Encoded packet count changed');
       if (left.done) break;
       assert.equal(right.value[0], left.value[0], 'Encoded stream changed');
-      assert.deepEqual(right.value.slice(4), left.value.slice(4), 'Encoded packet payload changed');
+      assert.deepEqual(right.value.slice(4, end), left.value.slice(4, end), 'Encoded packet payload changed');
       packets++;
     }
     return { packets };
@@ -265,12 +285,24 @@ function audioTimeline(lines, channels, rate, sampleBytes) {
   return decodedAudioTimeline(frames(), rate);
 }
 
-function compareAudioTimelines(before, after, offset, expectedDecodedSamples = null) {
+// copyTail: extra trailing samples a packet copy may decode (audioSampleCounts
+// DECODER_TRIMMED_PACKET_SAMPLES). Such a source start is only known to its container tick.
+// The caller sets it only for a source whose own clock is that coarse.
+function compareAudioTimelines(before, after, offset, expectedDecodedSamples = null, copyTail = null) {
+    const coarseTick = before.coarseTick || after.coarseTick || null;
+    const sameWithinTick = (left, right) => {
+      if (sameTime(left, right)) return true;
+      if (!coarseTick) return false;
+      const delta = subtract(left, right);
+      const absNum = delta.numerator < 0n ? -delta.numerator : delta.numerator;
+      return absNum * coarseTick.denominator <= coarseTick.numerator * delta.denominator;
+    };
     const firstShift = subtract(after.segments[0].start, before.segments[0].start);
-    assert.ok(sameTime(firstShift, offset),
+    assert.ok(copyTail === null ? sameTime(firstShift, offset) : sameWithinTick(firstShift, offset),
       `Audio timeline changed relative to video at first sample: ${firstShift.numerator}/${firstShift.denominator}s, expected ${offset.numerator}/${offset.denominator}s`);
     if (expectedDecodedSamples === null) {
-      assert.ok(sameTime({ numerator: after.samples, denominator: BigInt(after.rate) },
+      const tail = copyTail !== null && after.rate === before.rate ? after.samples - before.samples : 0n;
+      assert.ok((tail > 0n && tail < copyTail) || sameTime({ numerator: after.samples, denominator: BigInt(after.rate) },
         { numerator: before.samples, denominator: BigInt(before.rate) }),
       `Decoded audio timeline duration changed: original=${before.samples}/${before.rate}s candidate=${after.samples}/${after.rate}s`);
     } else {
@@ -283,14 +315,6 @@ function compareAudioTimelines(before, after, offset, expectedDecodedSamples = n
     })));
     assert.equal(after.segments.length, before.segments.length,
       `Audio discontinuity count changed; original=${describe(before)} candidate=${describe(after)}`);
-    const coarseTick = before.coarseTick || after.coarseTick || null;
-    const sameWithinTick = (left, right) => {
-      if (sameTime(left, right)) return true;
-      if (!coarseTick) return false;
-      const delta = subtract(left, right);
-      const absNum = delta.numerator < 0n ? -delta.numerator : delta.numerator;
-      return absNum * coarseTick.denominator <= coarseTick.numerator * delta.denominator;
-    };
     for (let index = 1; index < before.segments.length; index++) {
       assert.ok(sameTime({ numerator: after.segments[index].samples, denominator: BigInt(after.rate) },
         { numerator: before.segments[index].samples, denominator: BigInt(before.rate) }), 'Audio gap moved within content');

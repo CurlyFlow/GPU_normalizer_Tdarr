@@ -31,7 +31,8 @@ def recover_from_queue(inputs, file, receipt_directory, publication_directory, p
     renamed_without_history = (media.parent.name != original_folder_name
                                and not path.with_suffix('.history-registration').exists())
     deadline = time.monotonic() + 120
-    while time.monotonic() < deadline:
+    while True:
+        expired = time.monotonic() >= deadline  # sampled before the look, see recover_import
         queue = arr_get(inputs, 'queue?page=1&pageSize=1000')
         rows = queue.get('records', [])
         if queue.get('totalRecords') != len(rows):
@@ -52,7 +53,7 @@ def recover_from_queue(inputs, file, receipt_directory, publication_directory, p
                 lambda endpoint: arr_get(inputs, endpoint), lambda command: arr_scan(inputs, command), receipt)
         if not media.exists():
             return {'imported': False, 'recoveryRequired': False, 'status': 'published-source-no-longer-present'}
-        if renamed_without_history and not matches:
+        if (renamed_without_history and not matches) or expired:
             break
         time.sleep(2)
     path, plan, _ = committed_publication_for_file(publication_directory, file, publication_path)

@@ -3,7 +3,7 @@
 const fs = require("fs");
 const childProcess = require("child_process");
 const { cleanLogText } = require("./common");
-const { ownProcessLifetime } = require("./ownedProcessLifetime");
+const { missedInput, ownProcessLifetime, repeatMissed } = require("./ownedProcessLifetime");
 
 const MAX_CAPTURED_OUTPUT_CHARS = 100000;
 
@@ -62,7 +62,41 @@ function trackProcessLifetime(lifetime, processGroup) {
   };
 }
 
-function runShell(command, opts) {
+// FFmpeg names a failed input open itself; no other failure of a command repeats it.
+// `errorFiles` are where a script sends FFmpeg's words instead of its own output.
+function openedNoInput(result, opts, staleFiles = new Set()) {
+  if ((opts.allowedCodes || [0]).includes(result.code) || opts.processGroup?.cancelled) return false;
+  const words = file => {
+    if (staleFiles.has(file)) return "";
+    try { return fs.readFileSync(file, "utf8").slice(-MAX_CAPTURED_OUTPUT_CHARS); } catch { return ""; }
+  };
+  return [result.output, ...(opts.errorFiles || []).map(words)]
+    .some(text => text.includes("Error opening input") && missedInput(text));
+}
+
+async function runShell(command, opts) {
+  let retrying = false;
+  const staleFiles = new Set();
+  const outcome = await repeatMissed(async () => {
+    if (retrying) {
+      staleFiles.clear();
+      for (const file of opts.errorFiles || []) {
+        try { fs.rmSync(file, { force: true }); } catch { staleFiles.add(file); }
+      }
+    }
+    retrying = true;
+    try {
+      return await runShellOnce(command, opts);
+    } catch (error) {
+      // Never let repeatMissed retry a cancellation or non-openedNoInput rejection.
+      return { rejected: error };
+    }
+  }, result => !Object.hasOwn(result, "rejected") && !opts.processGroup?.cancelled && openedNoInput(result, opts, staleFiles));
+  if (Object.hasOwn(outcome, "rejected")) throw outcome.rejected;
+  return outcome;
+}
+
+function runShellOnce(command, opts) {
   if (opts.processGroup?.cancelled) return Promise.reject(new Error("GPU normalize job work was cancelled"));
   const args = opts.args;
   const allowedCodes = opts.allowedCodes || [0];

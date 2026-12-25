@@ -8,11 +8,15 @@ const { fileDigest, confirmFileDigest, sameFileGeneration } = require("../eviden
 const { framehash, framehashCacheKey, framehashToFileAsync, pairedDecodedShift, videoCopyMode } = require("../evidence/mediaFrameEvidence");
 const { videoEvidence, compareAudioTimelines } = require("./mediaClockEvidence");
 const { probeAudioTimeline, probeAudioTimelineAsync, probeAudioTimelinesBatchAsync, audioTimelineCacheKey } = require("../audio/mediaNativeAudioClock");
+const { DECODER_TRIMMED_PACKET_SAMPLES } = require("../../audio/audioSampleCounts");
 const { resolveVideoMap } = require("./mediaClockProtocol");
 const { audioPresentation } = require("../audio/mediaAudioWindow");
 const { promotedVideoPackets } = require("../container/mediaVideoPresentation");
 const { usesNormalizedEof, resolveNormalizedEofCounts, verifyNormalizedAacWindow } = require("../audio/mediaAudioEofContext");
 const { observeAsync } = require("../evidence/mediaEvidenceObservation");
+const { inspectMedia } = require("../evidence/mediaSourceProbe");
+const { isMkvToMp4Promotion } = require("../evidence/mediaMetadataEvidence");
+const { repeatRead } = require("../../ownedProcessLifetime");
 
 function createEvidenceCache(directory) {
   const cacheDir = fs.mkdtempSync(path.join(directory, ".evidence-cache-"));
@@ -120,8 +124,8 @@ async function prewarmClockEvidence(spec, evidenceCache, extraFramehashes = []) 
 
 function readStreamExtradata(file, selector, ffprobePath) {
   const select = typeof selector === "number" ? `v:${selector}` : String(selector);
-  const result = spawnSync(ffprobePath, ["-v", "error", "-select_streams", select,
-    "-show_data", "-show_streams", file], { encoding: "utf8", timeout: 30000, maxBuffer: 1024 * 1024 });
+  const result = repeatRead(() => spawnSync(ffprobePath, ["-v", "error", "-select_streams", select,
+    "-show_data", "-show_streams", file], { encoding: "utf8", timeout: 30000, maxBuffer: 1024 * 1024 }));
   if (result.error || result.status !== 0) return null;
   const bytes = [];
   let inExtradata = false;
@@ -177,9 +181,9 @@ function verifyInBandConfiguration(source, index, output, ordinal, ffprobe, ffmp
   const after = normalizeHvccCompleteness(readStreamExtradata(output, ordinal, ffprobe));
   assert.ok(before?.length === 23 && before[22] === 0 && (before[21] & 3) === 3 && after?.length > 23,
     "Invalid in-band HEVC configuration");
-  const first = spawnSync(ffmpeg, ["-v", "error", "-nostdin", "-xerror", "-fflags", "+nofillin", "-i", source,
+  const first = repeatRead(() => spawnSync(ffmpeg, ["-v", "error", "-nostdin", "-xerror", "-fflags", "+nofillin", "-i", source,
     "-map", `0:v:${index}`, "-c", "copy", "-frames:v", "1", "-f", "data", "pipe:1"],
-  { timeout: 30000, maxBuffer: 32 * 1024 * 1024 });
+  { timeout: 30000, maxBuffer: 32 * 1024 * 1024 }));
   assert.ok(!first.error && first.status === 0 && !first.stderr.length, "Missing first HEVC access unit");
   const packet = first.stdout, arrays = new Map();
   for (let cursor = 0; cursor < packet.length;) {
@@ -201,7 +205,21 @@ function verifyInBandConfiguration(source, index, output, ordinal, ffprobe, ffmp
     assert.ok(units.length <= 256, "Excessive HEVC configuration inventory");
     expected.push(Buffer.from([type, units.length >> 8, units.length & 255]), ...units);
   }
-  assert.ok(Buffer.concat(expected).equals(after), "HEVC configuration differs from original parameter sets");
+  const rebuilt = Buffer.concat(expected);
+  // ISO 14496-15 avgFrameRate and constantFrameRate are display hints; 0 means
+  // unspecified, which is what movenc writes when it builds hvcC from packets.
+  if (after.readUInt16BE(19) === 0 && (after[21] & 0xc0) === 0) {
+    rebuilt.writeUInt16BE(0, 19);
+    rebuilt[21] &= 0x3f;
+  }
+  assert.ok(rebuilt.equals(after), "HEVC configuration differs from original parameter sets");
+}
+
+// The stream's own time base, not a tick inherited from an earlier original: a later
+// MP4 -> MP4 hop has exact clocks on both sides and gets no tolerance.
+function hasCoarseClock(stream) {
+  const base = String(stream.time_base || "").match(/^([1-9]\d{0,9})\/([1-9]\d{0,9})$/);
+  return base !== null && BigInt(base[1]) * BigInt(stream.sample_rate) > BigInt(base[2]);
 }
 
 function verifyMappedAudioClocks({ sourceFile, candidateFile, sourceStreams, candidateStreams, audioMap, ffprobePath, directory, eofContext = null, sourceClockTick = null, evidenceCache = null }, offset) {
@@ -209,7 +227,14 @@ function verifyMappedAudioClocks({ sourceFile, candidateFile, sourceStreams, can
   const candidateAudio = candidateStreams.filter(stream => stream.type === "audio");
   const errors = [], audio = [];
   const sourceTick = sourceClockTick ? { numerator: BigInt(sourceClockTick.numerator), denominator: BigInt(sourceClockTick.denominator) } : null;
-  let candidateWindows = null;
+  let candidateWindows = null, promotion = null;
+  const isPromotion = () => {
+    if (promotion === null) {
+      promotion = Boolean(ffprobePath)
+        && isMkvToMp4Promotion(inspectMedia(sourceFile, ffprobePath), inspectMedia(candidateFile, ffprobePath));
+    }
+    return promotion;
+  };
   if (audioMap.length === 0 && sourceAudio.length > 0) errors.push("Empty audio mapping requires an audio-free original");
   if (audioMap.length !== candidateAudio.length
       || audioMap.some((map, index) => map.candidateIndex !== index)) errors.push("Audio clock mapping is incomplete or unordered");
@@ -237,7 +262,10 @@ function verifyMappedAudioClocks({ sourceFile, candidateFile, sourceStreams, can
         candidateWindows ??= audioPresentation(candidateFile).tracks;
         verifyNormalizedAacWindow(eofEntry, candidateWindows[map.candidateIndex], domain, offset, eofContext);
       } else {
-        timeline = compareAudioTimelines(sourceTimeline, candidateTimeline, offset);
+        const copyTail = map.compareSamples && hasCoarseClock(source) && source.codec_name === candidate.codec_name
+          && DECODER_TRIMMED_PACKET_SAMPLES.has(source.codec_name) && isPromotion()
+          ? DECODER_TRIMMED_PACKET_SAMPLES.get(source.codec_name) : null;
+        timeline = compareAudioTimelines(sourceTimeline, candidateTimeline, offset, null, copyTail);
       }
       audio.push({ map_id: map.id, status: "pass", ...timeline });
     } catch (error) {

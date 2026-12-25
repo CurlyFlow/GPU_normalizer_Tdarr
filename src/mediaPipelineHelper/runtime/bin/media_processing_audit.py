@@ -8,6 +8,12 @@ from media_history_store import committed_publication_for_file, finished_media_d
 from media_private_state import private_json
 
 
+# How a rejected input was cleaned -> (recorded status, whole package gone).
+REJECTION_CLEANUPS = {'Failed': ('rejected-after-native-ack', True),
+                      'LocalCleanup': ('rejected-after-local-cleanup', True),
+                      'SiblingDeferred': ('rejected-sibling-episode', False)}
+
+
 def processing_audit(request, read_staged, *, min_file_size_bytes=0):
     required = {'fileObjects', 'stagingRoot', 'completedRoot', 'stateRoot', 'decisionAudit'}
     if not isinstance(request, dict) or set(request) != required:
@@ -64,18 +70,14 @@ def processing_audit(request, read_staged, *, min_file_size_bytes=0):
             rejected_path = Path(action['rejectionAfter'])
             rejected = read_decision(root, rejected_path, '.decision-after')
             outcome = rejected.get('mediaAfterActual', {})
-            full_package_ack = (outcome.get('nativeStatus') == 'Failed'
-                                and outcome.get('sourceAbsent') is True
-                                and outcome.get('packageAbsent') is True)
-            sibling_episode_ack = (outcome.get('nativeStatus') == 'SiblingDeferred'
-                                   and outcome.get('sourceAbsent') is True
-                                   and outcome.get('packageAbsent') is False)
+            status, package_absent = REJECTION_CLEANUPS.get(outcome.get('nativeStatus'), (None, None))
             if (rejected.get('source') != evidence['source']
                     or rejected.get('fileIdentity', [])[-1:] != evidence['fileIdentity'][-1:]
-                    or not (full_package_ack or sibling_episode_ack)):
+                    or status is None or outcome.get('sourceAbsent') is not True
+                    or outcome.get('packageAbsent') is not package_absent):
                 raise ValueError('Processing rejection is not an acknowledged cleanup of this input')
             after = retain_decision_result(root, evidence, before,
-                {'status': 'rejected-after-native-ack' if full_package_ack else 'rejected-sibling-episode',
+                {'status': status,
                  'rejectionEvidence': str(rejected_path),
                  'nativeStatus': outcome.get('nativeStatus'), 'sourceAbsent': True,
                  'packageAbsent': outcome.get('packageAbsent'),

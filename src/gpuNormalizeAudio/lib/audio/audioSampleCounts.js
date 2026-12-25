@@ -10,6 +10,11 @@ const FILTER_LENGTH = new Map([["44100:192000", 32n], ["48000:192000", 32n],
 const AAC_RATES = new Set([96000, 88200, 64000, 48000, 44100, 32000, 24000,
   22050, 16000, 12000, 11025, 8000, 7350]);
 
+// Codecs whose decoder drops codec padding. Matroska DiscardPadding also trims the last
+// packet; MP4 has no carrier for that trim, so a packet copy decodes the same samples plus
+// at most the rest of one packet. Value: largest packet in samples (RFC 6716, MPEG-1 Layer III).
+const DECODER_TRIMMED_PACKET_SAMPLES = new Map([["opus", 5760n], ["mp3", 1152n]]);
+
 function requireRate(rate) {
   assert.ok(Number.isSafeInteger(rate) && rate > 0 && rate <= 192000, "Invalid count-model rate");
 }
@@ -72,4 +77,4 @@ function normalizedAacCountDomain({ sourceSamples, sourceRate, encodedRate, ster
       processingSamples: option.counts.processingSamples })), validSamples, decodedSamples, paddingSamples };
 }
 
-module.exports = { resampledSamples, normalizedAacCounts, normalizedAacCountDomain };
+module.exports = { DECODER_TRIMMED_PACKET_SAMPLES, resampledSamples, normalizedAacCounts, normalizedAacCountDomain };

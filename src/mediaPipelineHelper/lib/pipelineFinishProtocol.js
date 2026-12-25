@@ -1,9 +1,8 @@
 "use strict";
 
-const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { readRetainedReceipt, sameEvidence } = require("./media/evidence/mediaEvidenceFiles");
+const { canonicalPath: canonical, readRetainedReceipt, sameEvidence } = require("./media/evidence/mediaEvidenceFiles");
 const SCHEMA = "media-finish-integrity.v2";
 const SCOPE = "admitted-original-intended-transformations";
 const HOP_SCHEMA = "media-finish-hop.v1";
@@ -14,10 +13,6 @@ const HOP_BINDING = ["audioFile", "audioIntent", "ffmpegPath", "ffprobePath", "o
 
 function absolute(file) {
   return typeof file === "string" && !file.includes("\0") && path.isAbsolute(file) && path.resolve(file) === file;
-}
-
-function canonical(file) {
-  return absolute(file) && fs.realpathSync(file) === file;
 }
 
 function validTools(request) {

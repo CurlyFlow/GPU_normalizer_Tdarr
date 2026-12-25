@@ -2,6 +2,7 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const { openToRead } = require("../evidence/mediaDigestCore");
 const { withMovie } = require("./mediaMovieFile");
 const { movieTracks } = require("./mediaMovieTracks");
 const { matroskaVideoDefaultDuration } = require("./mediaMatroskaTracks");
@@ -54,7 +55,7 @@ function storedVideoPresentation(file, ordinal) {
 function promotedVideoPackets(sourceFile, candidateFile, sourceOrdinal, candidateOrdinal, source, output) {
   const defaults = matroskaVideoDefaultDuration(sourceFile, sourceOrdinal);
   if (defaults === null) return { source, output };
-  const fd = fs.openSync(candidateFile, "r"), magic = Buffer.alloc(8);
+  const fd = openToRead(candidateFile), magic = Buffer.alloc(8);
   try { assert.equal(fs.readSync(fd, magic, 0, 8, 0), 8); } finally { fs.closeSync(fd); }
   if (magic.toString("ascii", 4) !== "ftyp") return { source, output };
   const native = storedVideoPresentation(candidateFile, candidateOrdinal);

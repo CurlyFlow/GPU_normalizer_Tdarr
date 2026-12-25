@@ -1,7 +1,7 @@
 "use strict";
 
-const fs = require("node:fs");
 const path = require("node:path");
+const { canonicalPath: canonical } = require("./media/evidence/mediaEvidenceFiles");
 const { validateNativePcmPair } = require("./media/evidence/mediaPcmEvidence");
 const { validateFragmentCoverage } = require("./media/container/mediaFragmentIndex");
 const { validateDeclaredWindow } = require("./media/audio/mediaAudioWindow");
@@ -10,10 +10,6 @@ const assert = require("node:assert/strict");
 
 const SCHEMA = "media-video-stage.v1";
 const SCOPE = "independent-video-transform-and-stage-preservation";
-function canonical(file) {
-  return typeof file === "string" && !file.includes("\0") && path.isAbsolute(file)
-    && path.resolve(file) === file && fs.realpathSync(file) === file;
-}
 
 function validateVideoRequest(request) {
   if (!request || Object.keys(request).sort().join() !== "candidateFile,directory,encoder,ffmpegPath,ffprobePath,settings,sidecars,sourceFile"

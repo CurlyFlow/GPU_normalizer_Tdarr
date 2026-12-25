@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { repeatRead } = require("../../ownedProcessLifetime");
 
 const TEXT_SUBTITLE_CODECS = new Set(["mov_text", "subrip", "ass", "ssa", "webvtt"]);
 
@@ -17,9 +18,9 @@ function isTextSubtitleStream(stream) {
 function canonicalSubtitleSrt(file, selector, tools, cache = null) {
   const key = `${file}\0${selector}`;
   if (cache?.has(key)) return cache.get(key);
-  const run = spawnSync(tools.ffmpeg, ["-hide_banner", "-v", "error", "-nostdin", "-xerror", "-copyts", "-i", file,
+  const run = repeatRead(() => spawnSync(tools.ffmpeg, ["-hide_banner", "-v", "error", "-nostdin", "-xerror", "-copyts", "-i", file,
     "-map", selector, "-c:s", "text", "-f", "srt", "pipe:1"],
-  { encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  { encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 }));
   if (run.error || run.status !== 0 || run.stderr.trim()) return null;
   if (cache) cache.set(key, run.stdout);
   return run.stdout;
@@ -36,7 +37,7 @@ function prewarmCanonicalSubtitles(file, selectors, tools, cache = new Map()) {
       args.push("-map", selector, "-c:s", "text", "-f", "srt", out);
       return { selector, out };
     });
-    const run = spawnSync(tools.ffmpeg, args, { encoding: "utf8", timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+    const run = repeatRead(() => spawnSync(tools.ffmpeg, args, { encoding: "utf8", timeout: 180000, maxBuffer: 8 * 1024 * 1024 }));
     if (!run.error && run.status === 0 && !run.stderr.trim()) {
       for (const { selector, out } of outputs) {
         if (fs.existsSync(out)) cache.set(`${file}\0${selector}`, fs.readFileSync(out, "utf8"));
@@ -98,11 +99,11 @@ function visibleCues(cues) {
 function resolveFragmentedMovTextEnds(file, selector, cues, tools) {
   if (!cues.length || !cues.every((cue) => cue.end === cue.start) || !tools?.ffprobe) return cues;
   const select = String(selector).replace(/^0:/, "");
-  const run = spawnSync(tools.ffprobe, [
+  const run = repeatRead(() => spawnSync(tools.ffprobe, [
     "-v", "error", "-select_streams", select, "-show_streams", "-show_packets",
     "-show_entries", "stream=codec_name,time_base:packet=pts,duration,size",
     "-of", "compact=p=1:nk=0", file,
-  ], { encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+  ], { encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 }));
   if (run.error || run.status !== 0 || run.stderr.trim()) return cues;
   let codec = "", timeBase = "";
   const packets = [];

@@ -25,9 +25,8 @@ typedef struct MergeInput {
 
 static int open_merge_input(MergeInput *input, const char *file)
 {
-    input->io.fd = open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    if (input->io.fd < 0 || fstat(input->io.fd, &input->identity) || !S_ISREG(input->identity.st_mode)
-        || input->identity.st_nlink != 1 || input->identity.st_size <= 0 || input->identity.st_size > INT64_MAX / 8)
+    input->io.fd = clock_open_file(file, &input->identity);
+    if (input->io.fd < 0 || input->identity.st_size <= 0 || input->identity.st_size > INT64_MAX / 8)
         return AVERROR(EINVAL);
     input->format = avformat_alloc_context(); input->packet = av_packet_alloc();
     if (!input->format || !input->packet) return AVERROR(ENOMEM);
@@ -203,9 +202,8 @@ static int run_merge_or_mux(char **arguments, int retime_audio)
     ClockIO target = { .fd = -1 }; ClockPlan plan = { 0 }; ClockTrack *tracks[CLOCK_STREAMS] = { 0 };
     struct stat plan_before; int plan_fd = -1, result = AVERROR(EINVAL), timescale = 0, fragmented = 0;
     av_log_set_level(AV_LOG_WARNING);
-    plan_fd = open(arguments[3], O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    if (plan_fd < 0 || fstat(plan_fd, &plan_before) || !S_ISREG(plan_before.st_mode) || plan_before.st_nlink != 1
-        || plan_before.st_uid != getuid() || (plan_before.st_mode & 077) || plan_before.st_size < 1
+    plan_fd = clock_open_file(arguments[3], &plan_before);
+    if (plan_fd < 0 || plan_before.st_uid != getuid() || (plan_before.st_mode & 077) || plan_before.st_size < 1
         || plan_before.st_size > 8 * 1024 * 1024 || load_clock_plan(plan_fd, &plan)) goto done;
     if ((result = open_merge_input(&audio, arguments[0])) < 0 || (result = open_merge_input(&video, arguments[1])) < 0) goto done;
     const char *mux_format = clock_mux_format(video.format);

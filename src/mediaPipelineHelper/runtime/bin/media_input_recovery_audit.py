@@ -4,7 +4,7 @@ from pathlib import Path
 from media_decision_audit import (decision_evidence, retain_decision, assert_decision_source,
                                  retain_decision_result, content_identity)
 from media_flow_authority import FlowAuthority
-from media_file_observation import path_metadata
+from media_file_observation import canonical_file, path_identity, path_metadata, same_generation, while_moving
 
 
 def record_input_recovery(request, read_staged, *, min_file_size_bytes=0):
@@ -14,7 +14,7 @@ def record_input_recovery(request, read_staged, *, min_file_size_bytes=0):
     current = request['fileObjects']['inputFileObj']
     source, repaired = Path(original['_id']), Path(current['_id'])
     root = Path(request['workRoot'])
-    if (root.resolve(strict=True) != root or repaired.resolve(strict=True) != repaired
+    if (root.resolve(strict=True) != root or not canonical_file(repaired)
             or repaired.parent.parent != root or repaired == source):
         raise ValueError('Repair evidence must identify the owned working copy')
     if not isinstance(current.get('ffProbeData'), dict) or not current['ffProbeData'].get('streams'):
@@ -30,7 +30,9 @@ def record_input_recovery(request, read_staged, *, min_file_size_bytes=0):
     repaired_identity = content_identity(repaired)
     with authority.acquire(source.parent, request['stagingRoot'], request['completedRoot']):
         assert_decision_source(before)
-        if list(path_metadata(repaired)) != repaired_identity[:-1]:
+        # The cache may have moved the working copy since; then only its bytes can answer.
+        if (list(while_moving(lambda: path_metadata(repaired))) != repaired_identity[:7]
+                and not same_generation(repaired_identity, path_identity(repaired))):
             raise ValueError('Repaired working file changed during audit')
         authority.assert_owner()
         before_path = retain_decision(request['stateRoot'], before)

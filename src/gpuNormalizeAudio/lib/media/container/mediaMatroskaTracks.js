@@ -2,12 +2,13 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const { openToRead, whileMoving } = require("../evidence/mediaDigestCore");
 
 // Metadata only. Skip media extents; never load clusters or infer timing from fps.
 function matroskaVideoDefaultDuration(file, ordinal) {
-  const fd = fs.openSync(file, "r");
+  const fd = openToRead(file);
   try {
-    const size = fs.fstatSync(fd).size;
+    const size = whileMoving(() => fs.fstatSync(fd)).size;
     const bytes = (at, length) => {
       assert.ok(at >= 0 && length > 0 && length <= 16 && at + length <= size, "Invalid Matroska metadata extent");
       const value = Buffer.alloc(length);

@@ -274,7 +274,8 @@ async function runTargetedVersionRefresh({
         targetVersion: toVersion,
       });
 
-      const publishRes = await runShell(`mv -f ${q(tmpOutputFilePath)} ${q(outputFilePath)}`, {
+      // A cache move during the rename leaves a second copy under the old name.
+      const publishRes = await runShell(`mv -f ${q(tmpOutputFilePath)} ${q(outputFilePath)} && { rm -f ${q(tmpOutputFilePath)} || true; }`, {
         args,
         label: "publish targeted refresh output",
       });

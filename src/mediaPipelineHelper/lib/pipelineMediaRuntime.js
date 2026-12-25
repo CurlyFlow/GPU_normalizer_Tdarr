@@ -4,7 +4,7 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const { randomUUID } = require("node:crypto");
 const { spawn } = require("node:child_process");
-const { ownProcessLifetime } = require("./ownedProcessLifetime");
+const { ownProcessLifetime, limitRunningTime, missedInput, repeatMissed, withDiagnostic } = require("./ownedProcessLifetime");
 const { runTerminalWorker } = require("./pipelineTerminalWorker");
 const { processingContext } = require("./pipelineDecisionAudit");
 const { mediaTools } = require("./media/evidence/mediaTools");
@@ -22,8 +22,8 @@ const {
   wireMp4ChapterMetadataInput,
 } = require("./media/container/mediaIsoCarriers");
 
-function probeFailure(message, code, mediaProbe) {
-  return Object.assign(new Error(message), { code, mediaProbe });
+function probeFailure(message, code, mediaProbe, diagnostic) {
+  return withDiagnostic(Object.assign(new Error(message), { code, mediaProbe }), diagnostic);
 }
 
 function privateDiagnostic(args, text) {
@@ -35,7 +35,10 @@ function privateDiagnostic(args, text) {
     .replace(/((?:api[_-]?key|token|password|authorization)\s*[:=]\s*)[^\s,;]+/gi, "$1[redacted]");
 }
 
-async function readableInput(args) {
+// A missed open says nothing about the media: it repeats and never becomes "unreadable".
+function readableInput(args) { return repeatMissed(() => readableInputOnce(args)); }
+
+async function readableInputOnce(args) {
   const file = args.inputFileObj._id;
   const fields = ["dev", "ino", "mode", "nlink", "size", "mtimeNs", "ctimeNs"];
   const before = await fs.lstat(file, { bigint: true });
@@ -52,16 +55,18 @@ async function readableInput(args) {
     let diagnostic = "";
     let expired = false, failed = false, startFailed = false;
     const stop = () => { failed = true; lifetime.stop(); };
-    const timer = setTimeout(() => { expired = true; stop(); }, 60000);
+    const cancelLimit = limitRunningTime(60000, () => { expired = true; stop(); });
     child.stderr.on("data", data => { if (!failed) diagnostic = (diagnostic + data.toString()).slice(-16384); });
     child.stderr.on("error", stop);
     child.on("error", () => { startFailed = true; stop(); });
     child.on("close", async (code, signal) => {
       try { if ((await lifetime.closed).liveDescendant) failed = true; }
       catch { failed = true; }
-      clearTimeout(timer);
+      cancelLimit();
       if (startFailed) return reject(new Error("FFmpeg input reader could not start"));
-      if (failed || expired || signal || code === null) return reject(new Error("FFmpeg input readability was not established"));
+      if (failed || expired || signal || code === null || (code !== 0 && missedInput(diagnostic))) {
+        return reject(withDiagnostic(new Error("FFmpeg input readability was not established"), diagnostic));
+      }
       try {
         const after = await fs.lstat(file, { bigint: true });
         if (fields.some((field, index) => String(after[field]) !== fileIdentity[index])) {
@@ -85,14 +90,14 @@ function probeDiagnostic(text) {
 }
 
 async function probeWorkingFile(file, previous, ffprobe = "ffprobe") {
-  const metadata = await new Promise((resolve, reject) => {
+  const metadata = await repeatMissed(() => new Promise((resolve, reject) => {
     const child = spawn(ffprobe, ["-v", "error", "-show_streams", "-show_format", "-of", "json", file],
       { detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
     const lifetime = ownProcessLifetime(child, { group: true });
     let output = "";
     let failed = false, startFailed = false;
     const stop = () => { failed = true; lifetime.stop(); };
-    const timer = setTimeout(stop, 60000);
+    const cancelLimit = limitRunningTime(60000, stop);
     child.stdout.on("data", (data) => {
       if (failed) return;
       const text = data.toString();
@@ -110,19 +115,19 @@ async function probeWorkingFile(file, previous, ffprobe = "ffprobe") {
     child.on("close", async (code) => {
       try { if ((await lifetime.closed).liveDescendant) failed = true; }
       catch { failed = true; }
-      clearTimeout(timer);
+      cancelLimit();
       if (startFailed) return reject(new Error("Working media probe could not start"));
       if (failed || code !== 0) {
         const category = failed ? "probe-bound" : probeDiagnostic(diagnostic);
         return reject(probeFailure(
           `Media could not be read by FFprobe (${failed ? "deadline/output bound" : `exit ${code}, ${category}`}); original retained`,
           failed ? "MEDIA_PROBE_BOUND" : "MEDIA_PROBE_UNREADABLE",
-          { status: failed ? "bounded-probe-incomplete" : "unreadable", exitCode: code, category }));
+          { status: failed ? "bounded-probe-incomplete" : "unreadable", exitCode: code, category }, diagnostic));
       }
       try { return resolve(JSON.parse(output)); }
       catch { return reject(new Error("Working media probe returned invalid metadata")); }
     });
-  });
+  }));
   if (!Array.isArray(metadata.streams) || metadata.streams.length === 0) {
     throw probeFailure("FFprobe found no readable media streams; original retained",
       "MEDIA_PROBE_UNREADABLE", { status: "no-streams", metadata });
@@ -147,9 +152,9 @@ function cliOutputCapture(args) {
       text = `${text}\n${String(chunk).slice(-CLI_CAPTURE_CHARS)}`.slice(-CLI_CAPTURE_CHARS);
     },
     // The CLI result's own log is the fallback when nothing reached jobLog.
+    raw: resultLog => text.trim() || (Array.isArray(resultLog) ? resultLog.slice(-64).join("").slice(-CLI_CAPTURE_CHARS) : ""),
     diagnostic(resultLog) {
-      const source = text.trim() || (Array.isArray(resultLog) ? resultLog.slice(-64).join("").slice(-CLI_CAPTURE_CHARS) : "");
-      const lines = cleanLogText(privateDiagnostic(args, source).replace(/\r/g, "\n")).split("\n")
+      const lines = cleanLogText(privateDiagnostic(args, this.raw(resultLog)).replace(/\r/g, "\n")).split("\n")
         .map(line => line.replace(/[\u0000-\u001f\u007f]+/g, " ").trim()).filter(Boolean);
       const tail = lines.slice(-CLI_DIAGNOSTIC_LINES).join(" | ");
       return tail.length > CLI_DIAGNOSTIC_CHARS ? `...${tail.slice(3 - CLI_DIAGNOSTIC_CHARS)}` : tail;
@@ -165,8 +170,26 @@ function requireCliSuccess(result, cancelled, label, output) {
   }
   if (result.cliExitCode !== 0) {
     const detail = [`exit ${result.cliExitCode}`, output?.diagnostic(result.errorLogFull)].filter(Boolean).join(": ");
-    throw new Error(`${label} failed (${detail}); original package retained`);
+    throw withDiagnostic(new Error(`${label} failed (${detail}); original package retained`), output?.raw(result.errorLogFull));
   }
+}
+
+function extraOutputPaths(extraOutputs, protectedPaths) {
+  const seen = new Set();
+  const targets = [];
+  for (let index = 0; index < extraOutputs.length; index += 1) {
+    const token = extraOutputs[index];
+    if (typeof token !== "string") continue;
+    if (token.startsWith("-")) {
+      index += 1;
+      continue;
+    }
+    const resolved = path.resolve(token);
+    if (protectedPaths.has(resolved) || seen.has(resolved)) continue;
+    seen.add(resolved);
+    targets.push(token);
+  }
+  return targets;
 }
 
 function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
@@ -174,6 +197,30 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
   const { CLI } = require(path.join(helpers, "cliUtils"));
   const { getPluginWorkDir } = require(path.join(helpers, "fileUtils"));
   const { getEncoder } = require(path.join(helpers, "hardwareUtils"));
+  const runFfmpeg = async (args, label, ffmpeg, output, spawnArgs, extraTargets = []) => {
+    const ownedExtras = [];
+    for (const target of extraTargets) {
+      try { await fs.lstat(target); }
+      catch (error) {
+        if (error.code === "ENOENT") ownedExtras.push(target);
+        else throw error;
+      }
+    }
+    return await repeatMissed(async () => {
+      await fs.rm(output, { force: true });
+      const cliOutput = cliOutputCapture(args);
+      const cli = new CLI({ cli: ffmpeg, spawnArgs, spawnOpts: {},
+        jobLog: cliOutput.jobLog, outputFilePath: output,
+        inputFileObj: args.inputFileObj, logFullCliOutput: args.logFullCliOutput,
+        updateWorker: args.updateWorker, args });
+      try {
+        requireCliSuccess(await cli.runCli(), cli.cancelled, label, cliOutput);
+      } catch (error) {
+        for (const target of ownedExtras) await fs.rm(target, { force: true });
+        throw error;
+      }
+    });
+  };
   return {
     probe: (file, previous) => probeWorkingFile(file, previous, tools.ffprobe),
     readableInput,
@@ -229,14 +276,8 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
     async extractSubtitle(args, stream, target) {
       const temporary = path.join(path.dirname(target), `.subtitle-${randomUUID()}.srt`);
       try {
-        const cliOutput = cliOutputCapture(args);
-        const cli = new CLI({ cli: mediaTools(args).ffmpeg,
-          spawnArgs: ["-nostdin", "-n", "-copyts", "-i", args.inputFileObj._id, "-map", stream, "-c:s", "srt", temporary],
-          spawnOpts: {}, jobLog: cliOutput.jobLog,
-          outputFilePath: temporary, inputFileObj: args.inputFileObj,
-          logFullCliOutput: args.logFullCliOutput, updateWorker: args.updateWorker, args });
-        const result = await cli.runCli();
-        requireCliSuccess(result, cli.cancelled, "Subtitle extraction", cliOutput);
+        await runFfmpeg(args, "Subtitle extraction", mediaTools(args).ffmpeg, temporary,
+          ["-nostdin", "-n", "-copyts", "-i", args.inputFileObj._id, "-map", stream, "-c:s", "srt", temporary]);
         await fs.link(temporary, target);
       } finally {
         await fs.rm(temporary, { force: true });
@@ -262,14 +303,18 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
       }
       try {
         const spawnArgs = ["-nostdin", "-n", ...execInputs, ...execOutputs, output, ...extraOutputs];
+        const protectedPaths = new Set();
+        for (const candidate of [args.inputFileObj?._id, args.originalLibraryFile?._id, carrierSource, chapterMetaPath, output]) {
+          if (typeof candidate === "string" && candidate) protectedPaths.add(path.resolve(candidate));
+        }
+        for (let index = 0; index < execInputs.length - 1; index += 1) {
+          if (execInputs[index] === "-i" && typeof execInputs[index + 1] === "string") {
+            protectedPaths.add(path.resolve(execInputs[index + 1]));
+          }
+        }
+        const extraTargets = extraOutputPaths(extraOutputs, protectedPaths);
         args.jobLog(label);
-        const cliOutput = cliOutputCapture(args);
-        const cli = new CLI({ cli: activeTools.ffmpeg, spawnArgs, spawnOpts: {},
-          jobLog: cliOutput.jobLog, outputFilePath: output,
-          inputFileObj: args.inputFileObj, logFullCliOutput: args.logFullCliOutput,
-          updateWorker: args.updateWorker, args });
-        const result = await cli.runCli();
-        requireCliSuccess(result, cli.cancelled, label, cliOutput);
+        await runFfmpeg(args, label, activeTools.ffmpeg, output, spawnArgs, extraTargets);
         if (sourceMedia) ensureMp4Av1DoviBoxes(sourceMedia.streams, output);
       } finally {
         if (chapterMetaPath) await fs.rm(chapterMetaPath, { force: true });
