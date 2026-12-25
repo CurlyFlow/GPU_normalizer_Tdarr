@@ -5,7 +5,7 @@ const { createMediaRuntime } = require("./pipelineMediaRuntime");
 const { prepareMedia } = require("./pipelinePreparation");
 const { processVideo } = require("./pipelineVideo");
 const { publishPackage } = require("./pipelinePublication");
-const { notifyPublishedPackage } = require("./pipelineImport");
+const { notifyPublishedPackage, isOrdinaryHandoffOutcome } = require("./pipelineImport");
 const { runResourceTask } = require("./concurrencyLock");
 const { rejectInput } = require("./inputRejection");
 const { checkInputSize, pruneBelowMinimumCompanion } = require("./inputSize");
@@ -219,6 +219,13 @@ async function finishPipeline(args, context, dependencies = {}) {
   if (imported.variables.gpuNormalizeAudioImport?.imported !== true) {
     const rejected = await (dependencies.rejectQuality || rejectInferiorPublication)(working);
     if (rejected) return rejected;
+    const importState = imported.variables.gpuNormalizeAudioImport;
+    if (String(working.inputs.recovery_receipt_directory || "").trim() && !isOrdinaryHandoffOutcome(importState)) {
+      const rawReason = importState?.status || importState?.pendingReason;
+      const reason = typeof rawReason === "string" && /^[a-zA-Z0-9._-]{1,64}$/.test(rawReason)
+        ? rawReason : "unverified";
+      throw new Error(`Published package not imported by Arr (reason=${reason})`);
+    }
   }
   return { outputFileObj: imported.outputFileObj, outputNumber: 1,
     variables: imported.variables };

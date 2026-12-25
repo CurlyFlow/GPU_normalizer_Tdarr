@@ -3,6 +3,16 @@
 const path = require("node:path");
 const { recoverPublishedFile } = require("./publishedImportRecovery");
 
+const ORDINARY_HANDOFF_STATUSES = new Set([
+  "published-source-no-longer-present",
+  "no-identity-rejection-observed",
+]);
+
+function isOrdinaryHandoffOutcome(result) {
+  return result?.imported === true
+    || (result?.recoveryRequired === false && ORDINARY_HANDOFF_STATUSES.has(result?.status));
+}
+
 function entityId(value) {
   if (typeof value !== "number" && (typeof value !== "string" || !/^[1-9]\d*$/.test(value))) return -1;
   const id = Number(value);
@@ -63,7 +73,8 @@ async function notifyPublishedPackage(args) {
       state: notified ? "refreshQueued" : "importPending", imported: false,
       retryScope: "handoff", pendingReason: notified ? "awaitingImport" : "unidentified",
     } };
-    if (args.inputs.recovery_receipt_directory) {
+    const hasRecovery = Boolean(String(args.inputs.recovery_receipt_directory || "").trim());
+    if (hasRecovery) {
       const result = await recoverPublishedFile({ application: app, host,
         "apiKey": String(args.inputs.arr_api_key), file: current,
         receiptDirectory: String(args.inputs.recovery_receipt_directory),
@@ -71,12 +82,16 @@ async function notifyPublishedPackage(args) {
         ...(args.variables.gpuNormalizeAudioNaming?.publicationPlan
           ? { publicationPlan: args.variables.gpuNormalizeAudioNaming.publicationPlan } : {}) },
         () => args.jobLog("Waiting for the ordinary Arr import of the published file."));
-      notified = notified || result.imported === true;
+      const imported = result.imported === true;
+      const handoffOk = isOrdinaryHandoffOutcome(result);
       args.variables = { ...args.variables, gpuNormalizeAudioImport: {
-        ...result, state: result.imported ? "imported" : (notified ? "refreshQueued" : "importPending"),
-        retryScope: "handoff",
+        ...result,
+        state: imported ? "imported" : (handoffOk && notified ? "refreshQueued" : "importPending"),
+        imported, retryScope: "handoff",
+        ...(result.status ? { pendingReason: result.status } : {}),
       } };
-      args.jobLog(result.imported ? "Ordinary Arr import verified." : "Arr import remains governed by normal import decisions.");
+      args.jobLog(imported ? "Ordinary Arr import verified." : "Arr import remains governed by normal import decisions.");
+      return { outputFileObj: args.inputFileObj, outputNumber: handoffOk ? 1 : 2, variables: args.variables };
     }
     return { outputFileObj: args.inputFileObj, outputNumber: notified ? 1 : 2, variables: args.variables };
   } catch {
@@ -88,4 +103,4 @@ async function notifyPublishedPackage(args) {
   }
 }
 
-module.exports = { notifyPublishedPackage };
+module.exports = { notifyPublishedPackage, ORDINARY_HANDOFF_STATUSES, isOrdinaryHandoffOutcome };
