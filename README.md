@@ -4,11 +4,11 @@
 
 <br/>
 
-[![Latest Release](https://img.shields.io/badge/release-v1.2.22-10b981?style=for-the-badge&logo=github)](release-notes/1.2.22.md)
+[![Latest Release](https://img.shields.io/badge/release-v1.2.23-10b981?style=for-the-badge&logo=github)](release-notes/1.2.23.md)
 [![CPU Parity](https://img.shields.io/badge/CPU%20parity-100%25%20exact-059669?style=for-the-badge)](#performance)
 [![Speed vs CPU](https://img.shields.io/badge/speed-5.1--5.7x%20vs%20CPU-06b6d4?style=for-the-badge&logo=nvidia&logoColor=white)](#performance)
 [![CUDA Layouts](https://img.shields.io/badge/CUDA-2ch%20%E2%80%A2%205.1%20%E2%80%A2%206.1%20%E2%80%A2%207.1-76b900?style=for-the-badge)](#whats-inside)
-[![Media Pipeline Helper](https://img.shields.io/badge/Media%20Helper-v0.1.8-8b5cf6?style=for-the-badge)](#media-pipeline-helper-optional-3-node-integrity-pipeline)
+[![Media Pipeline Helper](https://img.shields.io/badge/Media%20Helper-v0.1.9-8b5cf6?style=for-the-badge)](#media-pipeline-helper-optional-3-node-integrity-pipeline)
 
 <p>
   <a href="#whats-inside"><b>Features</b></a> ·
@@ -34,7 +34,7 @@ Move FFmpeg EBU R128 `loudnorm` audio normalization onto **NVIDIA CUDA GPUs** in
 ![GPU Normalize Audio & Media Pipeline Helper Feature Overview](pictures/features-showcase.svg)
 
 > [!TIP]
-> **What's new in `v1.2.22` (`Media Pipeline Helper 0.1.8`):** Healthy files no longer end as `Transcode error` because of a harmless HEVC frame-rate hint, audio that starts slightly early or late, a paused container, or a tiered cache that moves a file while a job uses it; local rejection cleanup, pruned Arr command recovery, and bounded retirement hold diagnostics are also included. See [release-notes/1.2.22.md](release-notes/1.2.22.md).
+> **What's new in `v1.2.23` (`Media Pipeline Helper 0.1.9`):** `Media finish` now fails loudly on unproven Radarr/Sonarr handoffs, recovers multi-episode Sonarr season packs with per-file size checks, switches original retirement to fast `3 MiB` sampled identity (`media-original-retirement.v2`, full SHA-256 for `<= 3 MiB`), throttles retirement sweeps (single-flight lock, per-sweep caching, `25`-ticket cap, exponential `2 min` → `24 h` backoff, Arr `5xx`/transport circuit breaker, `no-retention-dir` skip), adds fail-closed `sweep-idle` with retiring precondition guards, and cuts Arr import polling load (`10 s` interval, no non-terminal history poll, capped retries). See [release-notes/1.2.23.md](release-notes/1.2.23.md).
 
 ---
 
@@ -122,14 +122,14 @@ Stop Tdarr before replacing a version used by active jobs. The installer require
 
 <br/>
 
-1. Download `GPU_normalize_audio_tdarr-1.2.22.zip` from [GitHub Releases](https://github.com/CurlyFlow/GPU_normalizer_Tdarr/releases/tag/v1.2.22).
+1. Download `GPU_normalize_audio_tdarr-1.2.23.zip` from [GitHub Releases](https://github.com/CurlyFlow/GPU_normalizer_Tdarr/releases/tag/v1.2.23).
 2. Extract it into your Tdarr plugins directory **keeping the version folder** (do not flatten):
 
    ```text
-   FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.22/index.js
+   FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.23/index.js
    ```
 3. In Tdarr WebUI click **Sync Plugins** (or restart Tdarr Server/Node) and select **GPU Normalize Audio** under **Local** Flow Plugins.
-4. *(Optional 3-Node Pipeline)* The 1-command installer above also installs the **Media Pipeline Helper** its release was proven with. For a manual install, copy it from the release archive: `FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/0.1.8/`. The [helper source](src/mediaPipelineHelper/) alone cannot run as a plugin — its built package includes generated `index.js`, shared JS modules, and runtime lock/mux binaries. Install matching packages on the server and every node.
+4. *(Optional 3-Node Pipeline)* The 1-command installer above also installs the **Media Pipeline Helper** its release was proven with. For a manual install, copy it from the release archive: `FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/0.1.9/`. The [helper source](src/mediaPipelineHelper/) alone cannot run as a plugin — its built package includes generated `index.js`, shared JS modules, and runtime lock/mux binaries. Install matching packages on the server and every node.
 
 </details>
 
@@ -242,7 +242,7 @@ Stop Tdarr before replacing a version used by active jobs. The installer require
 
 **Enabled automatically when `Media finish` has an Arr connection.** A retained original is permanently deleted only once its ordinary import is verified twice. Configure the matching `Arr Host` and `Arr API Key` on **Media finish**; without them originals stay untouched. The worker needs read access to the imported library paths returned by Radarr or Sonarr.
 
-Each Finish job spends up to 15 minutes checking earlier publications before replacing its own file. The helper requires a registered download, the job's verified terminal publication record, and two matching checks of the ordinary import, title, and full archive/original hashes between 2 minutes and 24 hours apart. Jobs on other files run in parallel; ambiguous or in-use packages keep their original.
+Each Finish job acquires a single-flight lock (`.cleanup-sweep.lock`) and checks up to `25` due earlier publications (for up to 15 minutes) before replacing its own file, caching per-sweep Arr and local reads while keeping a live uncached check right before deletion. Repeated holds back off exponentially (`2 min` → `10 min` → `1 h` → `6 h` → `24 h`), missing-retention tickets stay skipped until a real retention directory exists, and Arr transport or `5xx` failures trip a circuit breaker immediately. The helper requires a registered download, the job's verified terminal publication record, and two matching checks of the ordinary import, title, archive identity (`3 MiB` sampled head/middle/tail digest; full SHA-256 for files `<= 3 MiB`), and retained-original metadata bound to its full admission hash between 2 minutes and 24 hours apart. Jobs on other files run in parallel; ambiguous or in-use packages keep their original.
 
 To keep originals permanently, place a `.retain` file in the **Decision and Publication State Directory** for the whole library, or in one `.retention` directory for a single original. To enroll older publications finished before retirement existed, run once per library as the Tdarr worker account from the installed helper's `runtime/bin` directory:
 
@@ -258,7 +258,7 @@ It enrolls only publications whose terminal processing evidence verifies and rep
 
 ## Architecture
 
-Active source for both public plugins lives under [`src/`](src/); immutable release snapshots live under [`FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/`](FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.22/) and [`FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/`](FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/0.1.8/) (older `<= 1.2.8` releases remain available via Git tags and GitHub Releases).
+Active source for both public plugins lives under [`src/`](src/); immutable release snapshots live under [`FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/`](FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.23/) and [`FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/`](FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/0.1.9/) (older `<= 1.2.8` releases remain available via Git tags and GitHub Releases).
 
 | Layer | Path | What It Owns |
 | --- | --- | --- |
@@ -272,10 +272,10 @@ Active source for both public plugins lives under [`src/`](src/); immutable rele
 
 ## Release History
 
-Use **`1.2.22`** for the latest normalizer (standalone or wrapped with bundled **`Media Pipeline Helper 0.1.8`**): healthy files are no longer refused because of early or late audio, paused containers, or moving cache files, with clean local rejection cleanup, pruned Arr command recovery, and bounded retirement hold diagnostics — building on `1.2.21` in-place change protection, `1.2.20` complete legacy & Radarr v5+ post-import original retirement with fast local preflight, `1.2.19` reboot-resilient anonymous `st_dev` handling, `1.2.18` finish-only **`In-Place Rejection Action`** (`skip`/`delete`/`error`), and `1.2.16` atomic in-place replacement (zero `Replace Original File` dependency), at `1.2.13` speed with exact `100%` CPU parity ([release notes](release-notes/1.2.22.md)).
+Use **`1.2.23`** for the latest normalizer (standalone or wrapped with bundled **`Media Pipeline Helper 0.1.9`**): fail-loudly Radarr/Sonarr handoff verification, multi-episode Sonarr season-pack recovery, fast `3 MiB` sampled original retirement (`media-original-retirement.v2`), throttled storm-safe retirement sweeps with exponential backoff and an Arr circuit breaker, fail-closed `sweep-idle` with retiring precondition guards, and lower Arr import polling load — building on `1.2.22` tolerance for harmless HEVC frame-rate hints, early/late audio clocks, paused containers, and moving tiered-cache files, `1.2.21` in-place change protection, `1.2.20` complete legacy & Radarr v5+ post-import original retirement, `1.2.19` reboot-resilient anonymous `st_dev` handling, `1.2.18` finish-only **`In-Place Rejection Action`** (`skip`/`delete`/`error`), and `1.2.16` atomic in-place replacement (zero `Replace Original File` dependency), at `1.2.13` speed with exact `100%` CPU parity ([release notes](release-notes/1.2.23.md)).
 
 <details>
-<summary><b>Version &amp; Benchmark History (1.2.22 → 0.0.x)</b></summary>
+<summary><b>Version &amp; Benchmark History (1.2.23 → 0.0.x)</b></summary>
 
 <br/>
 
@@ -283,7 +283,8 @@ Use **`1.2.22`** for the latest normalizer (standalone or wrapped with bundled *
 
 | Version | 10 min GPU | 30 min GPU | Summary |
 | --- | ---: | ---: | --- |
-| **`1.2.22`** | not measured | not measured | Bundled `Media Pipeline Helper 0.1.8`: tolerates harmless HEVC frame-rate hints, early/late audio clocks, paused containers, and moving tiered-cache files; fixes default local rejection cleanup, pruned Arr command recovery, 100k state record listing, and bounded retirement hold reasons ([notes](release-notes/1.2.22.md)). |
+| **`1.2.23`** | not measured | not measured | Bundled `Media Pipeline Helper 0.1.9`: fail-loudly Arr handoff verification, multi-episode Sonarr season-pack recovery, `3 MiB` sampled original retirement (`media-original-retirement.v2`), throttled storm-safe sweeps (single-flight lock, `25`-ticket cap, exponential backoff, Arr circuit breaker, `no-retention-dir` skip), fail-closed `sweep-idle`, and reduced Arr polling load ([notes](release-notes/1.2.23.md)). |
+| `1.2.22` | not measured | not measured | Bundled `Media Pipeline Helper 0.1.8`: tolerates harmless HEVC frame-rate hints, early/late audio clocks, paused containers, and moving tiered-cache files; fixes default local rejection cleanup, pruned Arr command recovery, 100k state record listing, and bounded retirement hold reasons ([notes](release-notes/1.2.22.md)). |
 | `1.2.21` | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.6`: in-place finish replaces or deletes only the file the job started with, prepare refuses an outdated Tdarr scan, and `.mkv` → `.mp4` never overwrites another file ([notes](release-notes/1.2.21.md)). |
 | `1.2.20` | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.5` fixing legacy admission (`media-finish-sanity.v1` / pre-`processingAudit`) retirement, Radarr missing-`sceneName` (`originalFilePath`) & filename-stem `sourceTitle` matching, and fast preflight before archive hashing ([notes](release-notes/1.2.20.md)). |
 | `1.2.19` | `45.1s` | `127.2s` | Bundled `Media Pipeline Helper 0.1.4` with reboot-resilient anonymous `st_dev` (`major == 0`) handling across the full retained-original verification & retirement chain ([notes](release-notes/1.2.19.md)). |
