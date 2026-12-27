@@ -18,6 +18,7 @@ const MP4_CONVERTIBLE_SUBTITLE_CODECS = new Set(["subrip", "ass"]);
 const MP4_COPYABLE_VIDEO = new Set(["hevc", "h264", "mpeg4", "av1", "vp9", "mpeg2video"]);
 const MP4_COPYABLE_AUDIO = new Set(["aac", "ac3", "eac3", "dts", "mp3", "flac", "opus", "truehd"]);
 const MP4_COPYABLE_SUBS = new Set(["mov_text", "dvd_subtitle"]);
+const LEGACY_SUBTITLE_CHARENC = "CP1252";
 // Complete ISO-639-1 -> ISO-639-2/T table from FFmpeg libavformat/avlanguage.c.
 const ISO639_1_TO_2 = Object.fromEntries((
   "aa:aar ab:abk ae:ave af:afr ak:aka am:amh an:arg ar:ara as:asm av:ava ay:aym az:aze ba:bak be:bel bg:bul bh:bih bi:bis bm:bam bn:ben bo:bod br:bre bs:bos "
@@ -147,6 +148,77 @@ function shiftedInputs(inputs, shift) {
 function unfilledInputShift(shift, formatStartTime) {
   const micros = (secondsToMicros(shift) ?? 0n) - (secondsToMicros(formatStartTime) ?? 0n);
   return micros === 0n ? null : microsToSeconds(micros);
+}
+
+// Single shared MKV -> MP4 promotion arg builder used by outputMux.js and
+// optional pipeline preparation.
+function buildMkvToMp4PromotionArgs({
+  inputFile,
+  retainedStreams,
+  formatStartTime = null,
+  cp1252Subtitles = [],
+  extraInputs = [],
+  extraInputCount = 0,
+  buildMaps,
+  codecArgs = [],
+  afterSubtitleArgs = [],
+  outputStreams = retainedStreams,
+  outputContainer = "mp4",
+  chapterCarrierStreams = retainedStreams,
+}) {
+  const shift = coarseAudioStartShift(retainedStreams, formatStartTime);
+  const inputs = shiftedInputs(["-i", inputFile], shift);
+  if (extraInputs.length > 0) inputs.push(...extraInputs);
+  const retainedVideos = retainedStreams.filter((stream) => (stream.codec_type || stream.type) === "video");
+  const retainedSubtitles = retainedStreams.filter((stream) => (stream.codec_type || stream.type) === "subtitle");
+  const inBand = new Set(retainedVideos.filter((stream) => stream.codec_name === "hevc" && stream.extradata_size === 23));
+  // nofillin prevents guessed HEVC DTS, but also suppresses audio DTS and
+  // collapses copied audio timestamps. Isolate that demuxer to in-band video.
+  let nextInputIndex = 1 + extraInputCount;
+  let inBandInputIndex = null;
+  if (inBand.size > 0) {
+    inBandInputIndex = nextInputIndex;
+    nextInputIndex += 1;
+    inputs.push("-fflags", "+nofillin", ...shiftedInputs(["-i", inputFile], unfilledInputShift(shift, formatStartTime)));
+  }
+  const cp1252Requested = new Set(Array.isArray(cp1252Subtitles) ? cp1252Subtitles : []);
+  const cp1252 = new Set(retainedSubtitles.filter((stream) => isEmbeddedTextSubtitle(stream) && cp1252Requested.has(stream.index)));
+  let cp1252InputIndex = null;
+  if (cp1252.size > 0) {
+    cp1252InputIndex = nextInputIndex;
+    nextInputIndex += 1;
+    inputs.push("-sub_charenc", LEGACY_SUBTITLE_CHARENC, ...shiftedInputs(["-i", inputFile], shift));
+  }
+  const sourceInputFor = (stream) => (inBand.has(stream) ? inBandInputIndex : (cp1252.has(stream) ? cp1252InputIndex : 0));
+  const outputs = buildMaps({ inBand, inBandInputIndex, cp1252, cp1252InputIndex, sourceInputFor });
+  pushChapterCarrierExclusions(outputs, outputContainer, chapterCarrierStreams);
+  if (codecArgs.length > 0) outputs.push(...codecArgs);
+  retainedVideos.forEach((stream, videoOrdinal) => {
+    pushPlexMp4VideoTagArgs(outputs, videoOrdinal, stream.codec_name);
+    // A header-only hvcC has no parameter arrays. Feed the in-band sets
+    // to movenc in Annex B form so it can build hvc1 from the first packet.
+    if (inBand.has(stream)) {
+      outputs.push(`-bsf:v:${videoOrdinal}`, "hevc_mp4toannexb");
+    }
+  });
+  pushMp4ConvertibleSubtitleArgs(outputs, retainedSubtitles);
+  if (afterSubtitleArgs.length > 0) outputs.push(...afterSubtitleArgs);
+  pushCanonicalMp4StreamLanguageArgs(outputs, outputStreams);
+  pushMp4MetadataTagsArgs(outputs, outputContainer);
+  const videoScale = sourceVideoTimescale(retainedVideos);
+  if (videoScale) outputs.push("-video_track_timescale", videoScale);
+  return {
+    shift,
+    inputs,
+    outputs,
+    inBand,
+    inBandInputIndex,
+    cp1252,
+    cp1252InputIndex,
+    retainedVideos,
+    retainedSubtitles,
+    videoScale,
+  };
 }
 
 function exactMovieTimescale(denominators) {
@@ -431,6 +503,7 @@ module.exports = {
   privateAacMovieArgs,
   buildCopyOriginalAudioSpecs,
   buildFinalAudioSpecs,
+  buildMkvToMp4PromotionArgs,
   directMuxInputFormatForPlan,
   directNormalizedSpec,
   encodedDirectNormalizedSpec,

@@ -6,7 +6,6 @@ const { recoverInput } = require("./pipelineInputRecovery");
 const { bindPreparationMap } = require("./pipeline/pipelinePreparationMap");
 const { bindSubtitleExtractions } = require("./pipelineSubtitleEvidence");
 const {
-  LEGACY_SUBTITLE_CHARENC,
   detectCp1252SubtitleStreams,
   subtitleCues,
   visibleCues,
@@ -14,21 +13,13 @@ const {
 const { mediaTools } = require("./media/evidence/mediaTools");
 const {
   MP4_CONVERTIBLE_SUBTITLE_CODECS,
+  buildMkvToMp4PromotionArgs,
   canPromoteMkvToMp4,
   isEmbeddedTextSubtitle,
   pushChapterCarrierExclusions,
-  pushMp4ConvertibleSubtitleArgs,
   pushMp4MetadataTagsArgs,
 } = require("./output/outputAudioSpecs");
 const { isRegeneratedChapterCarrier } = require("./audio/audioChannelHelpers");
-const {
-  coarseAudioStartShift,
-  pushCanonicalMp4StreamLanguageArgs,
-  pushPlexMp4VideoTagArgs,
-  shiftedInputs,
-  sourceVideoTimescale,
-  unfilledInputShift,
-} = require("./mp4ContainerPolicy");
 
 function isDescriptive(stream, includeSdh) {
   const title = String(stream.tags?.title || "").toLowerCase();
@@ -111,50 +102,32 @@ function planPreparation(file, original, settings, exists = fs.existsSync, cp125
   const remuxRequired = removed.length > 0;
   const promoteMp4 = remuxRequired && canPromoteMkvToMp4(file.container, retained);
   const container = promoteMp4 ? "mp4" : file.container;
-  const formatStart = file.ffProbeData?.format?.start_time;
-  const shift = promoteMp4 ? coarseAudioStartShift(retained, formatStart) : null;
-  const inputs = shiftedInputs(["-i", file._id], shift);
-  const inBand = new Set(promoteMp4 ? retained.filter(stream => stream.codec_type === "video"
-    && stream.codec_name === "hevc" && stream.extradata_size === 23) : []);
-  // nofillin prevents guessed HEVC DTS, but also suppresses audio DTS and
-  // collapses copied audio timestamps. Isolate that demuxer to in-band video.
-  let nextInputIndex = 1;
-  let inBandInputIndex = null;
-  if (inBand.size) {
-    inBandInputIndex = nextInputIndex;
-    nextInputIndex += 1;
-    inputs.push("-fflags", "+nofillin", ...shiftedInputs(["-i", file._id], unfilledInputShift(shift, formatStart)));
-  }
-  const cp1252Requested = new Set(Array.isArray(cp1252Subtitles) ? cp1252Subtitles : []);
-  const cp1252 = new Set(promoteMp4 ? retained.filter(stream => isEmbeddedTextSubtitle(stream) && cp1252Requested.has(stream.index)) : []);
-  let cp1252InputIndex = null;
-  if (cp1252.size) {
-    cp1252InputIndex = nextInputIndex;
-    inputs.push("-sub_charenc", LEGACY_SUBTITLE_CHARENC, ...shiftedInputs(["-i", file._id], shift));
-  }
-  const maps = (inBand.size || cp1252.size)
-    ? retained.flatMap(stream => ["-map", `${inBand.has(stream) ? inBandInputIndex : (cp1252.has(stream) ? cp1252InputIndex : 0)}:${stream.index}`])
-    : ["-map", "0", ...removed.flatMap((s) => ["-map", `-0:${s.index}`])];
-  const outputs = [...maps, "-map_metadata", "0", "-map_chapters", "0", "-c", "copy"];
-  pushChapterCarrierExclusions(outputs, container, streams);
+  let inputs;
+  let outputs;
   if (promoteMp4) {
-    let videoOrdinal = 0;
-    for (const stream of retained) {
-      if (stream.codec_type !== "video") continue;
-      pushPlexMp4VideoTagArgs(outputs, videoOrdinal, stream.codec_name);
-      // A header-only hvcC has no parameter arrays. Feed the in-band sets
-      // to movenc in Annex B form so it can build hvc1 from the first packet.
-      if (inBand.has(stream)) {
-        outputs.push(`-bsf:v:${videoOrdinal}`, "hevc_mp4toannexb");
-      }
-      videoOrdinal += 1;
-    }
-    pushMp4ConvertibleSubtitleArgs(outputs, retained);
-    const videoScale = sourceVideoTimescale(retained);
-    if (videoScale) outputs.push("-video_track_timescale", videoScale);
-    pushCanonicalMp4StreamLanguageArgs(outputs, retained);
+    ({ inputs, outputs } = buildMkvToMp4PromotionArgs({
+      inputFile: file._id,
+      retainedStreams: retained,
+      formatStartTime: file.ffProbeData?.format?.start_time,
+      cp1252Subtitles,
+      codecArgs: ["-c", "copy"],
+      outputStreams: retained,
+      outputContainer: container,
+      chapterCarrierStreams: streams,
+      buildMaps: ({ inBand, cp1252, sourceInputFor }) => [
+        ...((inBand.size || cp1252.size)
+          ? retained.flatMap((stream) => ["-map", `${sourceInputFor(stream)}:${stream.index}`])
+          : ["-map", "0", ...removed.flatMap((s) => ["-map", `-0:${s.index}`])]),
+        "-map_metadata", "0",
+        "-map_chapters", "0",
+      ],
+    }));
+  } else {
+    inputs = ["-i", file._id];
+    outputs = ["-map", "0", ...removed.flatMap((s) => ["-map", `-0:${s.index}`]), "-map_metadata", "0", "-map_chapters", "0", "-c", "copy"];
+    pushChapterCarrierExclusions(outputs, container, streams);
+    pushMp4MetadataTagsArgs(outputs, container);
   }
-  pushMp4MetadataTagsArgs(outputs, container);
   const extractions = [...targets].filter(([target]) => !exists(target));
   return { changed: remuxRequired || extractions.length > 0, remuxRequired, container,
     inputs, outputs,

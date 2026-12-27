@@ -9,31 +9,22 @@ const {
   privateAacMovieArgs,
   buildCopyOriginalAudioSpecs,
   buildFinalAudioSpecs,
+  buildMkvToMp4PromotionArgs,
   coarseAudioStartShift,
   directMuxInputFormatForPlan,
   directNormalizedSpec,
   encodedDirectNormalizedSpec,
-  isEmbeddedTextSubtitle,
   isMovieContainer,
   pushAacEncodeArgs,
   pushBasePackageMaps,
-  pushCanonicalMp4StreamLanguageArgs,
-  pushChapterCarrierExclusions,
   pushContainerCopyCodecs,
   pushMp4CleanSubtitleArgs,
-  pushMp4ConvertibleSubtitleArgs,
   pushMp4MetadataTagsArgs,
-  pushPlexMp4VideoTagArgs,
   pushPreservedVideoTimescaleArgs,
   pushOutputAudioCodecs,
   pushOutputAudioMetadata,
-  shiftedInputs,
   sourceAudioSpec,
-  sourceVideoTimescale,
-  unfilledInputShift,
 } = require("./outputAudioSpecs");
-
-const LEGACY_SUBTITLE_CHARENC = "CP1252";
 
 function buildCopyOriginalCommand({
   ffmpegPath,
@@ -77,67 +68,27 @@ function buildPromotedFinalMuxCommand({
   chapterMetaPath = null,
   tmpOutputFilePath,
 }) {
+  if (preserveInputTimestamps && inputFormatStartTime !== null && inputFormatStartTime !== undefined) {
+    const rawStart = String(inputFormatStartTime).trim();
+    if (rawStart && !/^[+-]?0+(?:\.0+)?$/.test(rawStart)) {
+      throw new Error("Cannot combine preserveInputTimestamps (-copyts) with non-zero inputFormatStartTime during MKV to MP4 promotion");
+    }
+  }
   const shift = coarseAudioStartShift(inputStreams, inputFormatStartTime);
   const muxPrefix = [ffmpegPath, "-hide_banner", "-nostats", "-nostdin", "-progress", "pipe:2", "-y"];
   if (preserveInputTimestamps) muxPrefix.push("-copyts");
-  let inputArgs = shiftedInputs(["-i", inputFile], shift);
-  let nextInputIndex = 1;
+  const extraInputs = [];
+  let extraInputCount = 0;
   for (const spec of resolvedAudioSpecs) {
     if (spec.kind !== "normalizedFile") continue;
     const offset = normalizedInputOffsets?.get?.(spec.plan.normalizedAudio) || shift;
-    if (offset) inputArgs.push("-itsoffset", String(offset));
-    inputArgs.push("-i", spec.plan.normalizedAudio);
-    nextInputIndex += 1;
+    if (offset) extraInputs.push("-itsoffset", String(offset));
+    extraInputs.push("-i", spec.plan.normalizedAudio);
+    extraInputCount += 1;
   }
   const retainedVideos = inputStreams.filter((stream) => (stream.codec_type || stream.type) === "video");
   const retainedSubtitles = inputStreams.filter((stream) => (stream.codec_type || stream.type) === "subtitle");
   const retainedOthers = inputStreams.filter((stream) => !["video", "audio", "subtitle"].includes(stream.codec_type || stream.type));
-  const inBand = new Set(retainedVideos.filter((stream) => stream.codec_name === "hevc" && stream.extradata_size === 23));
-  let inBandInputIndex = null;
-  if (inBand.size > 0) {
-    inBandInputIndex = nextInputIndex;
-    nextInputIndex += 1;
-    inputArgs.push("-fflags", "+nofillin", ...shiftedInputs(["-i", inputFile], unfilledInputShift(shift, inputFormatStartTime)));
-  }
-  const cp1252Requested = new Set(Array.isArray(cp1252Subtitles) ? cp1252Subtitles : []);
-  const cp1252 = new Set(retainedSubtitles.filter((stream) => isEmbeddedTextSubtitle(stream) && cp1252Requested.has(stream.index)));
-  let cp1252InputIndex = null;
-  if (cp1252.size > 0) {
-    cp1252InputIndex = nextInputIndex;
-    nextInputIndex += 1;
-    inputArgs.push("-sub_charenc", LEGACY_SUBTITLE_CHARENC, ...shiftedInputs(["-i", inputFile], shift));
-  }
-  let outputArgs = [];
-  retainedVideos.forEach((stream, vIdx) => {
-    const srcIdx = inBand.has(stream) ? inBandInputIndex : 0;
-    const selector = Number.isInteger(stream.index) && stream.index >= 0 ? `${srcIdx}:${stream.index}` : `${srcIdx}:v:${vIdx}`;
-    outputArgs.push("-map", selector);
-  });
-  resolvedAudioSpecs.forEach((spec) => outputArgs.push("-map", spec.mapArg));
-  retainedSubtitles.forEach((stream, sIdx) => {
-    const srcIdx = cp1252.has(stream) ? cp1252InputIndex : 0;
-    const selector = Number.isInteger(stream.index) && stream.index >= 0 ? `${srcIdx}:${stream.index}` : `${srcIdx}:s:${sIdx}`;
-    outputArgs.push("-map", selector);
-  });
-  retainedOthers.forEach((stream) => {
-    if (Number.isInteger(stream.index) && stream.index >= 0) outputArgs.push("-map", `0:${stream.index}`);
-  });
-  outputArgs.push("-map_chapters", "0", "-map_metadata", "0");
-  if (chapterMetaPath) {
-    ({ inputs: inputArgs, outputs: outputArgs } = wireMp4ChapterMetadataInput(inputArgs, outputArgs, chapterMetaPath));
-  }
-  pushChapterCarrierExclusions(outputArgs, effectiveOutputContainer, inputStreams);
-  pushContainerCopyCodecs(outputArgs);
-  retainedVideos.forEach((stream, videoOrdinal) => {
-    pushPlexMp4VideoTagArgs(outputArgs, videoOrdinal, stream.codec_name);
-    if (inBand.has(stream)) {
-      outputArgs.push(`-bsf:v:${videoOrdinal}`, "hevc_mp4toannexb");
-    }
-  });
-  pushMp4ConvertibleSubtitleArgs(outputArgs, retainedSubtitles);
-  pushMp4CleanSubtitleArgs(outputArgs, effectiveOutputContainer, retainedSubtitles);
-  pushOutputAudioCodecs(outputArgs, resolvedAudioSpecs, { audioBitrate, container });
-  pushOutputAudioMetadata(outputArgs, resolvedAudioSpecs, inputStreams, effectiveOutputContainer);
   const originalAudio = inputStreams.filter((stream) => (stream.codec_type || stream.type) === "audio");
   const outputStreams = [
     ...retainedVideos,
@@ -151,10 +102,47 @@ function buildPromotedFinalMuxCommand({
     ...retainedSubtitles,
     ...retainedOthers,
   ];
-  pushCanonicalMp4StreamLanguageArgs(outputArgs, outputStreams);
-  pushMp4MetadataTagsArgs(outputArgs, effectiveOutputContainer);
-  const videoScale = sourceVideoTimescale(retainedVideos);
-  if (videoScale) outputArgs.push("-video_track_timescale", videoScale);
+  const codecArgs = [];
+  pushContainerCopyCodecs(codecArgs);
+  const afterSubtitleArgs = [];
+  pushMp4CleanSubtitleArgs(afterSubtitleArgs, effectiveOutputContainer, retainedSubtitles);
+  pushOutputAudioCodecs(afterSubtitleArgs, resolvedAudioSpecs, { audioBitrate, container });
+  pushOutputAudioMetadata(afterSubtitleArgs, resolvedAudioSpecs, inputStreams, effectiveOutputContainer);
+  let { inputs: inputArgs, outputs: outputArgs } = buildMkvToMp4PromotionArgs({
+    inputFile,
+    retainedStreams: inputStreams,
+    formatStartTime: inputFormatStartTime,
+    cp1252Subtitles,
+    extraInputs,
+    extraInputCount,
+    codecArgs,
+    afterSubtitleArgs,
+    outputStreams,
+    outputContainer: effectiveOutputContainer,
+    chapterCarrierStreams: inputStreams,
+    buildMaps: ({ inBand, inBandInputIndex, cp1252, cp1252InputIndex }) => {
+      const maps = [];
+      retainedVideos.forEach((stream, vIdx) => {
+        const srcIdx = inBand.has(stream) ? inBandInputIndex : 0;
+        const selector = Number.isInteger(stream.index) && stream.index >= 0 ? `${srcIdx}:${stream.index}` : `${srcIdx}:v:${vIdx}`;
+        maps.push("-map", selector);
+      });
+      resolvedAudioSpecs.forEach((spec) => maps.push("-map", spec.mapArg));
+      retainedSubtitles.forEach((stream, sIdx) => {
+        const srcIdx = cp1252.has(stream) ? cp1252InputIndex : 0;
+        const selector = Number.isInteger(stream.index) && stream.index >= 0 ? `${srcIdx}:${stream.index}` : `${srcIdx}:s:${sIdx}`;
+        maps.push("-map", selector);
+      });
+      retainedOthers.forEach((stream) => {
+        if (Number.isInteger(stream.index) && stream.index >= 0) maps.push("-map", `0:${stream.index}`);
+      });
+      maps.push("-map_chapters", "0", "-map_metadata", "0");
+      return maps;
+    },
+  });
+  if (chapterMetaPath) {
+    ({ inputs: inputArgs, outputs: outputArgs } = wireMp4ChapterMetadataInput(inputArgs, outputArgs, chapterMetaPath));
+  }
   if (movieTimescale !== null) outputArgs.push("-movie_timescale", String(exactMovieTimescale([movieTimescale])));
   outputArgs.push(tmpOutputFilePath);
   return renderShellCommand([...muxPrefix, ...inputArgs, ...outputArgs]);
