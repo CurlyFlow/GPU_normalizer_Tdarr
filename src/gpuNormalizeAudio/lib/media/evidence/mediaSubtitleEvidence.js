@@ -6,10 +6,19 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { repeatRead } = require("../../ownedProcessLifetime");
+const { unexpectedMediaDiagnostics } = require("./mediaSourceProbe");
 
 const TEXT_SUBTITLE_CODECS = new Set(["mov_text", "subrip", "ass", "ssa", "webvtt"]);
 const LEGACY_SUBTITLE_CHARENC = "CP1252";
 const INVALID_SUBTITLE_UTF8 = /Invalid UTF-8 in decoded subtitles text/i;
+const BENIGN_SUBTITLE_CHARENC_DIAGNOSTIC = /^\[[^\]]+ @ 0x[0-9a-f]+\] Character encoding is only supported with subtitles codecs$/;
+
+function unexpectedSubtitleDiagnostics(stderr) {
+  return unexpectedMediaDiagnostics(stderr)
+    .split("\n")
+    .filter((line) => line && !BENIGN_SUBTITLE_CHARENC_DIAGNOSTIC.test(line))
+    .join("\n");
+}
 
 function isInvalidSubtitleUtf8(stderr) {
   return INVALID_SUBTITLE_UTF8.test(String(stderr || ""));
@@ -45,10 +54,10 @@ function runSubtitleSrt(file, selector, ffmpeg, codec, inputPrefix = []) {
 
 function decodeSubtitleSrt(file, selector, ffmpeg, { codec = "text", label = "Subtitle text could not be decoded" } = {}) {
   const utf8 = runSubtitleSrt(file, selector, ffmpeg, codec);
-  if (!utf8.error && utf8.status === 0 && !utf8.stderr.trim()) return { text: utf8.stdout, encoding: "utf8" };
+  if (!utf8.error && utf8.status === 0 && !unexpectedSubtitleDiagnostics(utf8.stderr)) return { text: utf8.stdout, encoding: "utf8" };
   if (!utf8.error && isInvalidSubtitleUtf8(utf8.stderr)) {
-    const legacy = runSubtitleSrt(file, selector, ffmpeg, codec, ["-sub_charenc", LEGACY_SUBTITLE_CHARENC]);
-    if (!legacy.error && legacy.status === 0 && !legacy.stderr.trim()) {
+    const legacy = runSubtitleSrt(file, selector, ffmpeg, codec, ["-sub_charenc:s", LEGACY_SUBTITLE_CHARENC]);
+    if (!legacy.error && legacy.status === 0 && !unexpectedSubtitleDiagnostics(legacy.stderr)) {
       return { text: legacy.stdout, encoding: LEGACY_SUBTITLE_CHARENC };
     }
     throw subtitleDecodeError(label, legacy);
@@ -65,7 +74,7 @@ function detectCp1252SubtitleStreams(file, streamIndices, ffmpeg) {
       const args = ["-hide_banner", "-v", "error", "-nostdin", "-xerror", "-copyts", "-i", file];
       unique.forEach((index, pos) => args.push("-map", `0:${index}`, "-c:s", "text", "-f", "srt", path.join(dir, `s${pos}.srt`)));
       const batch = repeatRead(() => spawnSync(ffmpeg, args, { encoding: "utf8", timeout: 180000, maxBuffer: 8 * 1024 * 1024 }));
-      if (batch.error || (batch.status === 0 && !batch.stderr.trim()) || !isInvalidSubtitleUtf8(batch.stderr)) return [];
+      if (batch.error || (batch.status === 0 && !unexpectedSubtitleDiagnostics(batch.stderr)) || !isInvalidSubtitleUtf8(batch.stderr)) return [];
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -104,7 +113,7 @@ function prewarmCanonicalSubtitles(file, selectors, tools, cache = new Map()) {
       return { selector, out };
     });
     const run = repeatRead(() => spawnSync(tools.ffmpeg, args, { encoding: "utf8", timeout: 180000, maxBuffer: 8 * 1024 * 1024 }));
-    if (!run.error && run.status === 0 && !run.stderr.trim()) {
+    if (!run.error && run.status === 0 && !unexpectedSubtitleDiagnostics(run.stderr)) {
       for (const { selector, out } of outputs) {
         if (fs.existsSync(out)) cache.set(`${file}\0${selector}`, fs.readFileSync(out, "utf8"));
       }
