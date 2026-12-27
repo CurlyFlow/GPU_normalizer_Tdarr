@@ -59,6 +59,18 @@ function sameTimeWithin(before, after, offset, toleranceNum, toleranceDen) {
   return absDiff * toleranceDen <= toleranceNum * denom;
 }
 
+function formatRationalSeconds(value) {
+  const num = BigInt(value.numerator);
+  const den = BigInt(value.denominator);
+  if (den <= 0n) return `${num}/${den}`;
+  const sign = num < 0n ? "-" : "";
+  const abs = num < 0n ? -num : num;
+  const whole = abs / den;
+  const scaled = ((abs % den) * 1000000n + den / 2n) / den;
+  if (scaled >= 1000000n) return `${sign}${whole + 1n}.000000`;
+  return `${sign}${whole}.${String(scaled).padStart(6, "0")}`;
+}
+
 function verifyMetadataCarriers(before, after, offset, options = {}) {
   // Only muxer-owned provenance/brand fields may regenerate. All custom global tags
   // remain mandatory (preserved in MP4 via -movflags +use_metadata_tags).
@@ -126,7 +138,14 @@ function verifyMetadataCarriers(before, after, offset, options = {}) {
       }
       // Allow 1ms chapter tick rounding across Matroska (TimestampScale) and MP4 (movenc) remuxes.
       const matches = zeroOriginStart || bridgedGapEnd || sameTimeWithin(beforeTime, afterTime, offset, 1n, 1000n);
-      if (!matches) throw Error(`Chapter presentation boundary changed (chapter ${index} ${key})`);
+      if (!matches) {
+        throw Error(
+          `Chapter presentation boundary changed (chapter ${index} ${key}: `
+          + `before=${formatRationalSeconds(beforeTime)}s (${beforeTime.numerator}/${beforeTime.denominator}) `
+          + `after=${formatRationalSeconds(afterTime)}s (${afterTime.numerator}/${afterTime.denominator}) `
+          + `offset=${formatRationalSeconds(offset)}s (${offset.numerator}/${offset.denominator}))`,
+        );
+      }
     }
   });
   return { status: "pass", chapters: source.length, globalTags: Object.keys(expectedGlobal) };

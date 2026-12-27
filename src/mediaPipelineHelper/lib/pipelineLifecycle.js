@@ -2,7 +2,7 @@
 
 const { initializePluginInputs } = require("./plugin/pluginBootstrap");
 const { createMediaRuntime } = require("./pipelineMediaRuntime");
-const { prepareMedia } = require("./pipelinePreparation");
+const { prepareMedia, rollbackCreatedSubtitles } = require("./pipelinePreparation");
 const { processVideo } = require("./pipelineVideo");
 const { publishPackage } = require("./pipelinePublication");
 const { notifyPublishedPackage, isOrdinaryHandoffOutcome } = require("./pipelineImport");
@@ -84,6 +84,7 @@ async function preparePipeline(args, context, dependencies = {}) {
   delete working.variables.mediaPipelinePreparationEvidence;
   delete working.variables.mediaPipelinePreparationIntent;
   delete working.variables.mediaPipelinePreparationPlan;
+  delete working.variables.mediaPipelineCreatedSubtitleTargets;
   delete working.variables.mediaPipelineConcurrency;
   delete working.variables.mediaPipelineCpuValueAudit;
   delete working.variables.gpuNormalizeAudioClock;
@@ -148,13 +149,22 @@ async function preparePipeline(args, context, dependencies = {}) {
   try {
     prepared = await runPhase("cpu", () => prepareMedia(working, settings, runtime));
   } catch (error) {
+    rollbackCreatedSubtitles(working.variables.mediaPipelineCreatedSubtitleTargets);
+    delete working.variables.mediaPipelineCreatedSubtitleTargets;
     if (error.code !== "UNRECOVERABLE_MEDIA_INPUT") throw error;
     working.variables = rejectInput(working, "unreadableMedia").variables;
     working.variables.gpuNormalizeAudioRejection.evidence = error.evidence;
     return await finishRejection(phase);
   }
   working.inputFileObj = prepared;
-  await runPhase("cpu", () => runtime.verifyPreparation(working, settings));
+  try {
+    await runPhase("cpu", () => runtime.verifyPreparation(working, settings));
+  } catch (error) {
+    rollbackCreatedSubtitles(working.variables.mediaPipelineCreatedSubtitleTargets);
+    delete working.variables.mediaPipelineCreatedSubtitleTargets;
+    throw error;
+  }
+  delete working.variables.mediaPipelineCreatedSubtitleTargets;
   working.variables = {
     ...working.variables,
     mediaPipelineConcurrency: inheritedConcurrency,

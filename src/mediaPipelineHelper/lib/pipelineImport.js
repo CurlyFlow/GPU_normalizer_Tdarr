@@ -13,6 +13,35 @@ function isOrdinaryHandoffOutcome(result) {
     || (result?.recoveryRequired === false && ORDINARY_HANDOFF_STATUSES.has(result?.status));
 }
 
+function sanitizeImportDetail(raw, credentialValues) {
+  let text = String(raw || "");
+  for (const credential of credentialValues) {
+    if (typeof credential === "string" && credential.length >= 4) text = text.split(credential).join("[redacted]");
+  }
+  return text
+    .replace(/https?:\/\/[^\s"'<>]+/gi, "[redacted-url]")
+    .replace(/\b[a-f0-9]{16,}\b/gi, "[redacted-token]")
+    .replace(/((?:api[_-]?key|token|password|authorization)\s*[:=]\s*)[^\s,;]+/gi, "$1[redacted]")
+    .replace(/(?:^|[\s:(])\/(?:[^\s"',;)]+\/)+[^\s"',;)]*/g, (match) => match.startsWith("/") ? "[redacted-path]" : `${match[0]}[redacted-path]`)
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function formatImportErrorDetail(error, credentialValues) {
+  if (typeof error?.diagnosticDetail === "string"
+      && /^arr_recover:[A-Za-z0-9_.:/-]{1,108}$/.test(error.diagnosticDetail)) {
+    return error.diagnosticDetail.slice(0, 120);
+  }
+  const parts = [];
+  const status = error?.response?.status;
+  if (Number.isInteger(status) && status >= 100 && status <= 599) parts.push(`http:${status}`);
+  if (typeof error?.code === "string" && /^[A-Z0-9_]{2,32}$/.test(error.code)) parts.push(`code:${error.code}`);
+  const message = sanitizeImportDetail(error?.message, credentialValues);
+  if (message && !parts.includes(message)) parts.push(message);
+  return parts.join(" ").slice(0, 120).trim();
+}
+
 function entityId(value) {
   if (typeof value !== "number" && (typeof value !== "string" || !/^[1-9]\d*$/.test(value))) return -1;
   const id = Number(value);
@@ -96,11 +125,15 @@ async function notifyPublishedPackage(args) {
       return { outputFileObj: args.inputFileObj, outputNumber: handoffOk ? 1 : 2, variables: args.variables };
     }
     return { outputFileObj: args.inputFileObj, outputNumber: notified ? 1 : 2, variables: args.variables };
-  } catch {
+  } catch (error) {
+    const errorDetail = formatImportErrorDetail(error, [args.inputs.arr_api_key]);
     args.variables = { ...args.variables, gpuNormalizeAudioImport: {
       state: "importPending", imported: false, pendingReason: "notificationFailed", retryScope: "handoff",
+      ...(errorDetail ? { errorDetail } : {}),
     } };
-    args.jobLog("Package published; Arr handoff remains pending. Retry the handoff from publication evidence.");
+    args.jobLog(errorDetail
+      ? `Package published; Arr handoff remains pending (${errorDetail}). Retry the handoff from publication evidence.`
+      : "Package published; Arr handoff remains pending. Retry the handoff from publication evidence.");
     return { outputFileObj: args.inputFileObj, outputNumber: 2, variables: args.variables };
   }
 }

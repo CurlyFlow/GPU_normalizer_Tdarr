@@ -187,7 +187,7 @@ function buildMkvToMp4PromotionArgs({
   if (cp1252.size > 0) {
     cp1252InputIndex = nextInputIndex;
     nextInputIndex += 1;
-    inputs.push("-sub_charenc", LEGACY_SUBTITLE_CHARENC, ...shiftedInputs(["-i", inputFile], shift));
+    inputs.push("-sub_charenc:s", LEGACY_SUBTITLE_CHARENC, ...shiftedInputs(["-i", inputFile], shift));
   }
   const sourceInputFor = (stream) => (inBand.has(stream) ? inBandInputIndex : (cp1252.has(stream) ? cp1252InputIndex : 0));
   const outputs = buildMaps({ inBand, inBandInputIndex, cp1252, cp1252InputIndex, sourceInputFor });

@@ -136,55 +136,79 @@ function planPreparation(file, original, settings, exists = fs.existsSync, cp125
     extraOutputs: extractions.flatMap(([target, index]) => ["-map", `0:${index}`, "-c:s", "srt", target]) };
 }
 
+function rollbackCreatedSubtitles(targets) {
+  if (!Array.isArray(targets)) return;
+  for (const target of targets) {
+    if (typeof target !== "string" || !target) continue;
+    try { fs.unlinkSync(target); } catch { /* Best-effort rollback; preserve original failure. */ }
+  }
+}
+
 async function prepareMedia(args, settings, runtime) {
   delete args.variables.mediaPipelinePreparation;
   delete args.variables.mediaPipelinePreparationEvidence;
   delete args.variables.mediaPipelinePreparationPlan;
   delete args.variables.mediaPipelinePreparationIntent;
+  delete args.variables.mediaPipelineCreatedSubtitleTargets;
   args.inputFileObj = await recoverInput(args, runtime);
   const source = args.inputFileObj;
   const extraction = planPreparation(source, args.originalLibraryFile._id, settings);
+  const createdSubtitleTargets = [];
   let extractionFailed = false;
   for (let offset = 0; offset < extraction.extraOutputs.length; offset += 5) {
+    const target = extraction.extraOutputs[offset + 4];
     try {
-      await runtime.extractSubtitle(args, extraction.extraOutputs[offset + 1], extraction.extraOutputs[offset + 4]);
+      await runtime.extractSubtitle(args, extraction.extraOutputs[offset + 1], target);
+      createdSubtitleTargets.push(target);
     } catch (error) {
-      if (error.code === "PIPELINE_CANCELLED") throw error;
+      if (error.code === "PIPELINE_CANCELLED") {
+        rollbackCreatedSubtitles(createdSubtitleTargets);
+        throw error;
+      }
       extractionFailed = true;
     }
   }
-  if (extractionFailed) {
-    args.inputFileObj = await runtime.probe(args.inputFileObj._id, args.inputFileObj);
-    args.variables = { ...args.variables, gpuNormalizeAudioWarnings: [
-      ...(args.variables.gpuNormalizeAudioWarnings || []), "subtitleExtractionFailed",
-    ] };
-    args.jobLog("Optional subtitle extraction failed; permitted embedded subtitles retained for final processing.");
+  if (createdSubtitleTargets.length) {
+    args.variables.mediaPipelineCreatedSubtitleTargets = createdSubtitleTargets;
   }
-  // Companions now exist; the stream selection reads them like every later planner.
-  const basePlan = planPreparation(source, args.originalLibraryFile._id, settings);
-  const promoteTextSubs = (basePlan.remuxRequired && basePlan.container === "mp4"
-    && String(source.container || "").toLowerCase() === "mkv")
-    ? source.ffProbeData.streams.filter(stream => basePlan.retainedStreamIndices.includes(stream.index) && isEmbeddedTextSubtitle(stream))
-    : [];
-  const cp1252Subtitles = promoteTextSubs.length
-    ? detectCp1252SubtitleStreams(source._id, promoteTextSubs.map(stream => stream.index), mediaTools(args).ffmpeg)
-    : [];
-  const plan = cp1252Subtitles.length
-    ? planPreparation(source, args.originalLibraryFile._id, settings, undefined, cp1252Subtitles)
-    : basePlan;
-  const subtitles = bindSubtitleExtractions(plan.subtitleTargets, extractionFailed);
-  const prepared = plan.remuxRequired ? await runtime.execute(args, {
-    label: "Preparing selected streams and subtitle companions", container: plan.container,
-    inputs: plan.inputs, outputs: plan.outputs, carrierSource: source._id }) : args.inputFileObj;
-  args.variables.mediaPipelinePreparation = bindPreparationMap(source, prepared,
-    plan.retainedStreamIndices, args.originalLibraryFile._id);
-  args.variables.mediaPipelinePreparationPlan = {
-    sourceId: source._id,
-    extractionFailed,
-    subtitles,
-    ...(cp1252Subtitles.length ? { cp1252Subtitles } : {}),
-  };
-  return prepared;
+  try {
+    if (extractionFailed) {
+      args.inputFileObj = await runtime.probe(args.inputFileObj._id, args.inputFileObj);
+      args.variables = { ...args.variables, gpuNormalizeAudioWarnings: [
+        ...(args.variables.gpuNormalizeAudioWarnings || []), "subtitleExtractionFailed",
+      ] };
+      args.jobLog("Optional subtitle extraction failed; permitted embedded subtitles retained for final processing.");
+    }
+    // Companions now exist; the stream selection reads them like every later planner.
+    const basePlan = planPreparation(source, args.originalLibraryFile._id, settings);
+    const promoteTextSubs = (basePlan.remuxRequired && basePlan.container === "mp4"
+      && String(source.container || "").toLowerCase() === "mkv")
+      ? source.ffProbeData.streams.filter(stream => basePlan.retainedStreamIndices.includes(stream.index) && isEmbeddedTextSubtitle(stream))
+      : [];
+    const cp1252Subtitles = promoteTextSubs.length
+      ? detectCp1252SubtitleStreams(source._id, promoteTextSubs.map(stream => stream.index), mediaTools(args).ffmpeg)
+      : [];
+    const plan = cp1252Subtitles.length
+      ? planPreparation(source, args.originalLibraryFile._id, settings, undefined, cp1252Subtitles)
+      : basePlan;
+    const subtitles = bindSubtitleExtractions(plan.subtitleTargets, extractionFailed);
+    const prepared = plan.remuxRequired ? await runtime.execute(args, {
+      label: "Preparing selected streams and subtitle companions", container: plan.container,
+      inputs: plan.inputs, outputs: plan.outputs, carrierSource: source._id }) : args.inputFileObj;
+    args.variables.mediaPipelinePreparation = bindPreparationMap(source, prepared,
+      plan.retainedStreamIndices, args.originalLibraryFile._id);
+    args.variables.mediaPipelinePreparationPlan = {
+      sourceId: source._id,
+      extractionFailed,
+      subtitles,
+      ...(cp1252Subtitles.length ? { cp1252Subtitles } : {}),
+    };
+    return prepared;
+  } catch (error) {
+    rollbackCreatedSubtitles(createdSubtitleTargets);
+    delete args.variables.mediaPipelineCreatedSubtitleTargets;
+    throw error;
+  }
 }
 
-module.exports = { isValidCp1252SubtitleList, planPreparation, prepareMedia };
+module.exports = { isValidCp1252SubtitleList, planPreparation, prepareMedia, rollbackCreatedSubtitles };

@@ -282,7 +282,7 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
       const run = (inputPrefix = []) => runFfmpeg(args, "Subtitle extraction", ffmpeg, temporary,
         ["-nostdin", "-n", "-copyts", ...inputPrefix, "-i", args.inputFileObj._id, "-map", stream, "-c:s", "srt", temporary]);
       const retryCp1252 = async () => {
-        const stderr = await run(["-sub_charenc", LEGACY_SUBTITLE_CHARENC]);
+        const stderr = await run(["-sub_charenc:s", LEGACY_SUBTITLE_CHARENC]);
         if (isInvalidSubtitleUtf8(stderr)) {
           throw withDiagnostic(new Error("Subtitle extraction failed (invalid UTF-8 after CP1252 fallback); original package retained"), stderr);
         }
