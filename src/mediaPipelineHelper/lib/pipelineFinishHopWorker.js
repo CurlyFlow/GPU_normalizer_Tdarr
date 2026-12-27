@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { runVerificationProcess, serveVerificationWorker } = require("./media/evidence/mediaVerificationProcess");
+const { runVerificationProcess, serveVerificationWorker, persistentModuleEvidence } = require("./media/evidence/mediaVerificationProcess");
 const { confirmFileDigestAsync, readRetainedReceipt, sameFileGeneration, writePrivateReceipt } = require("./media/evidence/mediaEvidenceFiles");
 const { decoderIdentity } = require("./media/evidence/mediaEvidenceTools");
 const { moduleEvidence } = require("./media/audio/mediaReferenceProof");
@@ -36,7 +36,7 @@ function expectedHopDigests(request) {
 // and prove prepared -> audio, the only hop no earlier stage compared.
 async function verifyHopRequest(request) {
   validateHopRequest(request);
-  const producer = moduleEvidence([module.filename]);
+  const producer = persistentModuleEvidence(moduleEvidence, module.filename);
   const directory = fs.mkdtempSync(path.join(request.directory, ".media-finish-hop-work-"));
   const decoder = decoderIdentity(request.ffmpegPath), prober = decoderIdentity(request.ffprobePath);
   const tools = { ffmpeg: (decoder.native || decoder).executable, ffprobe: (prober.native || prober).executable, decoder, prober };

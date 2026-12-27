@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { runVerificationProcess, serveVerificationWorker } = require("./media/evidence/mediaVerificationProcess");
+const { runVerificationProcess, serveVerificationWorker, persistentModuleEvidence } = require("./media/evidence/mediaVerificationProcess");
 const { decoderIdentity } = require("./media/evidence/mediaEvidenceTools");
 const { fileDigest, fileDigestAsync, confirmFileDigestAsync, sameFileGeneration } = require("./media/evidence/mediaEvidenceFiles");
 const { verifyVideoStage } = require("./pipelineVideoEvidence");
@@ -12,7 +12,7 @@ const { SCHEMA, SCOPE, validateVideoRequest, validateVideoReceipt } = require(".
 
 async function verifyRequest(request) {
   validateVideoRequest(request);
-  const producer = moduleEvidence([module.filename]);
+  const producer = persistentModuleEvidence(moduleEvidence, module.filename);
   const directory = fs.mkdtempSync(path.join(request.directory, ".media-video-"));
   const decoder = decoderIdentity(request.ffmpegPath), prober = decoderIdentity(request.ffprobePath);
   const files = [...new Set([request.sourceFile, request.candidateFile, ...request.sidecars.map(sidecar => sidecar.file)])];

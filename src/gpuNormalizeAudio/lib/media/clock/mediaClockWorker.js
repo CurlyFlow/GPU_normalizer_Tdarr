@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { inspectMedia, inspectStreams } = require("../evidence/mediaSourceProbe");
-const { runVerificationProcess, serveVerificationWorker } = require("../evidence/mediaVerificationProcess");
+const { runVerificationProcess, serveVerificationWorker, persistentModuleEvidence } = require("../evidence/mediaVerificationProcess");
 const { fileDigestAsync, confirmFileDigest, confirmFileDigestAsync, readRetainedReceipt, sameFileGeneration } = require("../evidence/mediaEvidenceFiles");
 const { decoderIdentity } = require("../evidence/mediaEvidenceTools");
 const { verifyClockFiles, createEvidenceCache, prewarmClockEvidence } = require("./mediaClockVerification");
@@ -51,7 +51,7 @@ async function tryReuseVerifiedTransportClock(request, { audioMap, decoder, prob
 
 async function verifyRequest(request) {
   validateRequest(request, { allowVerifiedTransport: true });
-  const producer = moduleEvidence([module.filename]);
+  const producer = persistentModuleEvidence(moduleEvidence, module.filename);
   const directory = fs.mkdtempSync(path.join(request.directory, ".media-clock-"));
   const decoder = decoderIdentity(request.ffmpegPath), prober = decoderIdentity(request.ffprobePath);
   const native = decoder.native || decoder;

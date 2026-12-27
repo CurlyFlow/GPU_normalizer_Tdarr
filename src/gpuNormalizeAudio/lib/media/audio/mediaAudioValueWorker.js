@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { runVerificationProcess, serveVerificationWorker } = require("../evidence/mediaVerificationProcess");
+const { runVerificationProcess, serveVerificationWorker, persistentModuleEvidence } = require("../evidence/mediaVerificationProcess");
 const { fileDigest, confirmFileDigest, sameFileGeneration } = require("../evidence/mediaEvidenceFiles");
 const { decoderIdentity } = require("../evidence/mediaEvidenceTools");
 const { verifyAudioValueMap, recompareAudioValueMap } = require("./mediaAudioReference");
@@ -14,7 +14,7 @@ const { SCHEMA, SCOPE, validateValueRequest, validateValueReceipt } = require(".
 
 async function verifyValues(request) {
   validateValueRequest(request);
-  const producer = moduleEvidence([module.filename]);
+  const producer = persistentModuleEvidence(moduleEvidence, module.filename);
   const directory = fs.mkdtempSync(path.join(request.directory, ".media-values-"));
   const decoder = decoderIdentity(request.ffmpegPath), prober = decoderIdentity(request.ffprobePath);
   const tools = { ffmpeg: (decoder.native || decoder).executable, ffprobe: (prober.native || prober).executable };

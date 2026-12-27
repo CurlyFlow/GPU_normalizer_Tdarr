@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { runVerificationProcess, serveVerificationWorker } = require("./media/evidence/mediaVerificationProcess");
+const { runVerificationProcess, serveVerificationWorker, persistentModuleEvidence } = require("./media/evidence/mediaVerificationProcess");
 const { canonicalPath: canonical, confirmFileDigestAsync, readRetainedReceipt, sameFileGeneration, writePrivateReceipt } = require("./media/evidence/mediaEvidenceFiles");
 const { decoderIdentity } = require("./media/evidence/mediaEvidenceTools");
 const { inspectStreams } = require("./media/evidence/mediaSourceProbe");
@@ -48,7 +48,7 @@ function validatePreparationReceipt(value, request) {
 // other packet copies and SRT companions, compared once outside the Tdarr plugin process.
 async function verifyRequest(request) {
   validatePreparationRequest(request);
-  const producer = moduleEvidence([module.filename]);
+  const producer = persistentModuleEvidence(moduleEvidence, module.filename);
   const directory = fs.mkdtempSync(path.join(request.directory, ".media-preparation-work-"));
   const decoder = decoderIdentity(request.ffmpegPath), prober = decoderIdentity(request.ffprobePath);
   const tools = { ffmpeg: (decoder.native || decoder).executable, ffprobe: (prober.native || prober).executable };

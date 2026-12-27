@@ -4,6 +4,7 @@ const path = require("node:path");
 const { fileDigest } = require("./mediaEvidenceFiles");
 const { moduleEvidence } = require("../audio/mediaReferenceProof");
 const { enclosingLibRoot, installedLibRoot } = require("../../pluginPaths");
+const { persistentModuleEvidence } = require("./mediaVerificationProcess");
 
 function unchangedModules(evidence) {
   if (!evidence || !Array.isArray(evidence.modules) || !evidence.modules.length || evidence.modules.length > 4096
@@ -19,6 +20,9 @@ function unchangedModules(evidence) {
 }
 
 function finishProducer(initial, worker) {
+  if (process.argv.length === 3 && process.argv[2] === "--persistent") {
+    return persistentModuleEvidence(moduleEvidence, worker);
+  }
   unchangedModules(initial);
   return moduleEvidence([worker]);
 }

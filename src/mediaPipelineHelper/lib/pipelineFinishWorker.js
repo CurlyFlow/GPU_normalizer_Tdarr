@@ -2,7 +2,7 @@
 
 const path = require("node:path");
 const assert = require("node:assert/strict");
-const { runVerificationProcess, serveVerificationWorker } = require("./media/evidence/mediaVerificationProcess");
+const { runVerificationProcess, serveVerificationWorker, persistentModuleEvidence } = require("./media/evidence/mediaVerificationProcess");
 const { confirmFileDigestAsync, readRetainedReceipt, sameFileGeneration, writePrivateReceipt } = require("./media/evidence/mediaEvidenceFiles");
 const { decoderIdentity } = require("./media/evidence/mediaEvidenceTools");
 const { moduleEvidence } = require("./media/audio/mediaReferenceProof");
@@ -46,7 +46,7 @@ function admitAudioHop(request, tools) {
 // Media finish, after the video step: only the audio -> candidate hop is compared here.
 async function verifyRequest(request) {
   validateFinishRequest(request);
-  const producer = moduleEvidence([module.filename]);
+  const producer = persistentModuleEvidence(moduleEvidence, module.filename);
   const decoder = decoderIdentity(request.ffmpegPath), prober = decoderIdentity(request.ffprobePath);
   const tools = { ffmpeg: (decoder.native || decoder).executable, ffprobe: (prober.native || prober).executable, decoder, prober };
   const expectedDigests = expectedFinishDigests(request);

@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { validateRequest } = require("../clock/mediaClockProtocol");
-const { runVerificationProcess, serveVerificationWorker } = require("../evidence/mediaVerificationProcess");
+const { runVerificationProcess, serveVerificationWorker, persistentModuleEvidence } = require("../evidence/mediaVerificationProcess");
 const { inspectMedia, inspectStreams } = require("../evidence/mediaSourceProbe");
 const { verifyClockFiles, verifyVideoClocks, createEvidenceCache, prewarmClockEvidence } = require("../clock/mediaClockVerification");
 const { probeAudioTimeline } = require("./mediaNativeAudioClock");
@@ -59,7 +59,7 @@ function transportPlans(spec, offset, ffprobe) {
 
 async function transportRequest(request) {
   validateRequest(request);
-  const producer = moduleEvidence([module.filename]);
+  const producer = persistentModuleEvidence(moduleEvidence, module.filename);
   const directory = fs.mkdtempSync(path.join(request.directory, ".media-transport-"));
   const decoder = decoderIdentity(request.ffmpegPath), prober = decoderIdentity(request.ffprobePath);
   const tools = { ffmpeg: (decoder.native || decoder).executable, ffprobe: (prober.native || prober).executable };
