@@ -115,9 +115,18 @@ function verifyMetadataCarriers(before, after, offset, options = {}) {
       const afterTime = rational(actual[key], actual.time_base);
       const zeroOriginStart = containerPromotion && index === 0 && key === "start"
         && beforeTime.numerator === 0n && afterTime.numerator === 0n;
+      // ISO MP4 (`movenc.c`) chapter tracks are contiguous timed text samples:
+      // each chapter's end becomes the next chapter's start when the source had
+      // an inter-chapter gap. Keep all starts and the last chapter's end exact (1ms).
+      let bridgedGapEnd = false;
+      if (containerPromotion && key === "end" && index + 1 < source.length) {
+        const nextStart = rational(source[index + 1].start, source[index + 1].time_base);
+        bridgedGapEnd = beforeTime.numerator * nextStart.denominator < nextStart.numerator * beforeTime.denominator
+          && sameTimeWithin(nextStart, afterTime, offset, 1n, 1000n);
+      }
       // Allow 1ms chapter tick rounding across Matroska (TimestampScale) and MP4 (movenc) remuxes.
-      const matches = zeroOriginStart || sameTimeWithin(beforeTime, afterTime, offset, 1n, 1000n);
-      if (!matches) throw Error("Chapter presentation boundary changed");
+      const matches = zeroOriginStart || bridgedGapEnd || sameTimeWithin(beforeTime, afterTime, offset, 1n, 1000n);
+      if (!matches) throw Error(`Chapter presentation boundary changed (chapter ${index} ${key})`);
     }
   });
   return { status: "pass", chapters: source.length, globalTags: Object.keys(expectedGlobal) };
