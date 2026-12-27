@@ -8,9 +8,11 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 import fcntl
 import http.client
+import math
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import time
 from types import SimpleNamespace
@@ -59,8 +61,10 @@ from tdarr_media_names import probe_naming_facts
 
 _HOLD_ERRORS = (ValueError, KeyError, TypeError, OSError, AttributeError,
                 IndexError, OverflowError, PolicyError, http.client.HTTPException)
+_PRUNE_ERRORS = (ValueError, KeyError, TypeError, OSError, RecursionError)
 _CLI_STDIN_LIMIT = 4 * 1024 * 1024
 SWEEP_LOCK_NAME = '.cleanup-sweep.lock'
+DEFAULT_RETIRED_TTL_SECONDS = 30 * 86400
 MAX_FINISH_SWEEP_TICKETS = 5
 FINISH_SWEEP_SECONDS = 60
 SWEEP_SECONDS = 900
@@ -627,10 +631,90 @@ def sweep_idle(request, read_staged, read_file, *, read=arr_get, now=time.time):
                         continue
             finally:
                 _SWEEP_CACHE.reset(token)
+            pruned = prune_expired_retired(authority.state_root, now())
             return {'due': len(due), 'checked': checked, 'observed': observed,
-                    'retired': retired, 'held': held, 'skipped': skipped}
+                    'retired': retired, 'held': held, 'skipped': skipped, 'pruned': pruned}
     except BlockingIOError:
-        return {'due': 0, 'checked': 0, 'observed': 0, 'retired': 0, 'held': 0, 'skipped': 0}
+        return {'due': 0, 'checked': 0, 'observed': 0, 'retired': 0, 'held': 0, 'skipped': 0, 'pruned': 0}
+
+
+def _dir_absent_or_empty(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return True
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    with os.scandir(path) as entries:
+        return next(entries, None) is None
+
+
+def _has_retain_pin(root):
+    for _dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        if '.retain' in dirnames or '.retain' in filenames:
+            return True
+    return False
+
+
+def _retired_timestamp(retired):
+    schema = retired.get('schema')
+    if schema == 'media-original-retirement.v3':
+        ts = retired.get('observedAt')
+    elif schema in ('media-original-retirement.v1', 'media-original-retirement.v2'):
+        second = retired.get('second')
+        ts = second.get('at') if isinstance(second, dict) else None
+    else:
+        return None
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts) or ts <= 0:
+        return None
+    return ts
+
+
+def _eligible_expired_retired(root, state_root, cutoff, validate_fn):
+    if (root.parent != state_root or root.is_symlink() or not _private_directory(root)
+            or not _absent(state_root / '.retain') or not _absent(root / 'retired.json.pending')
+            or _has_retain_pin(root)
+            or not _dir_absent_or_empty(root / 'original')
+            or not _dir_absent_or_empty(root / 'incoming')):
+        return False
+    retired = private_json(root / 'retired.json')
+    if not isinstance(retired, dict):
+        return False
+    record = private_json(root / 'acceptance.json')
+    validate_fn(root, record, retired)
+    retired_at = _retired_timestamp(retired)
+    return retired_at is not None and retired_at <= cutoff
+
+
+def prune_expired_retired(state_root, now, *, ttl_seconds=DEFAULT_RETIRED_TTL_SECONDS):
+    """Prune empty, pin-free *.retention dirs whose verified retired.json is past TTL."""
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+        raise ValueError('Invalid current timestamp')
+    if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)) or not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
+        raise ValueError('Invalid retired TTL')
+    root_dir = Path(state_root)
+    try:
+        if not _private_directory(root_dir) or not _absent(root_dir / '.retain'):
+            return 0
+    except OSError:
+        return 0
+    from media_original_retention import _validate_retirement
+    cutoff = now - ttl_seconds
+    pruned = 0
+    for entry in state_records(root_dir, '*.retention'):
+        try:
+            if not _eligible_expired_retired(entry, root_dir, cutoff, _validate_retirement):
+                continue
+            with package_namespace(root_dir, root_dir):
+                if (not _eligible_expired_retired(entry, root_dir, cutoff, _validate_retirement)
+                        or entry.parent != root_dir or entry.is_symlink()):
+                    continue
+                shutil.rmtree(entry)
+                sync_directory(root_dir)
+                pruned += 1
+        except _PRUNE_ERRORS:
+            continue
+    return pruned
 
 
 def _cli_sweep_idle(stdin_buffer):

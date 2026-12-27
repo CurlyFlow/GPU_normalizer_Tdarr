@@ -8,7 +8,7 @@ from media_private_state import private_json, retain_private, state_records
 from media_decision_audit import read_decision
 from media_original_retention import same_retained_generation
 from media_package_transaction import sync_directory
-from media_file_observation import path_identity
+from media_file_observation import path_identity, path_metadata, same_generation
 
 
 def retention_root(authority, original):
@@ -74,12 +74,20 @@ def validate_processing_audit(authority, audit, retained_original):
 def retain_finished(authority, file, processing_audit=None, retained_original=None, *, installed_identity=None):
     authority.assert_owner()
     file = Path(file)
-    if (file.parent != authority.job_file.parent or file.resolve(strict=True) != file
-            or not stat.S_ISREG(file.lstat().st_mode)):
+    if file.parent != authority.job_file.parent or file.resolve(strict=True) != file:
         raise ValueError('Finished checkpoint must identify the owned package file')
-    identity = list(path_identity(file))
-    if installed_identity is not None and identity != installed_identity:
-        raise ValueError('Finished generation changed before checkpoint')
+    metadata = path_metadata(file)
+    if not stat.S_ISREG(metadata[2]):
+        raise ValueError('Finished checkpoint must identify the owned package file')
+    if installed_identity is not None:
+        if (not isinstance(installed_identity, (list, tuple)) or len(installed_identity) != 8
+                or any(type(value) is not int for value in installed_identity[:7])
+                or not same_generation(installed_identity, installed_identity)
+                or tuple(installed_identity[:7]) != metadata):
+            raise ValueError('Finished generation changed before checkpoint')
+        identity = list(installed_identity)
+    else:
+        identity = list(path_identity(file))
     record = {'source': str(file), 'identity': identity, 'library': authority.library_id}
     if processing_audit is not None or retained_original is not None:
         record['processingAudit'] = validate_processing_audit(authority, processing_audit, retained_original)
