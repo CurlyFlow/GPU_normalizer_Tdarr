@@ -495,8 +495,11 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def bounded_request(request, timeout):
-    limit = 4 * 1024 * 1024
+DEFAULT_RESPONSE_LIMIT = 4 * 1024 * 1024
+CATALOG_RESPONSE_LIMIT = 64 * 1024 * 1024
+
+
+def bounded_request(request, timeout, *, limit=DEFAULT_RESPONSE_LIMIT):
     with urllib.request.build_opener(NoRedirect).open(request, timeout=timeout) as response:
         body = response.read(limit + 1)
     if len(body) > limit:
@@ -527,7 +530,7 @@ def arr_get(inputs, endpoint):
         headers={'X-Api-Key': inputs['arr_api_key'], 'Accept': 'application/json'},
         method='GET',
     )
-    return json.loads(repeat_expired(lambda: bounded_request(request, timeout=15)))
+    return json.loads(repeat_expired(lambda: bounded_request(request, timeout=15, limit=CATALOG_RESPONSE_LIMIT)))
 
 
 def arr_scan(inputs, command):
