@@ -4,6 +4,11 @@ const {
   shouldEncodeCopiedAudioForMp4,
 } = require("../audio/audioChannelHelpers");
 const {
+  MP4_CONVERTIBLE_SUBTITLE_CODECS,
+  canonicalMp4Language,
+  isMovieContainer,
+} = require("./outputAudioSpecs");
+const {
   intNum,
   langTag,
 } = require("../common");
@@ -18,27 +23,33 @@ function codecName(stream) {
   return value || null;
 }
 
-function audioLanguage(stream, explicitLanguage = null) {
+function audioLanguage(stream, explicitLanguage = null, outputContainer = "") {
   const tags = (stream || {}).tags || {};
   const value = String(explicitLanguage || tags.language || (stream || {}).language || "und").trim();
-  return langTag(value || "und").toLowerCase();
+  const normalized = langTag(value || "und").toLowerCase();
+  return isMovieContainer(outputContainer) ? canonicalMp4Language(normalized) : normalized;
 }
 
-function expectedCopiedStream(stream) {
+function expectedCopiedStream(stream, container = "") {
   const type = String((stream || {}).codec_type || "").trim().toLowerCase();
+  const codec = codecName(stream);
   return {
-    codecName: type === "data" ? null : codecName(stream),
+    codecName: type === "data"
+      ? null
+      : (type === "subtitle" && isMovieContainer(container) && MP4_CONVERTIBLE_SUBTITLE_CODECS.has(codec)
+        ? "mov_text"
+        : codec),
     type,
   };
 }
 
-function expectedAudioStream(spec, container) {
+function expectedAudioStream(spec, container, outputContainer = container) {
   if (spec.kind === "source") {
     const stream = spec.stream || {};
     return {
       channels: Math.max(0, intNum(stream.channels, 0)) || null,
       codecName: shouldEncodeCopiedAudioForMp4(container, stream) ? "aac" : codecName(stream),
-      language: audioLanguage(stream, spec.language),
+      language: audioLanguage(stream, spec.language, outputContainer),
       type: "audio",
     };
   }
@@ -46,22 +57,22 @@ function expectedAudioStream(spec, container) {
   return {
     channels: Math.max(0, intNum(spec.plan.channels, 0)) || null,
     codecName: "aac",
-    language: audioLanguage(null, spec.language),
+    language: audioLanguage(null, spec.language, outputContainer),
     type: "audio",
   };
 }
 
-function createOutputStreamContract({ inputStreams, audioSpecs, container }) {
+function createOutputStreamContract({ inputStreams, audioSpecs, container, outputContainer = container }) {
   const streams = Array.isArray(inputStreams) ? inputStreams : [];
   const expected = [];
   for (const type of STREAM_TYPE_ORDER) {
     if (type === "audio") {
-      expected.push(...audioSpecs.map((spec) => expectedAudioStream(spec, container)));
+      expected.push(...audioSpecs.map((spec) => expectedAudioStream(spec, container, outputContainer)));
       continue;
     }
     expected.push(...streams
       .filter((stream) => String((stream || {}).codec_type || "").toLowerCase() === type)
-      .map(expectedCopiedStream));
+      .map((stream) => expectedCopiedStream(stream, outputContainer)));
   }
   return expected;
 }

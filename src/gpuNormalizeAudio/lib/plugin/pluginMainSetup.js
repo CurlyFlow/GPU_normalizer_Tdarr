@@ -182,6 +182,8 @@ function createPlanSetupInput({ args, preflight, runtimeConfig }) {
     audioBitrate: audioConfig.audioBitrate,
     base: outputPathConfig.base,
     container: outputPathConfig.audioCompatibilityContainer,
+    outputContainer: outputPathConfig.container,
+    inputContainer: outputPathConfig.inputContainer,
     durationSeconds: outputPathConfig.durationSeconds,
     ensureStereo: audioConfig.ensureStereo,
     fallbackToUndetectedAudio: audioConfig.fallbackToUndetectedAudio,

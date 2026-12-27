@@ -5,28 +5,13 @@ const path = require("node:path");
 const { recoverInput } = require("./pipelineInputRecovery");
 const { bindPreparationMap } = require("./pipeline/pipelinePreparationMap");
 const { bindSubtitleExtractions } = require("./pipelineSubtitleEvidence");
-const {
-  LEGACY_SUBTITLE_CHARENC,
-  detectCp1252SubtitleStreams,
-  subtitleCues,
-  visibleCues,
-} = require("./media/evidence/mediaSubtitleEvidence");
-const { mediaTools } = require("./media/evidence/mediaTools");
+const { subtitleCues, visibleCues } = require("./media/evidence/mediaSubtitleEvidence");
 const {
   MP4_CONVERTIBLE_SUBTITLE_CODECS,
   pushChapterCarrierExclusions,
-  pushMp4ConvertibleSubtitleArgs,
   pushMp4MetadataTagsArgs,
 } = require("./output/outputAudioSpecs");
 const { isRegeneratedChapterCarrier } = require("./audio/audioChannelHelpers");
-const {
-  coarseAudioStartShift,
-  pushCanonicalMp4StreamLanguageArgs,
-  pushPlexMp4VideoTagArgs,
-  shiftedInputs,
-  sourceVideoTimescale,
-  unfilledInputShift,
-} = require("./mp4ContainerPolicy");
 
 function isDescriptive(stream, includeSdh) {
   const title = String(stream.tags?.title || "").toLowerCase();
@@ -46,24 +31,6 @@ function extractionTarget(original, stream, ordinal = 1) {
   const kind = stream.disposition?.hearing_impaired ? ".sdh" : (stream.disposition?.forced ? ".forced" : "");
   const extension = path.extname(original);
   return `${original.slice(0, -extension.length)}${ordinal > 1 ? `.${ordinal}` : ""}.${language}${kind}.srt`;
-}
-
-const MP4_COPYABLE_VIDEO = new Set(["hevc", "h264", "mpeg4", "av1", "vp9", "mpeg2video"]);
-const MP4_COPYABLE_AUDIO = new Set(["aac", "ac3", "eac3", "dts", "mp3", "flac", "opus", "truehd"]);
-const MP4_COPYABLE_SUBS = new Set(["mov_text", "dvd_subtitle"]);
-
-function canPromoteMkvToMp4(file, retained) {
-  if (String(file.container || "").toLowerCase() !== "mkv") return false;
-  return retained.every(stream => {
-    if (stream.codec_type === "video") return MP4_COPYABLE_VIDEO.has(stream.codec_name);
-    // Audio starting before zero (Matroska CodecDelay) needs no exception: FFmpeg rebases
-    // every stream by the format start, so nothing is negative when movenc sees it.
-    if (stream.codec_type === "audio") return MP4_COPYABLE_AUDIO.has(stream.codec_name);
-    if (stream.codec_type === "subtitle") {
-      return MP4_COPYABLE_SUBS.has(stream.codec_name) || MP4_CONVERTIBLE_SUBTITLE_CODECS.has(stream.codec_name);
-    }
-    return false;
-  });
 }
 
 // MP4 mov_text derives each cue end from the next sample and the muxer forces
@@ -87,12 +54,7 @@ function isValidCp1252SubtitleList(value) {
     && value.every((index, i) => Number.isInteger(index) && index >= 0 && (i === 0 || index > value[i - 1]));
 }
 
-function isEmbeddedTextSubtitle(stream) {
-  return stream.codec_type === "subtitle"
-    && (MP4_CONVERTIBLE_SUBTITLE_CODECS.has(stream.codec_name) || stream.codec_name === "ssa");
-}
-
-function planPreparation(file, original, settings, exists = fs.existsSync, cp1252Subtitles = []) {
+function planPreparation(file, original, settings, exists = fs.existsSync, _cp1252Subtitles = []) {
   const streams = file.ffProbeData?.streams;
   if (!Array.isArray(streams) || streams.length === 0) {
     throw new Error("Media stream metadata is unavailable; refresh the probe before preparation");
@@ -125,54 +87,14 @@ function planPreparation(file, original, settings, exists = fs.existsSync, cp125
       || Number(s.disposition?.attached_pic) === 1;
   });
   const retained = streams.filter(stream => !removed.includes(stream));
-  const promoteMp4 = canPromoteMkvToMp4(file, retained);
-  const container = promoteMp4 ? "mp4" : file.container;
-  const formatStart = file.ffProbeData?.format?.start_time;
-  const shift = promoteMp4 ? coarseAudioStartShift(retained, formatStart) : null;
-  const inputs = shiftedInputs(["-i", file._id], shift);
-  const inBand = new Set(promoteMp4 ? retained.filter(stream => stream.codec_type === "video"
-    && stream.codec_name === "hevc" && stream.extradata_size === 23) : []);
-  // nofillin prevents guessed HEVC DTS, but also suppresses audio DTS and
-  // collapses copied audio timestamps. Isolate that demuxer to in-band video.
-  let nextInputIndex = 1;
-  let inBandInputIndex = null;
-  if (inBand.size) {
-    inBandInputIndex = nextInputIndex;
-    nextInputIndex += 1;
-    inputs.push("-fflags", "+nofillin", ...shiftedInputs(["-i", file._id], unfilledInputShift(shift, formatStart)));
-  }
-  const cp1252Requested = new Set(Array.isArray(cp1252Subtitles) ? cp1252Subtitles : []);
-  const cp1252 = new Set(promoteMp4 ? retained.filter(stream => isEmbeddedTextSubtitle(stream) && cp1252Requested.has(stream.index)) : []);
-  let cp1252InputIndex = null;
-  if (cp1252.size) {
-    cp1252InputIndex = nextInputIndex;
-    inputs.push("-sub_charenc", LEGACY_SUBTITLE_CHARENC, ...shiftedInputs(["-i", file._id], shift));
-  }
-  const maps = (inBand.size || cp1252.size)
-    ? retained.flatMap(stream => ["-map", `${inBand.has(stream) ? inBandInputIndex : (cp1252.has(stream) ? cp1252InputIndex : 0)}:${stream.index}`])
-    : ["-map", "0", ...removed.flatMap((s) => ["-map", `-0:${s.index}`])];
-  const outputs = [...maps, "-map_metadata", "0", "-map_chapters", "0", "-c", "copy"];
+  const container = file.container;
+  const inputs = ["-i", file._id];
+  const outputs = ["-map", "0", ...removed.flatMap((s) => ["-map", `-0:${s.index}`]),
+    "-map_metadata", "0", "-map_chapters", "0", "-c", "copy"];
   pushChapterCarrierExclusions(outputs, container, streams);
-  if (promoteMp4) {
-    let videoOrdinal = 0;
-    for (const stream of retained) {
-      if (stream.codec_type !== "video") continue;
-      pushPlexMp4VideoTagArgs(outputs, videoOrdinal, stream.codec_name);
-      // A header-only hvcC has no parameter arrays. Feed the in-band sets
-      // to movenc in Annex B form so it can build hvc1 from the first packet.
-      if (inBand.has(stream)) {
-        outputs.push(`-bsf:v:${videoOrdinal}`, "hevc_mp4toannexb");
-      }
-      videoOrdinal += 1;
-    }
-    pushMp4ConvertibleSubtitleArgs(outputs, retained);
-    const videoScale = sourceVideoTimescale(retained);
-    if (videoScale) outputs.push("-video_track_timescale", videoScale);
-    pushCanonicalMp4StreamLanguageArgs(outputs, retained);
-  }
   pushMp4MetadataTagsArgs(outputs, container);
   const extractions = [...targets].filter(([target]) => !exists(target));
-  const remuxRequired = removed.length > 0 || promoteMp4;
+  const remuxRequired = removed.length > 0;
   return { changed: remuxRequired || extractions.length > 0, remuxRequired, container,
     inputs, outputs,
     retainedStreamIndices: retained.map(stream => stream.index),
@@ -205,16 +127,7 @@ async function prepareMedia(args, settings, runtime) {
     args.jobLog("Optional subtitle extraction failed; permitted embedded subtitles retained for final processing.");
   }
   // Companions now exist; the stream selection reads them like every later planner.
-  const basePlan = planPreparation(source, args.originalLibraryFile._id, settings);
-  const promoteTextSubs = (basePlan.container === "mp4" && String(source.container || "").toLowerCase() === "mkv")
-    ? source.ffProbeData.streams.filter(stream => basePlan.retainedStreamIndices.includes(stream.index) && isEmbeddedTextSubtitle(stream))
-    : [];
-  const cp1252Subtitles = promoteTextSubs.length
-    ? detectCp1252SubtitleStreams(source._id, promoteTextSubs.map(stream => stream.index), mediaTools(args).ffmpeg)
-    : [];
-  const plan = cp1252Subtitles.length
-    ? planPreparation(source, args.originalLibraryFile._id, settings, undefined, cp1252Subtitles)
-    : basePlan;
+  const plan = planPreparation(source, args.originalLibraryFile._id, settings);
   const subtitles = bindSubtitleExtractions(plan.subtitleTargets, extractionFailed);
   const prepared = plan.remuxRequired ? await runtime.execute(args, {
     label: "Preparing selected streams and subtitle companions", container: plan.container,
@@ -225,7 +138,6 @@ async function prepareMedia(args, settings, runtime) {
     sourceId: source._id,
     extractionFailed,
     subtitles,
-    ...(cp1252Subtitles.length ? { cp1252Subtitles } : {}),
   };
   return prepared;
 }

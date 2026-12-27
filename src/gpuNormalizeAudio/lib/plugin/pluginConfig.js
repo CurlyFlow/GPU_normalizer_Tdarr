@@ -14,6 +14,15 @@ const {
 } = require("../audio/audioLanguageOrder");
 const fs = require("fs");
 const { inputDefaults } = require("../audio/audioInputDefaults");
+const { canPromoteMkvToMp4 } = require("../output/outputAudioSpecs");
+
+function hasMediaPipelineContext(args) {
+  return Boolean(
+    args?.variables?.mediaPipeline
+    || args?.variables?.mediaPipelinePreparation
+    || args?.variables?.mediaPipelinePreparationEvidence,
+  );
+}
 
 function createPluginAudioConfig({ args }) {
   const defaultChunkMiB = String(process.env.LOUDNORM_GPU_CHUNK_MIB || "1").trim() || "1";
@@ -121,7 +130,12 @@ function createOutputPathConfig({
   getPluginWorkDir,
 }) {
   const durationSeconds = parseDurationSeconds(args.inputFileObj) || 1;
-  const container = getContainer(args.inputFileObj._id);
+  const inputContainer = getContainer(args.inputFileObj._id);
+  const streams = Array.isArray(args.inputFileObj?.ffProbeData?.streams)
+    ? args.inputFileObj.ffProbeData.streams
+    : [];
+  const promoteMkvToMp4 = hasMediaPipelineContext(args) && canPromoteMkvToMp4(inputContainer, streams);
+  const container = promoteMkvToMp4 ? "mp4" : inputContainer;
   const workDir = getPluginWorkDir(args);
   const base = getFileName(args.inputFileObj._id);
   const runId = `${process.pid}-${Date.now()}`;
@@ -132,8 +146,12 @@ function createOutputPathConfig({
   return {
     base,
     container,
+    inputContainer,
+    promoteMkvToMp4,
     // Codec compatibility can target a later remux without changing this package's container.
-    audioCompatibilityContainer: boolInput(args.inputs.mp4CompatibleAudio, inputDefaults.mp4CompatibleAudio) ? "mp4" : container,
+    audioCompatibilityContainer: boolInput(args.inputs.mp4CompatibleAudio, inputDefaults.mp4CompatibleAudio)
+      ? "mp4"
+      : (promoteMkvToMp4 ? inputContainer : container),
     durationSeconds,
     outputFilePath,
     runId,

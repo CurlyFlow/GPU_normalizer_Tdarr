@@ -1,5 +1,6 @@
 "use strict";
 
+const path = require("node:path");
 const { rejectInput } = require("../inputRejection");
 const { finalMuxMovieTimescale } = require("../output/movieTimescale");
 
@@ -46,6 +47,8 @@ function createPluginPlanSetup({
   audioBitrate,
   debugLogging,
   container,
+  outputContainer = null,
+  inputContainer = "",
 }) {
   const {
     audioPlanSet,
@@ -118,14 +121,39 @@ function createPluginPlanSetup({
   }
   logDebugPlanSummary();
   const updateProgress = createProgressUpdater(args, totalWork, baselineEtaSeconds);
+  const effectiveOutputContainer = outputContainer
+    || (tmpOutputFilePath ? path.extname(String(tmpOutputFilePath)).slice(1).toLowerCase() : "")
+    || container;
   const finalOutputFor = (gainSkipped) => {
     const audioSpecs = buildFinalAudioSpecs(audioPlanSet.muxInputs.final.normalize,
       audioPlanSet.muxInputs.final.copy, audioStreams, gainSkipped);
-    return { audioSpecs, outputContract: createOutputStreamContract({ inputStreams, audioSpecs, container }),
-      buildMux: (muxOptions = {}) => buildFinalMuxCommand({ ffmpegPath: args.ffmpegPath, inputFile: args.inputFileObj._id,
-        inputStreams, audioSpecs, container, audioBitrate, tmpOutputFilePath,
-        movieTimescale: finalMuxMovieTimescale({ inputFile: args.inputFileObj._id, inputStreams, audioSpecs, outputFile: tmpOutputFilePath }),
-        ...muxOptions }) };
+    return {
+      audioSpecs,
+      outputContract: createOutputStreamContract({
+        inputStreams,
+        audioSpecs,
+        container,
+        outputContainer: effectiveOutputContainer,
+      }),
+      buildMux: (muxOptions = {}) => buildFinalMuxCommand({
+        ffmpegPath: args.ffmpegPath,
+        inputFile: args.inputFileObj._id,
+        inputStreams,
+        audioSpecs,
+        container,
+        outputContainer: effectiveOutputContainer,
+        inputContainer,
+        audioBitrate,
+        tmpOutputFilePath,
+        movieTimescale: finalMuxMovieTimescale({
+          inputFile: args.inputFileObj._id,
+          inputStreams,
+          audioSpecs,
+          outputFile: tmpOutputFilePath,
+        }),
+        ...muxOptions,
+      }),
+    };
   };
   const finalOutput = finalOutputFor(new Set());
 

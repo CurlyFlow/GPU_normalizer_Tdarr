@@ -7,10 +7,17 @@ const { randomUUID } = require("node:crypto");
 const { inspectStreams, inspectMedia } = require("./media/evidence/mediaSourceProbe");
 const { verifyMappedAudioClocks, equivalentHevcExtradata } = require("./media/clock/mediaClockVerification");
 const { probeAudioTimeline } = require("./media/audio/mediaNativeAudioClock");
-const { planAacPreservation, encodeClockPlan } = require("./audio/audioClockPlan");
+const { planAacPreservation, encodeClockPlan, reduceRational } = require("./audio/audioClockPlan");
 const { snapshotCarrier, runPreservingCarrier } = require("./media/container/mediaTransportCarrier");
-const { audioPresentation, storedAudioPresentation, comparePreservedWindows, compareStageAudioWindows } = require("./media/audio/mediaAudioWindow");
-const { fileStat } = require("./media/evidence/mediaDigestCore");
+const {
+  audioPresentation,
+  storedAudioPresentation,
+  storedSoundPresentation,
+  comparePreservedWindows,
+  compareStageAudioWindows,
+  validateDeclaredWindow,
+} = require("./media/audio/mediaAudioWindow");
+const { fileStat, openToRead } = require("./media/evidence/mediaDigestCore");
 const { fileDigest, confirmFileDigest, sameFileGeneration } = require("./media/evidence/mediaEvidenceFiles");
 const { framehash } = require("./media/evidence/mediaFrameEvidence");
 const { comparePacketPayloads, copiedVideoShift } = require("./media/clock/mediaClockEvidence");
@@ -81,15 +88,66 @@ function repairVideoAudio(request, sourceStreams, templateStreams, offset, direc
     payloads, metadata, index: outputPresentation.index } };
 }
 
+const ISO_TOP_BOXES = new Set(["ftyp", "moov", "free", "wide", "mdat", "skip", "pnot"]);
+
+function isIsoMovie(file) {
+  const fd = openToRead(file);
+  try {
+    const head = Buffer.alloc(12);
+    const bytes = fs.readSync(fd, head, 0, head.length, 0);
+    return bytes >= 8 && ISO_TOP_BOXES.has(head.toString("ascii", 4, 8));
+  } finally { fs.closeSync(fd); }
+}
+
+function promotedAudioWindows(outputTracks, streamIndexes, offset) {
+  assert.equal(outputTracks.length, streamIndexes.length, "Promoted audio window coverage differs");
+  assert.ok(typeof offset.numerator === "bigint" && typeof offset.denominator === "bigint" && offset.denominator > 0n);
+  return outputTracks.map((after, ordinal) => {
+    assert.ok(after && after.declaredEnd && typeof after.rate === "string" && typeof after.presentationEnd === "string"
+      && after.last && typeof after.last.duration === "string" && typeof after.mediaTime === "string",
+    `Missing stored audio window (${after?.sampleEntry || "missing"})`);
+    assert.equal(after.id, String(streamIndexes[ordinal] + 1));
+    const on = BigInt(after.declaredEnd.numerator), od = BigInt(after.declaredEnd.denominator);
+    const reduced = reduceRational(on * offset.denominator - offset.numerator * od, od * offset.denominator);
+    const declared = {
+      input: { numerator: String(reduced.numerator), denominator: String(reduced.denominator) },
+      output: after.declaredEnd,
+      shift: { numerator: String(offset.numerator), denominator: String(offset.denominator) },
+    };
+    validateDeclaredWindow(declared);
+    const ticks = offset.numerator * BigInt(after.rate);
+    const inputEnd = ticks % offset.denominator === 0n
+      ? String(BigInt(after.presentationEnd) - ticks / offset.denominator)
+      : null;
+    return {
+      id: after.id,
+      status: "pass",
+      declared,
+      inputEnd,
+      outputEnd: after.presentationEnd,
+      lastDuration: after.last.duration,
+      priming: after.mediaTime,
+    };
+  });
+}
+
 function preserveVideoAudio(request, sourceStreams, templateStreams, audioMap, offset, directory, tools, evidenceCache = null) {
   const spec = { sourceFile: request.sourceFile, candidateFile: request.candidateFile, sourceStreams,
     candidateStreams: templateStreams, audioMap, ffprobePath: tools.ffprobe, directory, evidenceCache };
   const clock = verifyMappedAudioClocks(spec, offset);
+  const streamIndexes = templateStreams.filter(stream => stream.type === "audio").map(stream => stream.index);
+  // Non-ISO sources (e.g., Matroska passed through before MKV->MP4 promotion) have no
+  // MP4 box tables or preserving carrier path; rely on the verified packet clock check
+  // and record the promoted candidate's stored MP4 audio windows.
+  if (!isIsoMovie(request.sourceFile)) {
+    if (clock.errors.length) throw Error(clock.errors.slice(0, 3).join("; "));
+    const windows = promotedAudioWindows(storedSoundPresentation(request.candidateFile).tracks, streamIndexes, offset);
+    return { output: request.candidateFile, transport: null, windows };
+  }
   if (!clock.errors.length) {
     try {
       const windows = compareStageAudioWindows(storedAudioPresentation(request.sourceFile).tracks,
-        storedAudioPresentation(request.candidateFile).tracks,
-        templateStreams.filter(stream => stream.type === "audio").map(stream => stream.index), offset);
+        storedAudioPresentation(request.candidateFile).tracks, streamIndexes, offset);
       return { output: request.candidateFile, transport: null, windows };
     } catch (error) { clock.errors.push(error.message); }
   }
@@ -97,4 +155,4 @@ function preserveVideoAudio(request, sourceStreams, templateStreams, audioMap, o
   catch (error) { throw Error(`${clock.errors.slice(0, 3).join("; ")}; audio transport held: ${error.message}`); }
 }
 
-module.exports = { preserveVideoAudio, verifyPreservedPayloads };
+module.exports = { preserveVideoAudio, promotedAudioWindows, verifyPreservedPayloads };

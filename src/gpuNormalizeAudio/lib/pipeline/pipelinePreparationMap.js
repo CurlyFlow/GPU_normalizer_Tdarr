@@ -167,8 +167,9 @@ function sourceClockTickForFile(file, ffprobeExec) {
 
 function sourceClockTickForPreparation(args, ffprobeExec) {
   if (!args.variables?.mediaPipeline || !args.originalLibraryFile?._id || !args.inputFileObj?._id) return null;
-  if (args.originalLibraryFile._id === args.inputFileObj._id) return null;
-  requirePreparationEvidence(args, { originalId: args.originalLibraryFile._id, preparedId: args.inputFileObj._id });
+  if (args.originalLibraryFile._id !== args.inputFileObj._id) {
+    requirePreparationEvidence(args, { originalId: args.originalLibraryFile._id, preparedId: args.inputFileObj._id });
+  }
   return sourceClockTickForFile(args.originalLibraryFile._id, ffprobeExec);
 }
 

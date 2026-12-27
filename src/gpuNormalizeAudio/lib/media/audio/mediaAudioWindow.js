@@ -37,10 +37,48 @@ function mp4aObjectType(reader, entry) {
   return AAC_OBJECT_TYPES.has(objectType) ? null : `mp4a:0x${objectType.toString(16).padStart(2, '0')}`;
 }
 
-// Stored AAC tables, including admitted non-LC timing runs. This is not a carrier plan.
-// A non-AAC sound track keeps its ordinal as { id, kind, sampleEntry } without a window;
-// every window consumer refuses it through aacWindow().
-function inspectStoredAacWindows(file) {
+function readStoredSoundWindow(reader, track, requireAac) {
+  const { one, read, full } = reader;
+  const stts = one(track.table, 'stts'), entries = Number(read(stts, stts.start + 4, 4));
+  assert.deepEqual(full(stts), { version: 0, flags: 0 });
+  assert.ok(entries > 0 && entries <= 100000 && stts.start + 8 + 8 * entries === stts.end,
+    `Invalid audio duration table (track=${track.id}, entries=${entries}, bytes=${stts.end - stts.start})`);
+  let samples = 0n, decode = 0n, firstDuration, lastDuration;
+  const durationRuns = [];
+  for (let index = 0; index < entries; index++) {
+    const cursor = stts.start + 8 + 8 * index, count = read(stts, cursor, 4), duration = read(stts, cursor + 4, 4);
+    assert.ok(count > 0n && duration > 0n && (samples += count) <= 10000000n, 'Invalid audio sample duration');
+    if (firstDuration === undefined) firstDuration = duration;
+    lastDuration = duration; decode += count * duration;
+    const previous = durationRuns.at(-1);
+    if (previous?.duration === String(duration)) previous.count = String(BigInt(previous.count) + count);
+    else durationRuns.push({ count: String(count), duration: String(duration) });
+  }
+  const ctts = one(track.table, 'ctts', true);
+  if (ctts) {
+    const info = full(ctts), count = Number(read(ctts, ctts.start + 4, 4));
+    assert.ok(count <= 100000 && ctts.start + 8 + count * 8 === ctts.end);
+    let covered = 0n;
+    for (let index = 0; index < count; index++) {
+      const cursor = ctts.start + 8 + index * 8, length = read(ctts, cursor, 4);
+      assert.ok(length > 0n); covered += length;
+      assert.equal(read(ctts, cursor + 4, 4, info.version === 1), 0n,
+        requireAac ? 'Input AAC is not composition-continuous' : 'Input audio is not composition-continuous');
+    }
+    assert.equal(covered, samples, 'Input composition coverage differs');
+  }
+  const stsz = one(track.table, 'stsz');
+  assert.deepEqual(full(stsz), { version: 0, flags: 0 });
+  assert.equal(read(stsz, stsz.start + 8, 4), samples, 'Audio size/duration sample coverage differs');
+  assert.equal(stsz.end - stsz.start, read(stsz, stsz.start + 4, 4) ? 12 : 12 + 4 * Number(samples));
+  return { id: track.id, kind: track.kind, rate: String(track.rate), samples: String(samples), mediaTime: String(track.mediaTime),
+    presentationShift: String(track.presentationShift), first: { pts: '0', duration: String(firstDuration) },
+    last: { pts: String(decode - lastDuration), duration: String(lastDuration) },
+    presentationEnd: String(decode + track.presentationShift), maxPresentationEnd: String(decode + track.presentationShift),
+    declaredEnd: declaredPresentationEnd(track, decode + track.presentationShift), durationRuns };
+}
+
+function inspectStoredSoundTracks(file, { requireAac = true } = {}) {
   return withMovie(file, (reader, top) => {
     const { one, read, full, boxes } = reader, result = [];
     for (const track of movieTracks(reader, top).tracks.values()) {
@@ -51,47 +89,21 @@ function inspectStoredAacWindows(file) {
       const [entry, ...extra] = boxes(stsd.start + 8, stsd.end);
       assert.ok(entry && !extra.length, 'Missing or duplicate audio sample entry');
       const sampleEntry = entry.type === 'mp4a' ? mp4aObjectType(reader, entry) : entry.type;
-      if (sampleEntry) { result.push({ id: track.id, kind: track.kind, sampleEntry }); continue; }
-      const stts = one(track.table, 'stts'), entries = Number(read(stts, stts.start + 4, 4));
-      assert.deepEqual(full(stts), { version: 0, flags: 0 });
-      assert.ok(entries > 0 && entries <= 100000 && stts.start + 8 + 8 * entries === stts.end,
-        `Invalid audio duration table (track=${track.id}, entries=${entries}, bytes=${stts.end - stts.start})`);
-      let samples = 0n, decode = 0n, firstDuration, lastDuration;
-      const durationRuns = [];
-      for (let index = 0; index < entries; index++) {
-        const cursor = stts.start + 8 + 8 * index, count = read(stts, cursor, 4), duration = read(stts, cursor + 4, 4);
-        assert.ok(count > 0n && duration > 0n && (samples += count) <= 10000000n, 'Invalid audio sample duration');
-        if (firstDuration === undefined) firstDuration = duration;
-        lastDuration = duration; decode += count * duration;
-        const previous = durationRuns.at(-1);
-        if (previous?.duration === String(duration)) previous.count = String(BigInt(previous.count) + count);
-        else durationRuns.push({ count: String(count), duration: String(duration) });
-      }
-      const ctts = one(track.table, 'ctts', true);
-      if (ctts) {
-        const info = full(ctts), count = Number(read(ctts, ctts.start + 4, 4));
-        assert.ok(count <= 100000 && ctts.start + 8 + count * 8 === ctts.end);
-        let covered = 0n;
-        for (let index = 0; index < count; index++) {
-          const cursor = ctts.start + 8 + index * 8, length = read(ctts, cursor, 4);
-          assert.ok(length > 0n); covered += length;
-          assert.equal(read(ctts, cursor + 4, 4, info.version === 1), 0n, 'Input AAC is not composition-continuous');
-        }
-        assert.equal(covered, samples, 'Input composition coverage differs');
-      }
-      const stsz = one(track.table, 'stsz');
-      assert.deepEqual(full(stsz), { version: 0, flags: 0 });
-      assert.equal(read(stsz, stsz.start + 8, 4), samples, 'Audio size/duration sample coverage differs');
-      assert.equal(stsz.end - stsz.start, read(stsz, stsz.start + 4, 4) ? 12 : 12 + 4 * Number(samples));
-      result.push({ id: track.id, kind: track.kind, rate: String(track.rate), samples: String(samples), mediaTime: String(track.mediaTime),
-        presentationShift: String(track.presentationShift), first: { pts: '0', duration: String(firstDuration) },
-        last: { pts: String(decode - lastDuration), duration: String(lastDuration) },
-        presentationEnd: String(decode + track.presentationShift), maxPresentationEnd: String(decode + track.presentationShift),
-        declaredEnd: declaredPresentationEnd(track, decode + track.presentationShift), durationRuns });
+      if (sampleEntry && requireAac) { result.push({ id: track.id, kind: track.kind, sampleEntry }); continue; }
+      const window = readStoredSoundWindow(reader, track, requireAac);
+      result.push(sampleEntry ? { ...window, sampleEntry } : window);
     }
-    assert.ok(result.some(track => !track.sampleEntry), 'Missing AAC sample tables'); return result;
+    if (requireAac) assert.ok(result.some(track => !track.sampleEntry), 'Missing AAC sample tables');
+    else assert.ok(result.length > 0, 'Missing audio sample tables');
+    return result;
   });
 }
+
+// Stored AAC tables, including admitted non-LC timing runs. This is not a carrier plan.
+// A non-AAC sound track keeps its ordinal as { id, kind, sampleEntry } without a window;
+// every window consumer refuses it through aacWindow().
+function inspectStoredAacWindows(file) { return inspectStoredSoundTracks(file, { requireAac: true }); }
+function inspectStoredSoundWindows(file) { return inspectStoredSoundTracks(file, { requireAac: false }); }
 
 function aacWindow(track) {
   assert.ok(track && !track.sampleEntry, `Audio window is not stored AAC (${track?.sampleEntry || 'missing'})`);
@@ -169,6 +181,7 @@ function movieAudioPresentation(file, inspectWindows) {
 
 function audioPresentation(file) { return movieAudioPresentation(file, inspectAudioWindows); }
 function storedAudioPresentation(file) { return movieAudioPresentation(file, inspectStoredAacWindows); }
+function storedSoundPresentation(file) { return movieAudioPresentation(file, inspectStoredSoundWindows); }
 
 function compareWindowTracks(input, output, tracks) {
   assert.equal(input.length, tracks.length); assert.equal(output.length, tracks.length);
@@ -206,4 +219,4 @@ function compareStageAudioWindows(input, output, streamIndexes, offset) {
 }
 
 module.exports = { inspectAudioWindows, compareTransportWindows, audioPresentation, comparePreservedWindows,
-  storedAudioPresentation, compareStageAudioWindows, validateDeclaredWindow, aacWindow };
+  storedAudioPresentation, storedSoundPresentation, compareStageAudioWindows, validateDeclaredWindow, aacWindow };

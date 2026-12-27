@@ -115,8 +115,7 @@ function audioChain(request, tools, preparation, digestCache) {
   const values = handoff.evidence.length === 2 ? readRetainedReceipt(handoff.evidence[1]) : null;
   requireStageProducer(clock, require.resolve("./media/clock/mediaClockWorker"));
   if (values) requireStageProducer(values, require.resolve("./media/audio/mediaAudioValueWorker"));
-  const expectedTick = request.originalFile !== request.preparedFile
-    ? sourceClockTickForFile(request.originalFile, tools.ffprobe) : null;
+  const expectedTick = sourceClockTickForFile(request.originalFile, tools.ffprobe);
   validateReceipt(clock, { sourceFile: request.preparedFile, candidateFile: handoff.temporary,
     audioMap: clock.audioMap, videoMap: clock.videoMap,
     ...(clock.eofContext ? { eofContext: clock.eofContext } : {}),

@@ -10,6 +10,7 @@ const { inspectStreams } = require("./media/evidence/mediaSourceProbe");
 const { moduleEvidence } = require("./media/audio/mediaReferenceProof");
 const { finishProducer } = require("./media/evidence/mediaStageProducer");
 const { preparationCarriers } = require("./pipelineFinishCarriers");
+const { verifySubtitleExtractions } = require("./pipelineSubtitleEvidence");
 
 const SCHEMA = "media-preparation-carriers.v1";
 const SCOPE = "original-to-prepared-carriers";
@@ -62,8 +63,19 @@ async function verifyRequest(request) {
     inputs = await Promise.all([...expected].map(async ([file, identity]) => ({ file, identity: await confirmFileDigestAsync(file, identity) })));
     if (inputs.some(input => !sameFileGeneration(expected.get(input.file), input.identity))) throw Error("Preparation changed before its comparison");
     const source = { ffProbeData: { streams: inspectStreams(request.originalFile, tools.ffprobe) } };
-    coverage = { status: "pass", ...preparationCarriers(request,
-      { preparation: { clock, intent: { mapping: request.mapping, actual: request.actual }, source } }, tools, directory) };
+    const preparation = { clock, intent: { mapping: request.mapping, actual: request.actual }, source };
+    coverage = request.originalFile === request.preparedFile
+      ? {
+        status: "pass",
+        metadata: { status: "pass" },
+        copies: request.mapping.streams.map(stream => ({
+          sourceIndex: stream.sourceIndex,
+          candidateIndex: stream.preparedIndex,
+          status: "pass",
+        })),
+        extractions: verifySubtitleExtractions(request, preparation, tools, directory),
+      }
+      : { status: "pass", ...preparationCarriers(request, { preparation }, tools, directory) };
     const after = await Promise.all(inputs.map(input => confirmFileDigestAsync(input.file, input.identity)));
     if (inputs.some((input, index) => !sameFileGeneration(input.identity, after[index]))) throw Error("Preparation changed during its comparison");
     assert.deepEqual(decoderIdentity(request.ffmpegPath), decoder, "Preparation decoder changed");

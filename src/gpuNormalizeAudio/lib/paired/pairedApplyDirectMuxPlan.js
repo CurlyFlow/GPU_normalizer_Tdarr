@@ -1,17 +1,39 @@
 "use strict";
 
+const path = require("node:path");
+const { canPromoteMkvToMp4 } = require("../output/outputAudioSpecs");
+
+function isMkvToMp4PromotionActive(args, outputPathConfig) {
+  if (outputPathConfig) return Boolean(outputPathConfig.promoteMkvToMp4);
+  const wrapped = Boolean(
+    args?.variables?.mediaPipeline
+    || args?.variables?.mediaPipelinePreparation
+    || args?.variables?.mediaPipelinePreparationEvidence,
+  );
+  if (!wrapped) return false;
+  const inputFile = args?.inputFileObj?._id || "";
+  const inputContainer = args?.inputFileObj?.container || path.extname(String(inputFile)).slice(1);
+  const streams = Array.isArray(args?.inputFileObj?.ffProbeData?.streams) ? args.inputFileObj.ffProbeData.streams : [];
+  return canPromoteMkvToMp4(inputContainer, streams);
+}
+
 function resolvePairedApplyDirectMuxPlan({
   args,
   directMuxStrategy,
   fallbackPlan,
   originalPlan,
   audioPlans,
+  outputPathConfig = null,
 }) {
+  const promoteMkvToMp4 = isMkvToMp4PromotionActive(args, outputPathConfig);
   const directMuxEnabled = directMuxStrategy.requested
+    && !promoteMkvToMp4
     && audioPlans.length === 2
     && audioPlans.every((plan) => plan.idx === fallbackPlan.idx || plan.idx === originalPlan.idx);
   if (directMuxStrategy.requested && !directMuxEnabled) {
-    args.jobLog("GPU normalize paired direct mux requested but skipped: diagnostic currently requires exactly the paired original+stereo audio plans.");
+    args.jobLog(promoteMkvToMp4
+      ? "GPU normalize paired direct mux requested but skipped: MKV to MP4 promotion requires standard final mux."
+      : "GPU normalize paired direct mux requested but skipped: diagnostic currently requires exactly the paired original+stereo audio plans.");
   }
   const directMuxInputPlans = directMuxEnabled
     ? directMuxStrategy.originalOnly
