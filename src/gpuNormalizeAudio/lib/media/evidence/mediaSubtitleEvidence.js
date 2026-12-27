@@ -8,6 +8,75 @@ const { spawnSync } = require("node:child_process");
 const { repeatRead } = require("../../ownedProcessLifetime");
 
 const TEXT_SUBTITLE_CODECS = new Set(["mov_text", "subrip", "ass", "ssa", "webvtt"]);
+const LEGACY_SUBTITLE_CHARENC = "CP1252";
+const INVALID_SUBTITLE_UTF8 = /Invalid UTF-8 in decoded subtitles text/i;
+
+function isInvalidSubtitleUtf8(stderr) {
+  return INVALID_SUBTITLE_UTF8.test(String(stderr || ""));
+}
+
+function boundedSubtitleDiagnostic(stderr) {
+  const redacted = String(stderr || "")
+    .replace(/https?:\/\/[^\s"'<>]+/gi, "[redacted-url]")
+    .replace(/\b[a-f0-9]{32,64}\b/gi, "[redacted-token]")
+    .replace(/((?:api[_-]?key|token|password|authorization)\s*[:=]\s*)[^\s,;]+/gi, "$1[redacted]")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .trim();
+  return redacted.length > 300 ? `...${redacted.slice(-297)}` : redacted;
+}
+
+function subtitleDecodeError(label, run) {
+  const parts = [];
+  if (run.error) parts.push(`error ${run.error.code || run.error.message}`);
+  if (run.signal) parts.push(`signal ${run.signal}`);
+  if (run.status !== null && run.status !== undefined) parts.push(`exit ${run.status}`);
+  const diag = boundedSubtitleDiagnostic(run.stderr);
+  if (diag) parts.push(diag);
+  return new Error(`${label} (${parts.join(": ") || "unknown decoder failure"})`);
+}
+
+function runSubtitleSrt(file, selector, ffmpeg, codec, inputPrefix = []) {
+  return repeatRead(() => spawnSync(ffmpeg, [
+    "-hide_banner", "-v", "error", "-nostdin", "-xerror", "-copyts",
+    ...inputPrefix, "-i", file,
+    "-map", selector, "-c:s", codec, "-f", "srt", "pipe:1",
+  ], { encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 }));
+}
+
+function decodeSubtitleSrt(file, selector, ffmpeg, { codec = "text", label = "Subtitle text could not be decoded" } = {}) {
+  const utf8 = runSubtitleSrt(file, selector, ffmpeg, codec);
+  if (!utf8.error && utf8.status === 0 && !utf8.stderr.trim()) return { text: utf8.stdout, encoding: "utf8" };
+  if (!utf8.error && isInvalidSubtitleUtf8(utf8.stderr)) {
+    const legacy = runSubtitleSrt(file, selector, ffmpeg, codec, ["-sub_charenc", LEGACY_SUBTITLE_CHARENC]);
+    if (!legacy.error && legacy.status === 0 && !legacy.stderr.trim()) {
+      return { text: legacy.stdout, encoding: LEGACY_SUBTITLE_CHARENC };
+    }
+    throw subtitleDecodeError(label, legacy);
+  }
+  throw subtitleDecodeError(label, utf8);
+}
+
+function detectCp1252SubtitleStreams(file, streamIndices, ffmpeg) {
+  const unique = [...new Set(streamIndices)].sort((a, b) => a - b);
+  if (!unique.length) return [];
+  if (unique.length > 1) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opx-sub-utf8-"));
+    try {
+      const args = ["-hide_banner", "-v", "error", "-nostdin", "-xerror", "-copyts", "-i", file];
+      unique.forEach((index, pos) => args.push("-map", `0:${index}`, "-c:s", "text", "-f", "srt", path.join(dir, `s${pos}.srt`)));
+      const batch = repeatRead(() => spawnSync(ffmpeg, args, { encoding: "utf8", timeout: 180000, maxBuffer: 8 * 1024 * 1024 }));
+      if (batch.error || (batch.status === 0 && !batch.stderr.trim()) || !isInvalidSubtitleUtf8(batch.stderr)) return [];
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const detected = [];
+  for (const index of unique) {
+    const utf8 = runSubtitleSrt(file, `0:${index}`, ffmpeg, "text");
+    if (!utf8.error && isInvalidSubtitleUtf8(utf8.stderr)) detected.push(index);
+  }
+  return detected;
+}
 
 function isTextSubtitleStream(stream) {
   const type = String(stream?.codec_type || stream?.type || "").toLowerCase();
@@ -18,12 +87,9 @@ function isTextSubtitleStream(stream) {
 function canonicalSubtitleSrt(file, selector, tools, cache = null) {
   const key = `${file}\0${selector}`;
   if (cache?.has(key)) return cache.get(key);
-  const run = repeatRead(() => spawnSync(tools.ffmpeg, ["-hide_banner", "-v", "error", "-nostdin", "-xerror", "-copyts", "-i", file,
-    "-map", selector, "-c:s", "text", "-f", "srt", "pipe:1"],
-  { encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 }));
-  if (run.error || run.status !== 0 || run.stderr.trim()) return null;
-  if (cache) cache.set(key, run.stdout);
-  return run.stdout;
+  const { text } = decodeSubtitleSrt(file, selector, tools.ffmpeg);
+  if (cache) cache.set(key, text);
+  return text;
 }
 
 function prewarmCanonicalSubtitles(file, selectors, tools, cache = new Map()) {
@@ -152,6 +218,10 @@ function verifyTextSubtitleSemantic(sourceFile, sourceSelector, candidateFile, c
 
 module.exports = {
   TEXT_SUBTITLE_CODECS,
+  LEGACY_SUBTITLE_CHARENC,
+  isInvalidSubtitleUtf8,
+  decodeSubtitleSrt,
+  detectCp1252SubtitleStreams,
   isTextSubtitleStream,
   canonicalSubtitleSrt,
   prewarmCanonicalSubtitles,

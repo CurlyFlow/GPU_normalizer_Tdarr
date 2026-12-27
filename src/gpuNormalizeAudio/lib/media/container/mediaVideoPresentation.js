@@ -79,11 +79,18 @@ function promotedVideoPackets(sourceFile, candidateFile, sourceOrdinal, candidat
       assert.equal(BigInt(row[1]) + shift, ticks(sample.dts), "Stored video DTS differs");
       assert.equal(BigInt(row[2]) + shift, ticks(sample.pts), "Stored video PTS differs");
       const duration = ticks(sample.duration);
+      const subMs = base.d > 1000n * base.n;
       if (original) {
         const before = BigInt(row[3]), denominator = 1000000000n * base.n;
         const low = defaults * base.d / denominator, high = (defaults * base.d + denominator - 1n) / denominator;
-        assert.ok(before === duration || ([low, high].includes(before) && (!sample.isLast || [low, high].includes(duration))),
-          "Original video presentation duration changed");
+        const minDefault = subMs && low > 1n ? low - 1n : low;
+        const maxDefault = subMs ? high + 1n : high;
+        const withinDefault = value => value >= minDefault && value <= maxDefault;
+        const absDiff = (a, b) => (a > b ? a - b : b - a);
+        assert.ok(before === duration
+          || (withinDefault(before) && (!sample.isLast || withinDefault(duration)))
+          || (subMs && sample.isLast && absDiff(duration, before) <= 1n),
+        "Original video presentation duration changed");
         const end = BigInt(row[2]) + before;
         if (originalEnd === null || end > originalEnd) originalEnd = end;
       }
@@ -91,8 +98,15 @@ function promotedVideoPackets(sourceFile, candidateFile, sourceOrdinal, candidat
       yield row.join(", ");
     }
     assert.equal(index, native.samples.length, "Stored video sample coverage differs");
-    if (original) assert.equal(originalEnd + shift, native.endpoint * base.d / (native.rate * base.n),
-      "Original video presentation endpoint changed");
+    if (original) {
+      const expectedEnd = native.endpoint * base.d / (native.rate * base.n);
+      const endpointDelta = originalEnd + shift - expectedEnd;
+      // Preserve exact endpoint matching on 1/1000 ticks; allow ±1 source tick rounding
+      // on sub-millisecond timebases (e.g. 1/20000 Matroska DefaultDuration rounding).
+      const endpointTolerance = base.d > 1000n * base.n ? 1n : 0n;
+      assert.ok((endpointDelta < 0n ? -endpointDelta : endpointDelta) <= endpointTolerance,
+        "Original video presentation endpoint changed");
+    }
   }
   return { source: canonical(source, true), output: canonical(output, false) };
 }

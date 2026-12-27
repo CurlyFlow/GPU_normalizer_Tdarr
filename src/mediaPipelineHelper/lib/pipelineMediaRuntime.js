@@ -15,6 +15,7 @@ const { verifyMediaSanity } = require("./media/evidence/mediaSanityProbe");
 const { verifyAudioHop, verifyFinish } = require("./pipelineFinish");
 const { retainedReceipt } = require("./media/evidence/mediaEvidenceFiles");
 const { inspectMedia } = require("./media/evidence/mediaSourceProbe");
+const { LEGACY_SUBTITLE_CHARENC, isInvalidSubtitleUtf8 } = require("./media/evidence/mediaSubtitleEvidence");
 const { cleanLogText } = require("./common");
 const {
   buildMp4LeadingChapterMetadata,
@@ -214,7 +215,9 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
         inputFileObj: args.inputFileObj, logFullCliOutput: args.logFullCliOutput,
         updateWorker: args.updateWorker, args });
       try {
-        requireCliSuccess(await cli.runCli(), cli.cancelled, label, cliOutput);
+        const result = await cli.runCli();
+        requireCliSuccess(result, cli.cancelled, label, cliOutput);
+        return cliOutput.raw(result.errorLogFull);
       } catch (error) {
         for (const target of ownedExtras) await fs.rm(target, { force: true });
         throw error;
@@ -275,9 +278,26 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
     },
     async extractSubtitle(args, stream, target) {
       const temporary = path.join(path.dirname(target), `.subtitle-${randomUUID()}.srt`);
+      const ffmpeg = mediaTools(args).ffmpeg;
+      const run = (inputPrefix = []) => runFfmpeg(args, "Subtitle extraction", ffmpeg, temporary,
+        ["-nostdin", "-n", "-copyts", ...inputPrefix, "-i", args.inputFileObj._id, "-map", stream, "-c:s", "srt", temporary]);
+      const retryCp1252 = async () => {
+        const stderr = await run(["-sub_charenc", LEGACY_SUBTITLE_CHARENC]);
+        if (isInvalidSubtitleUtf8(stderr)) {
+          throw withDiagnostic(new Error("Subtitle extraction failed (invalid UTF-8 after CP1252 fallback); original package retained"), stderr);
+        }
+      };
       try {
-        await runFfmpeg(args, "Subtitle extraction", mediaTools(args).ffmpeg, temporary,
-          ["-nostdin", "-n", "-copyts", "-i", args.inputFileObj._id, "-map", stream, "-c:s", "srt", temporary]);
+        let needsCp1252 = false;
+        try {
+          needsCp1252 = isInvalidSubtitleUtf8(await run());
+        } catch (error) {
+          if (error.code === "PIPELINE_CANCELLED" || !isInvalidSubtitleUtf8(`${error.diagnostic || ""}\n${error.message || ""}`)) {
+            throw error;
+          }
+          needsCp1252 = true;
+        }
+        if (needsCp1252) await retryCp1252();
         await fs.link(temporary, target);
       } finally {
         await fs.rm(temporary, { force: true });

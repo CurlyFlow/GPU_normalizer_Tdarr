@@ -5,7 +5,7 @@ const { confirmFileDigest, sameFileGeneration, sameEvidence, retainedReceipt, wr
 const { PREPARATION_INTENT_SCHEMA, requirePreparationEvidence } = require("./pipeline/pipelinePreparationEvidence");
 const { inspectStreams } = require("./media/evidence/mediaSourceProbe");
 const { decoderIdentity } = require("./media/evidence/mediaEvidenceTools");
-const { planPreparation } = require("./pipelinePreparation");
+const { isValidCp1252SubtitleList, planPreparation } = require("./pipelinePreparation");
 const { mediaTools } = require("./media/evidence/mediaTools");
 const { pipelineSettings } = require("./pipelineSettings");
 const { bindSubtitleExtractions } = require("./pipelineSubtitleEvidence");
@@ -15,7 +15,11 @@ async function retainPreparationIntent(args, settings, directory) {
   const contract = { originalId: args.originalLibraryFile._id, preparedId: args.inputFileObj._id };
   const proof = requirePreparationEvidence(args, contract), mapping = args.variables.mediaPipelinePreparation;
   const actual = args.variables.mediaPipelinePreparationPlan;
-  if (!actual || Object.keys(actual).sort().join() !== "extractionFailed,sourceId,subtitles"
+  const actualKeys = actual ? Object.keys(actual).sort().join() : "";
+  const validActualShape = actualKeys === "extractionFailed,sourceId,subtitles"
+    || (actualKeys === "cp1252Subtitles,extractionFailed,sourceId,subtitles"
+      && isValidCp1252SubtitleList(actual.cp1252Subtitles) && actual.cp1252Subtitles.length > 0);
+  if (!validActualShape
       || typeof actual.extractionFailed !== "boolean" || actual.sourceId !== mapping.sourceId
       || JSON.stringify(settings) !== JSON.stringify(pipelineSettings(args.inputs))) {
     throw Error("Preparation lacks its executed policy manifest");
@@ -29,7 +33,7 @@ async function retainPreparationIntent(args, settings, directory) {
   }
   const original = { _id: contract.originalId, container: path.extname(contract.originalId).slice(1),
     ffProbeData: { streams: inspectStreams(contract.originalId, (prober.native || prober).executable) } };
-  const plan = planPreparation(original, original._id, settings);
+  const plan = planPreparation(original, original._id, settings, undefined, actual.cp1252Subtitles || []);
   if (!sameEvidence(actual.subtitles, bindSubtitleExtractions(plan.subtitleTargets, actual.extractionFailed))) {
     throw Error("Preparation subtitle bindings differ from their executed inventory");
   }

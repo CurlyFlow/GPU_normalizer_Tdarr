@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");
 const { DECODER_TRIMMED_PACKET_SAMPLES } = require("../../audio/audioSampleCounts");
@@ -77,6 +78,77 @@ function decodedFingerprintOnce(executable, file, index, format, channels, limit
   });
 }
 
+function readDemuxedPacketHashes(executable, file, index) {
+  return repeatMissed(() => new Promise((resolve, reject) => {
+    const child = spawn(executable, ["-v", "error", "-select_streams", `a:${index}`,
+      "-show_packets", "-show_entries", "packet=size,data_hash:packet_side_data=",
+      "-of", "flat", "-show_data_hash", "sha256", file], { stdio: ["ignore", "pipe", "pipe"] });
+    const lifetime = ownProcessLifetime(child);
+    const digest = crypto.createHash("sha256");
+    let failure = null, stderr = "", diagnosticBytes = 0, pending = "", packets = 0, pendingSize = null;
+    const stop = error => { failure ??= error; lifetime.stop(); };
+    const cancelLimit = limitRunningTime(900000, () => stop(Error("Demuxed packet inspection deadline exceeded")));
+    const consume = line => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      if (pendingSize === null) {
+        const match = trimmed.match(/^packets\.packet\.(\d+)\.size="([1-9]\d*)"$/);
+        if (!match || Number(match[1]) !== packets) return stop(Error("Invalid demuxed packet evidence"));
+        pendingSize = match[2];
+        return;
+      }
+      const match = trimmed.match(/^packets\.packet\.(\d+)\.data_hash="SHA256:([a-fA-F0-9]{64})"$/);
+      if (!match || Number(match[1]) !== packets) return stop(Error("Invalid demuxed packet evidence"));
+      digest.update(`${pendingSize}:${match[2].toLowerCase()}\n`);
+      pendingSize = null;
+      packets += 1;
+    };
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", chunk => {
+      if (failure) return;
+      pending += chunk;
+      let start = 0, newline;
+      while ((newline = pending.indexOf("\n", start)) >= 0) {
+        consume(pending.slice(start, newline));
+        start = newline + 1;
+      }
+      if (start > 0) pending = pending.slice(start);
+      if (pending.length > 65536) stop(Error("Demuxed packet evidence line exceeds 64KiB"));
+    });
+    child.stderr.on("data", chunk => {
+      diagnosticBytes += chunk.length;
+      if (diagnosticBytes > 16384) return stop(Error("Demuxed packet diagnostics exceed 16KiB"));
+      stderr += chunk.toString("utf8");
+      if (stderr.includes("\n") && unexpectedMediaDiagnostics(stderr)) stop(Error("Demuxed packet inspection emitted diagnostics"));
+    });
+    child.stdout.on("error", stop);
+    child.stderr.on("error", stop);
+    child.on("error", () => { failure ??= Error("Demuxed packet inspector could not start"); lifetime.kill(); });
+    child.once("close", async (code, signal) => {
+      try {
+        await lifetime.closed;
+        if (!failure && pending) consume(pending);
+        if (!failure && unexpectedMediaDiagnostics(stderr)) failure = Error("Demuxed packet inspection emitted diagnostics");
+        if (failure || signal || code !== 0 || pendingSize !== null || packets === 0) {
+          throw failure || Error("Demuxed packet inspection incomplete");
+        }
+        resolve({ packets, sha256: digest.digest("hex") });
+      } catch (error) { reject(withDiagnostic(error, stderr)); }
+      finally { cancelLimit(); }
+    });
+  }));
+}
+
+async function compareDemuxedPacketPayloads(sourceFile, sourceIndex, candidateFile, candidateIndex, ffprobePath) {
+  const [before, after] = await Promise.all([
+    readDemuxedPacketHashes(ffprobePath, sourceFile, sourceIndex),
+    readDemuxedPacketHashes(ffprobePath, candidateFile, candidateIndex),
+  ]);
+  if (before.packets !== after.packets) throw Error("Encoded packet count changed");
+  if (before.sha256 !== after.sha256) throw Error("Encoded packet payload changed");
+  return { packets: before.packets };
+}
+
 const COMPARE_STREAM_CONCURRENCY = 2;
 
 async function verifyCopiedAudio({
@@ -130,9 +202,15 @@ async function verifyCopiedAudio({
       ]);
       if (sourceOutcome.status === "rejected" && before.codec_name === after.codec_name && directory
           && /Copied audio decoder emitted diagnostics|Copied audio decode incomplete/.test(sourceOutcome.reason?.message || "")) {
-        const copied = comparePacketPayloads(
-          framehash(sourceFile, `0:a:${map.sourceIndex}`, "copy", ffmpegPath, directory, null, evidenceCache),
-          framehash(candidateFile, `0:a:${map.candidateIndex}`, "copy", ffmpegPath, directory, null, evidenceCache));
+        let copied;
+        try {
+          copied = comparePacketPayloads(
+            framehash(sourceFile, `0:a:${map.sourceIndex}`, "copy", ffmpegPath, directory, null, evidenceCache),
+            framehash(candidateFile, `0:a:${map.candidateIndex}`, "copy", ffmpegPath, directory, null, evidenceCache));
+        } catch (error) {
+          if (!ffprobePath || !/Non-monotonic DTS/i.test(error?.message || "")) throw error;
+          copied = await compareDemuxedPacketPayloads(sourceFile, map.sourceIndex, candidateFile, map.candidateIndex, ffprobePath);
+        }
         evidence.packetCopyFallback = true;
         evidence.packets = copied.packets;
         evidence.status = "pass";
@@ -149,10 +227,19 @@ async function verifyCopiedAudio({
         // Every original sample must be there, in place, out of the very same packets: then what
         // follows is the last packet's own padding. Side data is where Matroska states its trim.
         assert.ok(directory, "Copied audio decoded samples changed");
-        comparePacketPayloads(
-          framehash(sourceFile, `0:a:${map.sourceIndex}`, "copy", ffmpegPath, directory, null, evidenceCache),
-          framehash(candidateFile, `0:a:${map.candidateIndex}`, "copy", ffmpegPath, directory, null, evidenceCache),
-          { sideData: false });
+        try {
+          comparePacketPayloads(
+            framehash(sourceFile, `0:a:${map.sourceIndex}`, "copy", ffmpegPath, directory, null, evidenceCache),
+            framehash(candidateFile, `0:a:${map.candidateIndex}`, "copy", ffmpegPath, directory, null, evidenceCache),
+            { sideData: false });
+        } catch (error) {
+          // Source MKVs with backward/non-monotonic DTS fail FFmpeg's framehash copy muxer
+          // even when every packet and decoded sample matches. Verify packet hashes directly
+          // from the demuxer when ffprobe is available, and always require exact decoded PCM prefix.
+          if (!ffprobePath || !/Non-monotonic DTS/i.test(error?.message || "")) throw error;
+          await compareDemuxedPacketPayloads(sourceFile, map.sourceIndex, candidateFile, map.candidateIndex, ffprobePath);
+          evidence.nonMonotonicSourceDts = true;
+        }
         evidence.tailBytes = tail;
         evidence.candidate = await decodedFingerprint(ffmpegPath, candidateFile, map.candidateIndex, format, channels, evidence.source.bytes);
       }

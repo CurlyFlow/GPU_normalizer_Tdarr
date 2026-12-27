@@ -5,7 +5,13 @@ const path = require("node:path");
 const { recoverInput } = require("./pipelineInputRecovery");
 const { bindPreparationMap } = require("./pipeline/pipelinePreparationMap");
 const { bindSubtitleExtractions } = require("./pipelineSubtitleEvidence");
-const { subtitleCues, visibleCues } = require("./media/evidence/mediaSubtitleEvidence");
+const {
+  LEGACY_SUBTITLE_CHARENC,
+  detectCp1252SubtitleStreams,
+  subtitleCues,
+  visibleCues,
+} = require("./media/evidence/mediaSubtitleEvidence");
+const { mediaTools } = require("./media/evidence/mediaTools");
 const {
   MP4_CONVERTIBLE_SUBTITLE_CODECS,
   pushChapterCarrierExclusions,
@@ -75,7 +81,18 @@ function companionOverlaps(target) {
   return false;
 }
 
-function planPreparation(file, original, settings, exists = fs.existsSync) {
+function isValidCp1252SubtitleList(value) {
+  return Array.isArray(value)
+    && value.length <= 256
+    && value.every((index, i) => Number.isInteger(index) && index >= 0 && (i === 0 || index > value[i - 1]));
+}
+
+function isEmbeddedTextSubtitle(stream) {
+  return stream.codec_type === "subtitle"
+    && (MP4_CONVERTIBLE_SUBTITLE_CODECS.has(stream.codec_name) || stream.codec_name === "ssa");
+}
+
+function planPreparation(file, original, settings, exists = fs.existsSync, cp1252Subtitles = []) {
   const streams = file.ffProbeData?.streams;
   if (!Array.isArray(streams) || streams.length === 0) {
     throw new Error("Media stream metadata is unavailable; refresh the probe before preparation");
@@ -117,9 +134,22 @@ function planPreparation(file, original, settings, exists = fs.existsSync) {
     && stream.codec_name === "hevc" && stream.extradata_size === 23) : []);
   // nofillin prevents guessed HEVC DTS, but also suppresses audio DTS and
   // collapses copied audio timestamps. Isolate that demuxer to in-band video.
-  if (inBand.size) inputs.push("-fflags", "+nofillin", ...shiftedInputs(["-i", file._id], unfilledInputShift(shift, formatStart)));
-  const maps = inBand.size
-    ? retained.flatMap(stream => ["-map", `${inBand.has(stream) ? 1 : 0}:${stream.index}`])
+  let nextInputIndex = 1;
+  let inBandInputIndex = null;
+  if (inBand.size) {
+    inBandInputIndex = nextInputIndex;
+    nextInputIndex += 1;
+    inputs.push("-fflags", "+nofillin", ...shiftedInputs(["-i", file._id], unfilledInputShift(shift, formatStart)));
+  }
+  const cp1252Requested = new Set(Array.isArray(cp1252Subtitles) ? cp1252Subtitles : []);
+  const cp1252 = new Set(promoteMp4 ? retained.filter(stream => isEmbeddedTextSubtitle(stream) && cp1252Requested.has(stream.index)) : []);
+  let cp1252InputIndex = null;
+  if (cp1252.size) {
+    cp1252InputIndex = nextInputIndex;
+    inputs.push("-sub_charenc", LEGACY_SUBTITLE_CHARENC, ...shiftedInputs(["-i", file._id], shift));
+  }
+  const maps = (inBand.size || cp1252.size)
+    ? retained.flatMap(stream => ["-map", `${inBand.has(stream) ? inBandInputIndex : (cp1252.has(stream) ? cp1252InputIndex : 0)}:${stream.index}`])
     : ["-map", "0", ...removed.flatMap((s) => ["-map", `-0:${s.index}`])];
   const outputs = [...maps, "-map_metadata", "0", "-map_chapters", "0", "-c", "copy"];
   pushChapterCarrierExclusions(outputs, container, streams);
@@ -175,15 +205,29 @@ async function prepareMedia(args, settings, runtime) {
     args.jobLog("Optional subtitle extraction failed; permitted embedded subtitles retained for final processing.");
   }
   // Companions now exist; the stream selection reads them like every later planner.
-  const plan = planPreparation(source, args.originalLibraryFile._id, settings);
+  const basePlan = planPreparation(source, args.originalLibraryFile._id, settings);
+  const promoteTextSubs = (basePlan.container === "mp4" && String(source.container || "").toLowerCase() === "mkv")
+    ? source.ffProbeData.streams.filter(stream => basePlan.retainedStreamIndices.includes(stream.index) && isEmbeddedTextSubtitle(stream))
+    : [];
+  const cp1252Subtitles = promoteTextSubs.length
+    ? detectCp1252SubtitleStreams(source._id, promoteTextSubs.map(stream => stream.index), mediaTools(args).ffmpeg)
+    : [];
+  const plan = cp1252Subtitles.length
+    ? planPreparation(source, args.originalLibraryFile._id, settings, undefined, cp1252Subtitles)
+    : basePlan;
   const subtitles = bindSubtitleExtractions(plan.subtitleTargets, extractionFailed);
   const prepared = plan.remuxRequired ? await runtime.execute(args, {
     label: "Preparing selected streams and subtitle companions", container: plan.container,
     inputs: plan.inputs, outputs: plan.outputs, carrierSource: source._id }) : args.inputFileObj;
   args.variables.mediaPipelinePreparation = bindPreparationMap(source, prepared,
     plan.retainedStreamIndices, args.originalLibraryFile._id);
-  args.variables.mediaPipelinePreparationPlan = { sourceId: source._id, extractionFailed, subtitles };
+  args.variables.mediaPipelinePreparationPlan = {
+    sourceId: source._id,
+    extractionFailed,
+    subtitles,
+    ...(cp1252Subtitles.length ? { cp1252Subtitles } : {}),
+  };
   return prepared;
 }
 
-module.exports = { planPreparation, prepareMedia };
+module.exports = { isValidCp1252SubtitleList, planPreparation, prepareMedia };

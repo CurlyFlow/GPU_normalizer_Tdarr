@@ -5,7 +5,7 @@ const path = require("node:path");
 const { readRetainedReceipt, confirmFileDigest, sameFileGeneration, sameEvidence } = require("./media/evidence/mediaEvidenceFiles");
 const { PREPARATION_INTENT_SCHEMA, requirePreparationEvidence } = require("./pipeline/pipelinePreparationEvidence");
 const { bindPreparationMap, sourceClockTickForFile } = require("./pipeline/pipelinePreparationMap");
-const { planPreparation } = require("./pipelinePreparation");
+const { isValidCp1252SubtitleList, planPreparation } = require("./pipelinePreparation");
 const { inspectStreams } = require("./media/evidence/mediaSourceProbe");
 const { approveAudioSelectionIntent, audioSelectionInputs, planAudioValueSelection } = require("./audio/audioValueSelection");
 const { validateReceipt } = require("./media/clock/mediaClockProtocol");
@@ -75,7 +75,11 @@ function preparationChain(request, tools, digestCache) {
   const source = { _id: intent.sourceInput.file, container: path.extname(request.originalFile).slice(1),
     ffProbeData: { streams: inspectStreams(request.originalFile, tools.ffprobe) } };
   const candidate = { _id: request.preparedFile, ffProbeData: { streams: inspectStreams(request.preparedFile, tools.ffprobe) } };
-  const plan = planPreparation(source, request.originalFile, request.settings);
+  if (intent.actual.cp1252Subtitles !== undefined
+      && (!isValidCp1252SubtitleList(intent.actual.cp1252Subtitles) || intent.actual.cp1252Subtitles.length === 0)) {
+    throw Error("Finish lacks valid preparation subtitle encoding manifest");
+  }
+  const plan = planPreparation(source, request.originalFile, request.settings, undefined, intent.actual.cp1252Subtitles || []);
   assert.ok(sameEvidence(intent.actual.subtitles, bindSubtitleExtractions(plan.subtitleTargets, intent.actual.extractionFailed)),
     "Subtitle extraction inventory changed after preparation");
   assert.deepEqual(bindPreparationMap(source, candidate, plan.retainedStreamIndices, request.originalFile), intent.mapping,

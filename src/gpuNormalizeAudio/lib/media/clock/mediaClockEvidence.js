@@ -206,8 +206,12 @@ function createAudioTimelineAccumulator(rate, tick = null) {
     && tick.numerator > 0n && tick.denominator > 0n
     && tick.numerator * BigInt(rate) > tick.denominator ? tick : null;
   const segments = [];
+  const positiveGaps = [];
   let samples = 0n;
   let previousEnd = null;
+  let previousStart = null;
+  let hasBackwardPts = false;
+  let hasBackwardStart = false;
   return {
     push({ start: rawStart, frameSamples }) {
       assert.ok(typeof frameSamples === 'bigint' && frameSamples > 0n, 'Invalid decoded audio frame size');
@@ -220,21 +224,26 @@ function createAudioTimelineAccumulator(rate, tick = null) {
       const start = rawStart ?? previousEnd;
       assert.ok(typeof start.numerator === 'bigint' && typeof start.denominator === 'bigint'
         && start.denominator > 0n, 'Invalid native audio PTS');
+      if (previousStart !== null && subtract(start, previousStart).numerator < 0n) {
+        hasBackwardStart = true;
+      }
       let continuous = false;
+      let gapDelta = null;
       if (previousEnd !== null) {
+        const delta = subtract(start, previousEnd);
         if (!coarseTick) {
-          continuous = sameTime(start, previousEnd);
+          continuous = delta.numerator === 0n;
         } else {
-          const withinCoarse = (delta) => {
-            const absNum = delta.numerator < 0n ? -delta.numerator : delta.numerator;
-            return absNum * coarseTick.denominator <= 2n * coarseTick.numerator * delta.denominator;
+          const withinCoarse = (diff) => {
+            const absNum = diff.numerator < 0n ? -diff.numerator : diff.numerator;
+            return absNum * coarseTick.denominator <= 2n * coarseTick.numerator * diff.denominator;
           };
           // Coarse container timebases (e.g. Matroska 1/1000s) quantize frame PTS
           // onto `coarseTick` and may step by 1 tick for PAL/NTSC sync; Matroska
           // FLAC lacing also accumulates sub-tick truncation across a lace before
           // snapping back onto the segment's linear clock. Real drops/cuts/overlaps
           // (> 2 ticks from both previousEnd and segment anchor) remain discontinuities.
-          continuous = withinCoarse(subtract(start, previousEnd));
+          continuous = withinCoarse(delta);
           if (!continuous) {
             const anchor = segments[segments.length - 1];
             const expected = {
@@ -244,18 +253,29 @@ function createAudioTimelineAccumulator(rate, tick = null) {
             continuous = withinCoarse(subtract(start, expected));
           }
         }
+        if (!continuous) {
+          if (delta.numerator < 0n) hasBackwardPts = true;
+          else if (delta.numerator > 0n) gapDelta = delta;
+        }
       }
       if (!continuous) {
         assert.ok(segments.length < 100000, 'Too many audio discontinuities');
         segments.push({ samples, start });
+        if (gapDelta) positiveGaps.push({ samples, start, delta: gapDelta });
       }
+      previousStart = start;
       previousEnd = { numerator: start.numerator * BigInt(rate) + frameSamples * start.denominator,
         denominator: start.denominator * BigInt(rate) };
       samples += frameSamples;
     },
     finish() {
       assert.ok(samples > 0n, 'Missing decoded audio frames');
-      return coarseTick ? { samples, segments, rate, coarseTick } : { samples, segments, rate };
+      const result = coarseTick ? { samples, segments, rate, coarseTick } : { samples, segments, rate };
+      if (hasBackwardPts) result.hasBackwardPts = true;
+      if (hasBackwardStart) result.hasBackwardStart = true;
+      if (positiveGaps.length) result.positiveGaps = positiveGaps;
+      if (previousEnd !== null) result.lastEnd = previousEnd;
+      return result;
     },
   };
 }
@@ -300,14 +320,51 @@ function compareAudioTimelines(before, after, offset, expectedDecodedSamples = n
     const firstShift = subtract(after.segments[0].start, before.segments[0].start);
     assert.ok(copyTail === null ? sameTime(firstShift, offset) : sameWithinTick(firstShift, offset),
       `Audio timeline changed relative to video at first sample: ${firstShift.numerator}/${firstShift.denominator}s, expected ${offset.numerator}/${offset.denominator}s`);
+    const tail = copyTail !== null && after.rate === before.rate ? after.samples - before.samples : 0n;
     if (expectedDecodedSamples === null) {
-      const tail = copyTail !== null && after.rate === before.rate ? after.samples - before.samples : 0n;
       assert.ok((tail > 0n && tail < copyTail) || sameTime({ numerator: after.samples, denominator: BigInt(after.rate) },
         { numerator: before.samples, denominator: BigInt(before.rate) }),
       `Decoded audio timeline duration changed: original=${before.samples}/${before.rate}s candidate=${after.samples}/${after.rate}s`);
     } else {
       assert.equal(after.samples, expectedDecodedSamples,
         `Normalized audio decoded samples differ: expected=${expectedDecodedSamples} candidate=${after.samples}`);
+    }
+    // Coarse MKV sources with backward/overlapping PTS get clamped monotonically (+1/rate ticks)
+    // during MKV->MP4 copy by movenc, multiplying intermediate segments. Accept only when source
+    // itself is coarse and backward, candidate is monotonically non-decreasing with clamped
+    // overlapping ticks, decoded sample count + start/end span match, and zero new/widened/shifted
+    // positive forward gaps were introduced.
+    if (before.coarseTick && before.hasBackwardPts && expectedDecodedSamples === null
+        && !after.hasBackwardStart && after.hasBackwardPts) {
+      assert.ok(before.lastEnd && after.lastEnd, 'Missing audio timeline endpoint');
+      const expectedEndShift = tail > 0n
+        ? { numerator: offset.numerator * BigInt(after.rate) + tail * offset.denominator,
+          denominator: offset.denominator * BigInt(after.rate) }
+        : offset;
+      const endShift = subtract(after.lastEnd, before.lastEnd);
+      assert.ok(sameWithinTick(endShift, expectedEndShift),
+        `Audio timeline end changed relative to video: ${endShift.numerator}/${endShift.denominator}s, expected ${expectedEndShift.numerator}/${expectedEndShift.denominator}s`);
+      const beforeGaps = before.positiveGaps || [];
+      const afterGaps = after.positiveGaps || [];
+      let cursor = 0;
+      for (const gap of afterGaps) {
+        while (cursor < beforeGaps.length
+          && beforeGaps[cursor].samples * BigInt(after.rate) < gap.samples * BigInt(before.rate)) {
+          cursor += 1;
+        }
+        const prior = beforeGaps[cursor];
+        assert.ok(prior && sameTime({ numerator: gap.samples, denominator: BigInt(after.rate) },
+          { numerator: prior.samples, denominator: BigInt(before.rate) }),
+        `Audio forward gap added at sample ${gap.samples}`);
+        const shift = subtract(gap.start, prior.start);
+        assert.ok(sameWithinTick(shift, offset),
+          `Audio forward gap shifted at sample ${gap.samples}: ${shift.numerator}/${shift.denominator}s, expected ${offset.numerator}/${offset.denominator}s`);
+        const growth = subtract(gap.delta, prior.delta);
+        assert.ok(growth.numerator <= 0n || sameWithinTick(gap.delta, prior.delta),
+          `Audio forward gap widened at sample ${gap.samples}`);
+        cursor += 1;
+      }
+      return { samples: String(after.samples), segments: after.segments.length };
     }
     const describe = timeline => JSON.stringify(timeline.segments.slice(0, 8).map(segment => ({
       sample: String(segment.samples), rate: timeline.rate,
