@@ -9,13 +9,14 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-from native_build_inputs import identity, assert_inputs, tree_inputs, compiler_inputs, read_record, write_record, admit_build_root
+from native_build_inputs import identity, assert_inputs, tree_inputs, compiler_inputs, read_record, write_record, admit_build_root, shared_repo_root
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'work/ffmpeg-loudnorm-cuda-filter/jellyfin-ffmpeg-v7.1.2-2'
-NASM_DIR = ROOT / 'work/ffmpeg-loudnorm-cuda-filter/tools/nasm-2.16.03'
+SHARED_ROOT = shared_repo_root(ROOT)
+SOURCE = SHARED_ROOT / 'work/ffmpeg-loudnorm-cuda-filter/jellyfin-ffmpeg-v7.1.2-2'
+NASM_DIR = SHARED_ROOT / 'work/ffmpeg-loudnorm-cuda-filter/tools/nasm-2.16.03'
 PATCH = ROOT / 'scripts/aacenc_mt.patch'
-BUILDS = ROOT / 'work/runtime-aac-encode'
+BUILDS = SHARED_ROOT / 'work/runtime-aac-encode'
 ARTIFACT = Path('runtime/bin/aac_encode_mt')
 ARCHIVES = (
     'libavformat/libavformat.a',

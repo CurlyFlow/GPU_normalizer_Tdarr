@@ -110,7 +110,7 @@ function buildQualityTasks(root, { skipLocal = false } = {}) {
   }
   if (!skipLocal) {
     for (const name of ["audio-rejection", "mp4-chapter", "pipeline-lifecycle", "pipeline-in-place", "pipeline-media", "measurement-store"]) {
-      const file = `work/${name}.test.mjs`;
+      const file = `work/tests/${name}.test.mjs`;
       if (exists(file)) contracts(`contracts-${name}`, process.execPath, ["--test", file]);
     }
   }

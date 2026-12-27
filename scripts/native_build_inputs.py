@@ -49,6 +49,47 @@ def assert_inputs(inputs):
         raise ValueError('Native build source, tool or output changed')
 
 
+def shared_repo_root(repo_root: Path) -> Path:
+    """Resolve the main repository root for linked/detached git worktrees without spawning git."""
+    ffmpeg_rel = Path('work/ffmpeg-loudnorm-cuda-filter/jellyfin-ffmpeg-v7.1.2-2')
+    if (repo_root / ffmpeg_rel).is_dir():
+        return repo_root
+    git_file = repo_root / '.git'
+    try:
+        if not git_file.is_file():
+            return repo_root
+        content = git_file.read_text(encoding='utf-8').strip()
+        if not content.startswith('gitdir:'):
+            return repo_root
+        raw_gitdir = content[len('gitdir:'):].strip()
+        if not raw_gitdir:
+            return repo_root
+        gitdir = Path(raw_gitdir)
+        if not gitdir.is_absolute():
+            gitdir = repo_root / gitdir
+        gitdir = gitdir.resolve(strict=True)
+        commondir_file = gitdir / 'commondir'
+        if commondir_file.is_file():
+            raw_common = commondir_file.read_text(encoding='utf-8').strip()
+            if not raw_common:
+                return repo_root
+            common = Path(raw_common)
+            if not common.is_absolute():
+                common = gitdir / common
+            common = common.resolve(strict=True)
+        elif gitdir.parent.name == 'worktrees':
+            common = gitdir.parent.parent.resolve(strict=True)
+        else:
+            return repo_root
+        if common.name == '.git' and common.is_dir():
+            candidate = common.parent
+            if (candidate / ffmpeg_rel).is_dir() or (candidate / 'work/tools').is_dir():
+                return candidate
+    except (OSError, ValueError):
+        return repo_root
+    return repo_root
+
+
 def admit_build_root(root: Path):
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     info = root.lstat()

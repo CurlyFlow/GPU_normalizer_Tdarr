@@ -20,7 +20,7 @@ function tdarrToolDomains(root) {
   return [...declared[1].matchAll(/'([a-z][a-z0-9_-]*)'/g)].map(match => `${tdarrToolRoot}/${match[1]}`)
 }
 
-const toolingSourceDirectories = Object.freeze(['scripts', 'tools', 'tools/fabrik', tdarrToolRoot, 'work/compare'])
+const toolingSourceDirectories = Object.freeze(['scripts', 'tools', 'tools/fabrik', tdarrToolRoot, 'work/compare', 'work/tests'])
 
 function runtimeBuildOutput(file) {
   if (tdarrGeneratedArtifacts.includes(file)) return true
@@ -35,12 +35,12 @@ function runtimeBuildOutput(file) {
 }
 
 function maintainedToolingFiles(root) {
-  return [...toolingSourceDirectories, ...tdarrToolDomains(root), 'work'].flatMap(relative => {
+  return [...toolingSourceDirectories, ...tdarrToolDomains(root)].flatMap(relative => {
     const directory = path.join(root, relative)
     if (!fs.existsSync(directory)) return []
     if (!fs.lstatSync(directory).isDirectory()) throw Error(`Source directory is not a regular directory: ${relative}`)
     return fs.readdirSync(directory, { withFileTypes: true }).filter(entry => !entry.isDirectory()
-      && (relative !== 'work' || /\.(?:js|mjs|cjs|py)$/.test(entry.name)))
+      && (relative !== 'work/tests' || /\.(?:js|mjs|cjs|py)$/.test(entry.name)))
       .map(entry => {
         if (!entry.isFile()) throw Error(`Source is not a regular file: ${relative}/${entry.name}`)
         return path.posix.join(relative, entry.name)
@@ -74,14 +74,14 @@ function discoverTests(root, definitions) {
 
 function discoverLocalNodeTests(root) {
   return discoverTests(root, [
-    ['work', /^.+\.test\.mjs$/],
+    ['work/tests', /^.+\.test\.mjs$/],
     ['work/tdarr.d', /^test_.+\.mjs$/],
     ['tools', /^.+\.test\.mjs$/],
   ])
 }
 
 function discoverLocalPythonTests(root) {
-  return discoverTests(root, [['work', /^test_.+\.py$/], ['work/tdarr.d', /^test_.+\.py$/]])
+  return discoverTests(root, [['work/tests', /^test_.+\.py$/], ['work/tdarr.d', /^test_.+\.py$/]])
 }
 
 exports.productSourceRoots = productSourceRoots

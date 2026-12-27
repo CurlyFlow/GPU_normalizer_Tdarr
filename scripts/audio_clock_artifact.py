@@ -9,11 +9,12 @@ import shlex
 import shutil
 import subprocess
 import tempfile
-from native_build_inputs import identity, compiler_inputs, read_record, write_record, admit_build_root
+from native_build_inputs import identity, compiler_inputs, read_record, write_record, admit_build_root, shared_repo_root
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'work/ffmpeg-loudnorm-cuda-filter/jellyfin-ffmpeg-v7.1.2-2'
-BUILDS = ROOT / 'work/runtime-audio-clock'
+SHARED_ROOT = shared_repo_root(ROOT)
+SOURCE = SHARED_ROOT / 'work/ffmpeg-loudnorm-cuda-filter/jellyfin-ffmpeg-v7.1.2-2'
+BUILDS = SHARED_ROOT / 'work/runtime-audio-clock'
 ARTIFACT = Path('runtime/bin/audio_clock_mux')
 ARCHIVES = ('libavformat/libavformat.a', 'libavcodec/libavcodec.a', 'libavutil/libavutil.a')
 SDK_OUTPUTS = (*ARCHIVES, 'config.h', 'config_components.h', 'libavutil/avconfig.h', 'libavutil/ffversion.h')
