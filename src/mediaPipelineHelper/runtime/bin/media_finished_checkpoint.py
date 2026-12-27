@@ -25,8 +25,9 @@ def retention_root(authority, original):
     return authority.state_root / (identity + '.retention')
 
 
-def has_retained_source(authority, output):
-    """A rename before checkpoint can veto pruning or reprocessing, never permit Move."""
+def retained_source_origins(authority, output):
+    """Return matching (retention_root, origin) pairs for an output path."""
+    matches = []
     for root in state_records(authority.state_root, '*.retention'):
         folder = root / 'original'
         if root.is_symlink() or folder.is_symlink():
@@ -36,8 +37,15 @@ def has_retained_source(authority, output):
         for entry in folder.iterdir():
             origin = output.with_name(entry.name)
             if origin != output and origin.with_suffix('.mp4') == output and retention_root(authority, origin) == root:
-                return True
-    return False
+                if entry.is_symlink():
+                    raise ValueError('Unsafe retained original directory')
+                matches.append((root, origin))
+    return matches
+
+
+def has_retained_source(authority, output):
+    """A rename before checkpoint can veto pruning or reprocessing, never permit Move."""
+    return bool(retained_source_origins(authority, output))
 
 
 def checkpoint_prefix(authority):

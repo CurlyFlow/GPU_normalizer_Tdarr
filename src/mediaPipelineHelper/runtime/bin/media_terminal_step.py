@@ -70,7 +70,7 @@ def finalize_move(request, read_staged, read_file=None, *, min_file_size_bytes=0
             if (resume and not rescan_published and paths['acceptance'].exists()
                     and is_legacy_sanity_admission(private_json(paths['acceptance']))):
                 return restore_legacy_replacement(authority, scope, paths, file)
-            result = verified_continuation(authority, scope, paths)
+            result = verified_continuation(authority, scope, paths, heal_checkpoint=True)
             if resume:
                 return {'resumeFinished': True, **result}
             if any(request[key] != result[key] for key in ('processingAudit', 'replacement')):

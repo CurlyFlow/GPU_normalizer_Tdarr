@@ -5,6 +5,7 @@ media transformations and hold exact source/candidate/destination authority.
 """
 
 import fcntl
+import math
 import os
 from pathlib import Path
 import re
@@ -48,6 +49,47 @@ def same_retained_generation(actual, expected, renamed):
             and actual[7] == expected[7])
 
 
+def _valid_archive_str(entry):
+    return (isinstance(entry, list) and len(entry) == 8
+            and all(isinstance(part, str) and part.isdigit() for part in entry[:7])
+            and int(entry[4]) > 0
+            and isinstance(entry[7], str) and bool(re.fullmatch('[a-f0-9]{64}', entry[7])))
+
+
+def _validate_v3_retirement(retired, destination):
+    mode = retired.get('mode')
+    observed_at = retired.get('observedAt')
+    entity_ids = retired.get('entityIds')
+    archive_mode = retired.get('archiveIdentityMode')
+    if (mode not in ('exact', 'upgraded', 'pack')
+            or isinstance(observed_at, bool) or not isinstance(observed_at, (int, float))
+            or not math.isfinite(observed_at) or observed_at <= 0
+            or not isinstance(entity_ids, list) or not entity_ids
+            or any(type(eid) is not int or eid <= 0 for eid in entity_ids)
+            or len(set(entity_ids)) != len(entity_ids)
+            or archive_mode not in ('full', 'sampled-3mib')):
+        raise ValueError('Invalid retirement record')
+    if mode == 'pack':
+        archives = retired.get('archives')
+        if ('archive' in retired or not isinstance(archives, list) or len(entity_ids) < 2
+                or len(archives) != len(entity_ids) or not all(_valid_archive_str(item) for item in archives)):
+            raise ValueError('Invalid retirement record')
+        return
+    archive = retired.get('archive')
+    if 'archives' in retired or not _valid_archive_str(archive):
+        raise ValueError('Invalid retirement record')
+    if mode == 'exact':
+        if archive[4] != str(destination[4]):
+            raise ValueError('Invalid retirement record')
+        if archive_mode == 'full':
+            if archive[7] != destination[7]:
+                raise ValueError('Invalid retirement record')
+        elif is_full_sample(destination[4]):
+            raise ValueError('Invalid retirement record')
+    elif archive_mode == 'sampled-3mib' and is_full_sample(int(archive[4])):
+        raise ValueError('Invalid retirement record')
+
+
 def _validate_retirement(root, record, retired):
     if not re.fullmatch('[a-f0-9]{64}', retired['plan']):
         raise ValueError('Invalid retirement publication')
@@ -56,26 +98,36 @@ def _validate_retirement(root, record, retired):
     # A stock downloader leaves no registration; the record then carries Arr's download.
     registered = private_json(path.with_suffix('.history-registration'), missing_ok=True)
     registration = retired.get('registration', registered)
-    if registration is None or (registered is not None and registered != registration):
+    schema = retired.get('schema')
+    if schema == 'media-original-retirement.v3':
+        if registered is not None and registered != registration:
+            raise ValueError('Invalid retirement record')
+    elif registration is None or (registered is not None and registered != registration):
         raise ValueError('Invalid retirement record')
     transaction = [record, installed, private_json(path), private_json(path.with_suffix('.result')),
                    registration]
     head = private_json(path.with_suffix('.cleanup-state'))
-    first, second = retired['first'], retired['second']
     destination = _expected(installed['destinationIdentity'])
-    schema = retired.get('schema')
-    archive = retired.get('archive')
-    if (schema not in ('media-original-retirement.v1', 'media-original-retirement.v2')
+    if (schema not in ('media-original-retirement.v1', 'media-original-retirement.v2', 'media-original-retirement.v3')
             or 'state' in retired
             or head['state'] not in ('retiring', 'retired') or head != {**retired, 'state': head['state']}
             or retired['proof'] != publication_record_digest(transaction)
             or retired['retained'] != list(map(str, _expected(installed['retainedIdentity'])))
-            or not same_retained_generation(installed['retainedIdentity'], record['expected']['original'], True)
+            or not same_retained_generation(installed['retainedIdentity'], record['expected']['original'], True)):
+        raise ValueError('Invalid retirement record')
+    if schema == 'media-original-retirement.v3':
+        _validate_v3_retirement(retired, destination)
+        return
+    first, second = retired.get('first'), retired.get('second')
+    archive = retired.get('archive')
+    if (not isinstance(first, dict) or not isinstance(second, dict)
             or not isinstance(archive, list) or len(archive) != 8
             or archive[4] != str(destination[4])
             or not isinstance(archive[7], str) or not re.fullmatch('[a-f0-9]{64}', archive[7])
-            or first['state'] != 'observed' or second['state'] != 'observed'
-            or not re.fullmatch('[a-f0-9]{64}', first['digest']) or first['digest'] != second['digest']
+            or first.get('state') != 'observed' or second.get('state') != 'observed'
+            or not isinstance(first.get('digest'), str) or not re.fullmatch('[a-f0-9]{64}', first['digest'])
+            or first['digest'] != second.get('digest')
+            or not isinstance(first.get('at'), (int, float)) or not isinstance(second.get('at'), (int, float))
             or not 120 <= second['at'] - first['at'] <= 86400):
         raise ValueError('Invalid retirement record')
     if schema == 'media-original-retirement.v1':
