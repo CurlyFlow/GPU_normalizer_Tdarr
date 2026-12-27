@@ -8,8 +8,9 @@ import stat
 import subprocess
 import time
 
-_BENIGN_CHAPTER_TRACK = re.compile(
-    r'^\[mov,mp4,m4a,3gp,3g2,mj2 @ 0x[0-9a-f]+\] Referenced QT chapter track not found$'
+_BENIGN_MEDIA_DIAGNOSTICS = (
+    re.compile(r'^\[mov,mp4,m4a,3gp,3g2,mj2 @ 0x[0-9a-f]+\] Referenced QT chapter track not found$'),
+    re.compile(r'^\[mpeg2video @ 0x[0-9a-f]+\] ignoring pic cod ext after \d+$'),
 )
 
 
@@ -45,7 +46,7 @@ def validate_probe_diagnostics(diagnostics, streams):
                for stream in streams if stream.get('codec_type') == 'data'
                and stream.get('codec_name') == 'bin_data'
                and type(stream.get('index')) is int and stream['index'] >= 0}
-    if any(line not in allowed and not _BENIGN_CHAPTER_TRACK.match(line)
+    if any(line not in allowed and not any(pattern.match(line) for pattern in _BENIGN_MEDIA_DIAGNOSTICS)
            for line in diagnostics.decode('utf-8').splitlines()):
         raise ValueError('Media scanner reported unverified diagnostics; evidence is incomplete')
 
