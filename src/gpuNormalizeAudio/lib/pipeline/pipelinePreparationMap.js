@@ -10,8 +10,13 @@ const { inspectMedia } = require("../media/evidence/mediaSourceProbe");
 
 function hasValidStreamCodec(stream) {
   if (typeof stream.codec_name === "string" && stream.codec_name.length > 0) return true;
-  // FFprobe omits codec_name on Matroska attachments/data with AV_CODEC_ID_NONE (e.g. .nfo).
-  return ["attachment", "data"].includes(stream.codec_type) && stream.codec_name === undefined;
+  if (stream.codec_name !== undefined) return false;
+  // FFprobe omits codec_name on Matroska attachments/data with AV_CODEC_ID_NONE (e.g. .nfo)
+  // and on DRM-encrypted audio/subtitle streams (enca/encs) that Media prepare drops.
+  if (["attachment", "data"].includes(stream.codec_type)) return true;
+  const tag = String(stream.codec_tag_string || "").trim().toLowerCase();
+  return (stream.codec_type === "audio" && tag === "enca")
+    || (stream.codec_type === "subtitle" && tag === "encs");
 }
 
 function streams(file, requireCodecName = false) {

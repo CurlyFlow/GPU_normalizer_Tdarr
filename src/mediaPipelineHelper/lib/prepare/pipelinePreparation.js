@@ -79,15 +79,32 @@ function assertRetainedCodecs(retained) {
   }
 }
 
+function isDroppableDrmStream(stream) {
+  const tag = String(stream.codec_tag_string || "").trim().toLowerCase();
+  return (stream.codec_type === "audio" && tag === "enca")
+    || (stream.codec_type === "subtitle" && tag === "encs");
+}
+
+function drmStreamRecord(stream) {
+  return {
+    index: stream.index,
+    type: stream.codec_type,
+    language: stream.tags?.language || "und",
+    tag: String(stream.codec_tag_string || "").trim().toLowerCase(),
+  };
+}
+
 function planPreparation(file, original, settings, exists = fs.existsSync, cp1252Subtitles = []) {
   const streams = file.ffProbeData?.streams;
   if (!Array.isArray(streams) || streams.length === 0) {
     throw new Error("Media stream metadata is unavailable; refresh the probe before preparation");
   }
-  const subtitles = streams.filter((s) => s.codec_type === "subtitle"
+  const permittedSubtitles = streams.filter((s) => s.codec_type === "subtitle"
     && !settings.removeSubtitleCodecs.includes(s.codec_name)
     && !hasUnwantedLanguage(s, settings.keepLanguages)
     && !(settings.removeCommentary && isDescriptive(s, settings.removeSdh)));
+  const droppedDrmSubtitles = permittedSubtitles.filter(isDroppableDrmStream);
+  const subtitles = permittedSubtitles.filter((s) => !isDroppableDrmStream(s));
   // Every text stream MP4 would carry as mov_text gets a companion, so overlap has a home.
   const extractable = subtitles.filter((s) => MP4_CONVERTIBLE_SUBTITLE_CODECS.has(s.codec_name));
   const targets = new Map(), ordinals = new Map();
@@ -102,8 +119,13 @@ function planPreparation(file, original, settings, exists = fs.existsSync, cp125
   const audio = streams.filter((s) => s.codec_type === "audio");
   const keptAudio = audio.filter((s) => !hasUnwantedLanguage(s, settings.keepLanguages)
     && !(settings.removeCommentary && isDescriptive(s, true)));
+  const preferredAudio = keptAudio.length ? keptAudio : audio;
+  const usablePreferredAudio = preferredAudio.filter((s) => !isDroppableDrmStream(s));
+  const selectedAudio = usablePreferredAudio.length > 0 ? usablePreferredAudio : preferredAudio;
+  const droppedDrmAudio = preferredAudio.filter((s) => !selectedAudio.includes(s));
+  const droppedDrmStreams = [...droppedDrmSubtitles, ...droppedDrmAudio].map(drmStreamRecord);
   const keep = new Set([...subtitles.filter(stream => !companionOnly.includes(stream.index)),
-    ...(keptAudio.length ? keptAudio : audio)].map((s) => s.index));
+    ...selectedAudio].map((s) => s.index));
   const removed = streams.filter((s) => {
     if (["audio", "subtitle"].includes(s.codec_type)) return !keep.has(s.index);
     if (isRegeneratedChapterCarrier(file.container, s)) return false;
@@ -150,6 +172,7 @@ function planPreparation(file, original, settings, exists = fs.existsSync, cp125
   return { changed: remuxRequired || extractions.length > 0, remuxRequired, container,
     inputs, outputs,
     retainedStreamIndices: retained.map(stream => stream.index),
+    droppedDrmStreams,
     subtitleTargets: [...targets].map(([file, sourceIndex]) => ({ sourceIndex, file })),
     extraOutputs: extractions.flatMap(([target, index]) => ["-map", `0:${index}`, "-c:s", "srt", target]) };
 }
@@ -209,6 +232,16 @@ async function prepareMedia(args, settings, runtime) {
     const plan = cp1252Subtitles.length
       ? planPreparation(source, args.originalLibraryFile._id, settings, undefined, cp1252Subtitles)
       : basePlan;
+    if (plan.droppedDrmStreams.length > 0) {
+      for (const stream of plan.droppedDrmStreams) {
+        args.jobLog(`Dropped DRM-encrypted ${stream.type} stream #${stream.index} (language=${stream.language}, tag=${stream.tag}); usable streams retained.`);
+      }
+      const existingWarnings = Array.isArray(args.variables.gpuNormalizeAudioWarnings)
+        ? args.variables.gpuNormalizeAudioWarnings : [];
+      if (!existingWarnings.includes("droppedDrmStreams")) {
+        args.variables = { ...args.variables, gpuNormalizeAudioWarnings: [...existingWarnings, "droppedDrmStreams"] };
+      }
+    }
     const subtitles = bindSubtitleExtractions(plan.subtitleTargets, extractionFailed);
     const prepared = plan.remuxRequired ? await runtime.execute(args, {
       label: "Preparing selected streams and subtitle companions", container: plan.container,
