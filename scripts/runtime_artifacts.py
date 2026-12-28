@@ -346,12 +346,13 @@ def validate_inputs(plugin_root: Path) -> None:
 def compile_all(plugin_root: Path, ptx: Path, native: Path, clock: Path, aac: Path) -> dict:
     # The four compilers share no outputs or SDK records; run them together and
     # settle every one before reporting, so no compiler outlives a failure.
+    compiler = native_compiler()
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = [
             pool.submit(build_ptx, plugin_root, ptx),
             pool.submit(build_native, plugin_root, native),
-            pool.submit(build_audio_clock, plugin_root, clock, native_compiler()),
-            pool.submit(build_aac_encode_mt, plugin_root, aac, native_compiler()),
+            pool.submit(build_audio_clock, plugin_root, clock, compiler),
+            pool.submit(build_aac_encode_mt, plugin_root, aac, compiler),
         ]
         errors = [future.exception() for future in futures]
     for error in errors:

@@ -51,34 +51,18 @@ def local_imports(tree: ast.AST) -> set[str]:
     return imports
 
 
-def check_root(root: Path) -> list[str]:
-    findings = []
-    python_trees = {}
-    candidates = [root] if root.is_file() else root.rglob('*')
-    for path in sorted(item for item in candidates if item.is_file() and (root.is_file() or item.suffix in TEXT_SUFFIXES)):
-        try:
-            text = path.read_text(encoding='utf-8')
-        except UnicodeDecodeError:
-            continue
-        lines = text.count('\n') + bool(text and not text.endswith('\n'))
-        if lines > MAX_LINES:
-            findings.append(f'{path}: {lines} lines exceeds {MAX_LINES}')
-        if path.suffix != '.py':
-            continue
-        try:
-            tree = ast.parse(text, filename=str(path))
-        except SyntaxError as exc:
-            findings.append(f'{path}:{exc.lineno}: Python syntax error: {exc.msg}')
-            continue
-        python_trees[path] = tree
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                complexity = python_complexity(node)
-                if complexity > MAX_COMPLEXITY:
-                    findings.append(f'{path}:{node.lineno}: {node.name} complexity {complexity} exceeds {MAX_COMPLEXITY}')
+def is_python_source(path: Path, text: str) -> bool:
+    if path.suffix == '.py':
+        return True
+    if path.suffix != '' or not text.startswith('#!'):
+        return False
+    first_line = text.splitlines()[0].lower()
+    return 'python' in first_line
 
-    module_root = root.parent if root.is_file() else root
-    modules = {python_module_name(module_root, path): path for path in python_trees}
+
+def check_import_cycles(group_root: Path, python_trees: dict[Path, ast.AST]) -> list[str]:
+    findings = []
+    modules = {python_module_name(group_root, path): path for path in python_trees}
     graph = {
         module: {name for name in local_imports(python_trees[path]) if name in modules}
         for module, path in modules.items()
@@ -89,7 +73,7 @@ def check_root(root: Path) -> list[str]:
     def visit(module: str):
         if module in visiting:
             cycle = visiting[visiting.index(module):] + [module]
-            findings.append(f'{root}: Python import cycle: {" -> ".join(cycle)}')
+            findings.append(f'{group_root}: Python import cycle: {" -> ".join(cycle)}')
             return
         if module in visited:
             return
@@ -104,6 +88,46 @@ def check_root(root: Path) -> list[str]:
     return findings
 
 
+def check_roots(roots: list[Path]) -> list[str]:
+    findings = []
+    seen: set[Path] = set()
+    grouped_trees: dict[Path, dict[Path, ast.AST]] = {}
+    for root in roots:
+        candidates = [root] if root.is_file() else root.rglob('*')
+        module_root = root.parent if root.is_file() else root
+        for path in sorted(item for item in candidates if item.is_file() and (root.is_file() or item.suffix in TEXT_SUFFIXES or item.suffix == '')):
+            resolved = path.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            try:
+                text = path.read_text(encoding='utf-8')
+            except UnicodeDecodeError:
+                continue
+            if not root.is_file() and path.suffix == '' and not is_python_source(path, text):
+                continue
+            lines = text.count('\n') + bool(text and not text.endswith('\n'))
+            if lines > MAX_LINES:
+                findings.append(f'{path}: {lines} lines exceeds {MAX_LINES}')
+            if not is_python_source(path, text):
+                continue
+            try:
+                tree = ast.parse(text, filename=str(path))
+            except SyntaxError as exc:
+                findings.append(f'{path}:{exc.lineno}: Python syntax error: {exc.msg}')
+                continue
+            grouped_trees.setdefault(module_root, {})[path] = tree
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    complexity = python_complexity(node)
+                    if complexity > MAX_COMPLEXITY:
+                        findings.append(f'{path}:{node.lineno}: {node.name} complexity {complexity} exceeds {MAX_COMPLEXITY}')
+
+    for group_root, python_trees in sorted(grouped_trees.items()):
+        findings.extend(check_import_cycles(group_root, python_trees))
+    return findings
+
+
 def main() -> int:
     roots = [Path(arg) for arg in sys.argv[1:]]
     if not roots:
@@ -112,9 +136,7 @@ def main() -> int:
     if any(not (root.is_dir() or root.is_file()) for root in roots):
         print('source-quality: missing source input', file=sys.stderr)
         return 1
-    findings = []
-    for root in roots:
-        findings.extend(check_root(root))
+    findings = check_roots(roots)
     if findings:
         print('source-quality failed:\n' + '\n'.join(f'- {finding}' for finding in findings), file=sys.stderr)
         return 1

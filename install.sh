@@ -169,30 +169,37 @@ candidates = [root for root in candidates if (root / 'index.js').is_file()]
 if len(candidates) != 1:
     raise SystemExit('ERR: release must contain exactly one supported normalizer root')
 source = candidates[0]
-manifest_path = source / 'release-manifest.json'
-if manifest_path.exists():
-    if manifest_path.stat().st_size > 4 * 1024 * 1024:
-        raise SystemExit('ERR: release manifest is oversized')
+def validate_manifest(root, manifest_name, allowed_modes, label):
+    manifest_path = root / manifest_name
     manifest = json.loads(manifest_path.read_bytes())
-    if (manifest.get('schema') != 'gpuNormalizeAudio.releaseSnapshot.v1'
-            or manifest.get('plugin') != 'gpuNormalizeAudio' or manifest.get('version') != version
-            or not isinstance(manifest.get('files'), list) or not manifest['files']):
-        raise SystemExit('ERR: release manifest identity differs')
     declared = set()
     for row in manifest['files']:
         name = row.get('path') if isinstance(row, dict) else None
         if (not isinstance(name, str) or name.startswith('/') or '\\' in name
                 or any(part in ('', '.', '..') for part in name.split('/'))
-                or name in declared or name == 'release-manifest.json' or row.get('mode') not in ('0644', '0755')):
-            raise SystemExit('ERR: invalid release manifest member')
-        member = source / name
+                or name in declared or name == manifest_name or row.get('mode') not in allowed_modes):
+            raise SystemExit(f'ERR: invalid {label} member')
+        member = root / name
         if not member.is_file() or hashlib.sha256(member.read_bytes()).hexdigest() != row.get('sha256'):
-            raise SystemExit('ERR: release manifest content differs')
+            raise SystemExit(f'ERR: {label} content differs')
         member.chmod(int(row['mode'], 8))
         declared.add(name)
-    actual = {entry.relative_to(source).as_posix() for entry in source.rglob('*') if entry.is_file()}
-    if actual != declared | {'release-manifest.json'}:
-        raise SystemExit('ERR: release manifest inventory differs')
+    manifest_path.chmod(0o644)
+    actual = {entry.relative_to(root).as_posix() for entry in root.rglob('*') if entry.is_file()}
+    if actual != declared | {manifest_name}:
+        raise SystemExit(f'ERR: {label} inventory differs')
+    return manifest
+
+manifest_path = source / 'release-manifest.json'
+if manifest_path.exists():
+    if manifest_path.stat().st_size > 4 * 1024 * 1024:
+        raise SystemExit('ERR: release manifest is oversized')
+    raw_manifest = json.loads(manifest_path.read_bytes())
+    if (raw_manifest.get('schema') != 'gpuNormalizeAudio.releaseSnapshot.v1'
+            or raw_manifest.get('plugin') != 'gpuNormalizeAudio' or raw_manifest.get('version') != version
+            or not isinstance(raw_manifest.get('files'), list) or not raw_manifest['files']):
+        raise SystemExit('ERR: release manifest identity differs')
+    manifest = validate_manifest(source, 'release-manifest.json', ('0644', '0755'), 'release manifest')
     helper_root = manifest.get('helperRoot')
     if helper_root is not None:
         # The helper the audio release was proven with; its own manifest binds every byte.
@@ -203,26 +210,12 @@ if manifest_path.exists():
         helper_manifest_path = helper / 'artifact-manifest.json'
         if not helper_manifest_path.is_file() or helper_manifest_path.stat().st_size > 4 * 1024 * 1024:
             raise SystemExit('ERR: release lacks its named helper')
-        helper_manifest = json.loads(helper_manifest_path.read_bytes())
-        if (helper_manifest.get('schema') != 'media-pipeline.artifacts.v1' or helper_manifest.get('id') != 'mediaPipelineHelper'
-                or helper_manifest.get('role') != 'helper' or helper_manifest.get('version') != helper.name
-                or not isinstance(helper_manifest.get('files'), list) or not helper_manifest['files']):
+        raw_helper = json.loads(helper_manifest_path.read_bytes())
+        if (raw_helper.get('schema') != 'media-pipeline.artifacts.v1' or raw_helper.get('id') != 'mediaPipelineHelper'
+                or raw_helper.get('role') != 'helper' or raw_helper.get('version') != helper.name
+                or not isinstance(raw_helper.get('files'), list) or not raw_helper['files']):
             raise SystemExit('ERR: helper manifest identity differs')
-        helper_declared = set()
-        for row in helper_manifest['files']:
-            name = row.get('path') if isinstance(row, dict) else None
-            if (not isinstance(name, str) or name.startswith('/') or '\\' in name
-                    or any(part in ('', '.', '..') for part in name.split('/'))
-                    or name in helper_declared or name == 'artifact-manifest.json' or row.get('mode') not in ('644', '755')):
-                raise SystemExit('ERR: invalid helper manifest member')
-            member = helper / name
-            if not member.is_file() or hashlib.sha256(member.read_bytes()).hexdigest() != row.get('sha256'):
-                raise SystemExit('ERR: helper manifest content differs')
-            member.chmod(int(row['mode'], 8))
-            helper_declared.add(name)
-        helper_manifest_path.chmod(0o644)
-        if {entry.relative_to(helper).as_posix() for entry in helper.rglob('*') if entry.is_file()} != helper_declared | {'artifact-manifest.json'}:
-            raise SystemExit('ERR: helper manifest inventory differs')
+        validate_manifest(helper, 'artifact-manifest.json', ('644', '755'), 'helper manifest')
         print(helper)
 else:
     # Older public archives lack a manifest. Retain their concrete launchers.

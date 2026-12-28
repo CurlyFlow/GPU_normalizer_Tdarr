@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { spawn, spawnSync } = require("node:child_process");
-const { productSourceRoots } = require("./source-inventory.cjs");
+const { productSourceRoots, tdarrToolDomains } = require("./source-inventory.cjs");
 
 function spawnAsync(command, args, { cwd = repoRoot, input, env } = {}) {
   return new Promise((resolve, reject) => {
@@ -277,18 +277,26 @@ function ownersOf(root, extension, pattern) {
 test("tests carry no process stopwatch of their own", () => {
   const script = /\btimeout:\s*(\d[\d_]*)/g;
   const python = /(?:subprocess\.\w+\((?:[^()]|\([^()]*\))*?|\.(?:communicate|wait|join)\(\s*)timeout=(\d+)/g;
-  const below = (root, extension, deep) => (deep ? filesBelow(path.join(repoRoot, root), extension)
-    : fs.existsSync(path.join(repoRoot, root)) ? fs.readdirSync(path.join(repoRoot, root)).filter((name) => name.endsWith(extension))
-      .map((name) => path.join(repoRoot, root, name)) : []);
+  const shallow = (root, extension) => {
+    const dir = path.join(repoRoot, root);
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir).filter((name) => name.endsWith(extension)).map((name) => path.join(dir, name));
+  };
   const offenders = [];
-  // Test folders only: other tests make and remove scratch folders below work/ while this runs.
-  for (const [root, extension, deep, isTest, limit, unit] of [
-    ["scripts", ".js", false, /\.test\.js$/, script, 1], ["scripts", ".cjs", false, /\.test\.cjs$/, script, 1],
-    ["tools", ".mjs", false, /\.test\.mjs$/, script, 1], ["work", ".mjs", false, /\.test\.mjs$/, script, 1],
-    ["work/tdarr.d", ".mjs", true, /test_[^/]+\.mjs$/, script, 1], ["work/tdarr.d", ".py", true, /test_[^/]+\.py$/, python, 1000],
-    ["work", ".py", false, /test_[^/]+\.py$/, python, 1000],
+  // Scan declared test folders shallowly so sibling mkdtemp scratch folders under work/ never race ENOENT.
+  const tdarrDirs = ["work/tdarr.d", ...tdarrToolDomains(repoRoot)];
+  for (const [root, extension, isTest, limit, unit] of [
+    ["scripts", ".js", /\.test\.js$/, script, 1],
+    ["scripts", ".cjs", /\.test\.cjs$/, script, 1],
+    ["tools", ".mjs", /\.test\.mjs$/, script, 1],
+    ["work/tests", ".mjs", /\.test\.mjs$/, script, 1],
+    ["work/tests", ".py", /test_[^/]+\.py$/, python, 1000],
+    ...tdarrDirs.flatMap((dir) => [
+      [dir, ".mjs", /test_[^/]+\.mjs$/, script, 1],
+      [dir, ".py", /test_[^/]+\.py$/, python, 1000],
+    ]),
   ]) {
-    for (const file of below(root, extension, deep)) {
+    for (const file of shallow(root, extension)) {
       if (!isTest.test(file)) continue;
       for (const match of fs.readFileSync(file, "utf8").matchAll(limit)) {
         if (Number(match[1].replaceAll("_", "")) * unit > 200) offenders.push(`${path.relative(repoRoot, file)}: timeout ${match[1]}`);
@@ -445,7 +453,7 @@ test("pictures UI manifest detects audio/helper UI schema, version, and PNG drif
 test("performance.svg dynamically renders the README benchmark baseline column label", () => {
   const { parsePerformanceDeltaLabel, buildPictureMap } = require("./generate_pictures");
   const sampleReadme = [
-    "[![Latest Release](https://img.shields.io/badge/release-v1.2.13-blue)](release-notes/1.2.13.md)",
+    "[![Latest Release](https://example.invalid/badge/release-v1.2.13-blue)](release-notes/1.2.13.md)",
     "| Length | CPU Reference | GPU `1.2.13` | Speed vs CPU | vs `1.2.8` | Result |",
     "| --- | ---: | ---: | ---: | ---: | --- |",
     "| **60 min** | `1402.7s` | **`247.8s`** | **`5.660x`** | `-38.0%` | 466% faster |",

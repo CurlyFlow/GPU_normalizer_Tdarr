@@ -21,6 +21,7 @@ function tdarrToolDomains(root) {
 }
 
 const toolingSourceDirectories = Object.freeze(['scripts', 'tools', 'tools/fabrik', tdarrToolRoot, 'work/compare', 'work/tests'])
+const maintainedToolingEntries = Object.freeze(['install.sh', 'work/tdarr-owner'])
 
 function runtimeBuildOutput(file) {
   if (tdarrGeneratedArtifacts.includes(file)) return true
@@ -35,7 +36,7 @@ function runtimeBuildOutput(file) {
 }
 
 function maintainedToolingFiles(root) {
-  return [...toolingSourceDirectories, ...tdarrToolDomains(root)].flatMap(relative => {
+  const fromDirs = [...toolingSourceDirectories, ...tdarrToolDomains(root)].flatMap(relative => {
     const directory = path.join(root, relative)
     if (!fs.existsSync(directory)) return []
     if (!fs.lstatSync(directory).isDirectory()) throw Error(`Source directory is not a regular directory: ${relative}`)
@@ -45,7 +46,14 @@ function maintainedToolingFiles(root) {
         if (!entry.isFile()) throw Error(`Source is not a regular file: ${relative}/${entry.name}`)
         return path.posix.join(relative, entry.name)
       }).filter(file => !file.endsWith('.pyc'))
-  }).sort()
+  })
+  const extras = maintainedToolingEntries.filter(relative => {
+    const file = path.join(root, relative)
+    if (!fs.existsSync(file)) return false
+    if (!fs.lstatSync(file).isFile()) throw Error(`Source is not a regular file: ${relative}`)
+    return true
+  })
+  return [...fromDirs, ...extras].sort()
 }
 
 function sourceFilesBelow(root, relative) {
