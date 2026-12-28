@@ -7,11 +7,11 @@ const { confirmFileDigestAsync, readRetainedReceipt, sameFileGeneration, writePr
 const { decoderIdentity } = require("./media/evidence/mediaEvidenceTools");
 const { moduleEvidence } = require("./media/audio/mediaReferenceProof");
 const { finishProducer, requireStageProducer } = require("./media/evidence/mediaStageProducer");
-const { verifyVideoChain } = require("./pipelineFinishChain");
-const { finishInputs } = require("./pipelineFinishInputs");
-const { videoCarriers } = require("./pipelineFinishCarriers");
-const { SCHEMA, SCOPE, finishHops, hopScope, validateFinishRequest, validateFinishReceipt, validateHopReceipt } = require("./pipelineFinishProtocol");
-require("./pipelineFinishHopWorker");
+const { verifyVideoChain } = require("./finish/pipelineFinishChain");
+const { finishInputs } = require("./finish/pipelineFinishInputs");
+const { videoCarriers } = require("./finish/pipelineFinishCarriers");
+const { SCHEMA, SCOPE, finishHops, hopScope, validateFinishRequest, validateFinishReceipt, validateHopReceipt } = require("./finish/pipelineFinishProtocol");
+require("./finish/pipelineFinishHopWorker");
 
 function expectedFinishDigests(request) {
   const known = new Map();
@@ -20,13 +20,19 @@ function expectedFinishDigests(request) {
   };
   try {
     for (const item of readRetainedReceipt(request.audioHop).inputs || []) record(item);
-  } catch {}
+  } catch (err) {
+    // Non-fatal digest hint; admitAudioHop validates strictly below.
+    void err;
+  }
   for (const videoBinding of request.videos || []) {
     try {
       const video = readRetainedReceipt(videoBinding);
       for (const item of video.inputs || []) record(item);
       record(video.output);
-    } catch {}
+    } catch (err) {
+      // Non-fatal digest hint; verifyVideoChain validates strictly below.
+      void err;
+    }
   }
   return known;
 }
@@ -37,7 +43,7 @@ function admitAudioHop(request, tools) {
   const hop = readRetainedReceipt(request.audioHop);
   validateHopReceipt(hop, { ...hopScope(request), directory: hop.request?.directory });
   if (hop.status !== "pass") throw Error("Finish lacks its passed audio hop proof");
-  requireStageProducer(hop, require.resolve("./pipelineFinishHopWorker"));
+  requireStageProducer(hop, require.resolve("./finish/pipelineFinishHopWorker"));
   assert.deepEqual(hop.decoder, tools.decoder, "Finish decoder generation differs from stage proof");
   assert.deepEqual(hop.prober, tools.prober, "Finish prober generation differs from stage proof");
   return hop;

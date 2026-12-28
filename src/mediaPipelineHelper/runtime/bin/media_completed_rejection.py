@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import time
 
+import helper_runtime_domains  # noqa: F401
 from media_decision_audit import decision_evidence, retain_decision, retain_decision_result, assert_decision_source
 from media_download_rejection import failure_message, rejection_lease, request_key, source_identity
 from media_history_store import committed_publication_for_file, finished_media_digest, publication_record_digest

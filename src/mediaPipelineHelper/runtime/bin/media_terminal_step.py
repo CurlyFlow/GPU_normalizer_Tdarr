@@ -6,6 +6,7 @@ import signal
 import sys
 import traceback
 
+import helper_runtime_domains  # noqa: F401
 from media_flow_authority import FlowAuthority, FlowOwnershipError, parse_min_file_size_bytes
 from media_publication import publish_finished_media, retarget_file_objects
 from media_finished_checkpoint import finished_checkpoint
@@ -22,14 +23,10 @@ def deferred(objects, file, reason):
             'originalSource': objects['originalLibraryFile']['_id']}
 
 
-def finalize_move(request, read_staged, read_file=None, *, min_file_size_bytes=0, remove_file=None,
-                  preserve_directory_name=False):
+def _validate_finalize_request(request):
     required = {'fileObjects', 'stagingRoot', 'completedRoot', 'stateRoot', 'ffmpeg', 'ffprobe'}
     resume = request.get('resumeOnly') is True if isinstance(request, dict) else False
-    if resume:
-        required.add('resumeOnly')
-    else:
-        required.update(('replacement', 'processingAudit'))
+    required.add('resumeOnly') if resume else required.update(('replacement', 'processingAudit'))
     if not isinstance(request, dict) or set(request) != required:
         raise ValueError('Exact final Move request is required')
     for key in required - {'fileObjects', 'resumeOnly', 'replacement', 'processingAudit'}:
@@ -38,63 +35,83 @@ def finalize_move(request, read_staged, read_file=None, *, min_file_size_bytes=0
     objects = request['fileObjects']
     if not isinstance(objects, dict) or set(objects) != {'inputFileObj', 'originalLibraryFile'}:
         raise ValueError('Both existing file-flow identities are required')
-    original = objects['originalLibraryFile']
-    current = objects['inputFileObj']
+    original, current = objects['originalLibraryFile'], objects['inputFileObj']
     if not isinstance(original, dict) or not isinstance(current, dict):
         raise ValueError('Invalid file-flow identities')
-    job_file, library = original.get('_id'), original.get('DB')
-    file = current.get('_id')
-    if any(not isinstance(value, str) or not value or '\0' in value
-           for value in (job_file, library, file)):
+    job_file, library, file = original.get('_id'), original.get('DB'), current.get('_id')
+    if any(not isinstance(value, str) or not value or '\0' in value for value in (job_file, library, file)):
         raise ValueError('Original job, library and finished file are required')
     state = Path(request['stateRoot'])
     # The operator provisions this private directory; a worker cannot create an
     # arbitrary state namespace by supplying a new path in a Flow input.
     if not state.is_absolute() or state.resolve(strict=True) != state:
         raise ValueError('Pre-provisioned canonical state directory is required')
+    return objects, original, job_file, library, file, state, resume
+
+
+def _handle_rescanned_origin(authority, request, scope, objects, original, origin, file, resume):
+    if resume and active_replacement_pair(authority, origin):
+        return {'awaitOriginal': True}, objects
+    rescan_published = (authority.load_plan() is not None
+                        or authority.journal_path.exists() or authority.result_path.exists())
+    authority.bind_rescanned_original(origin)
+    scope['original'] = str(origin)
+    paths = replacement_paths(authority, create=False)
+    if (resume and not rescan_published and paths['acceptance'].exists()
+            and is_legacy_sanity_admission(private_json(paths['acceptance']))):
+        return restore_legacy_replacement(authority, scope, paths, file), objects
+    result = verified_continuation(authority, scope, paths, heal_checkpoint=True)
+    if resume:
+        return {'resumeFinished': True, **result}, objects
+    if any(request[key] != result[key] for key in ('processingAudit', 'replacement')):
+        raise ValueError('Rescanned continuation evidence changed')
+    return None, {**objects, 'originalLibraryFile': {**original, '_id': str(origin)}}
+
+
+def _check_admitted_state(authority, request, scope, objects, original, file, resume):
+    origin = rescanned_origin(authority, file)
+    if origin:
+        return origin, *_handle_rescanned_origin(authority, request, scope, objects, original, origin, file, resume)
+    if resume:
+        result = admit_restart(authority, scope, file)
+        if result:
+            return None, {'resumeFinished': True, **result}, objects
+        if finished_checkpoint(authority, file):
+            raise ValueError('Legacy finished bytes lack admitted-original integrity proof')
+        return None, {'resumeFinished': False}, objects
+    _, audit = require_retained_installation(authority, scope, request['replacement'], file)
+    if request['processingAudit'] != audit:
+        raise ValueError('Publication processing context differs from replacement')
+    return None, None, objects
+
+
+def _maybe_defer_sibling(authority, objects, file, read_file, remove_file):
+    if not Path(file).exists() or authority.load_plan() is not None:
+        return None
+    authority.prune_below_min_companions(file, remove_file=remove_file)
+    if not authority.sibling_media(file):
+        return None
+    authority.mark_sibling_ready(file)
+    _, pending = authority.partition_siblings(file, read_file)
+    return deferred(objects, file, 'sibling') if pending else None
+
+
+def finalize_move(request, read_staged, read_file=None, *, min_file_size_bytes=0, remove_file=None,
+                  preserve_directory_name=False):
+    objects, original, job_file, library, file, state, resume = _validate_finalize_request(request)
     authority = FlowAuthority(job_file, library, state, read_staged,
                               min_file_size_bytes=min_file_size_bytes, allow_sibling_jobs=True)
     scope = {'original': job_file, 'library': library,
              **{key: request[key] for key in ('stagingRoot', 'completedRoot', 'stateRoot', 'ffmpeg', 'ffprobe')}}
     with authority.acquire(Path(job_file).parent, request['stagingRoot'], request['completedRoot']):
         authority.bind_publication(request['completedRoot'])
-        origin = rescanned_origin(authority, file)
-        if origin:
-            if resume and active_replacement_pair(authority, origin):
-                return {'awaitOriginal': True}
-            rescan_published = (authority.load_plan() is not None
-                                or authority.journal_path.exists() or authority.result_path.exists())
-            authority.bind_rescanned_original(origin)
-            scope['original'] = str(origin)
-            paths = replacement_paths(authority, create=False)
-            if (resume and not rescan_published and paths['acceptance'].exists()
-                    and is_legacy_sanity_admission(private_json(paths['acceptance']))):
-                return restore_legacy_replacement(authority, scope, paths, file)
-            result = verified_continuation(authority, scope, paths, heal_checkpoint=True)
-            if resume:
-                return {'resumeFinished': True, **result}
-            if any(request[key] != result[key] for key in ('processingAudit', 'replacement')):
-                raise ValueError('Rescanned continuation evidence changed')
-            objects = {**objects, 'originalLibraryFile': {**original, '_id': str(origin)}}
-        elif resume:
-            result = admit_restart(authority, scope, file)
-            if result:
-                return {'resumeFinished': True, **result}
-            if finished_checkpoint(authority, file):
-                raise ValueError('Legacy finished bytes lack admitted-original integrity proof')
-            return {'resumeFinished': False}
-        else:
-            _, audit = require_retained_installation(authority, scope, request['replacement'], file)
-            if request['processingAudit'] != audit:
-                raise ValueError('Publication processing context differs from replacement')
-        if not origin and Path(file).exists():
-            if authority.load_plan() is None:
-                authority.prune_below_min_companions(file, remove_file=remove_file)
-                if authority.sibling_media(file):
-                    authority.mark_sibling_ready(file)
-                    _, pending = authority.partition_siblings(file, read_file)
-                    if pending:
-                        return deferred(objects, file, 'sibling')
+        origin, early, objects = _check_admitted_state(authority, request, scope, objects, original, file, resume)
+        if early is not None:
+            return early
+        if not origin:
+            sibling_defer = _maybe_defer_sibling(authority, objects, file, read_file, remove_file)
+            if sibling_defer is not None:
+                return sibling_defer
     authority.package_exclusive = True
     try:
         return publish_finished_media(file, request['stagingRoot'], request['completedRoot'],

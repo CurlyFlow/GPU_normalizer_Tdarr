@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import stat
 
+import helper_runtime_domains  # noqa: F401
 from media_file_observation import while_moving
 from media_package_transaction import move_exclusive, sync_directory
 

@@ -2,19 +2,19 @@
 
 const { initializePluginInputs } = require("./plugin/pluginBootstrap");
 const { createMediaRuntime } = require("./pipelineMediaRuntime");
-const { prepareMedia, rollbackCreatedSubtitles } = require("./pipelinePreparation");
-const { processVideo } = require("./pipelineVideo");
-const { publishPackage } = require("./pipelinePublication");
-const { notifyPublishedPackage, isOrdinaryHandoffOutcome } = require("./pipelineImport");
+const { prepareMedia, rollbackCreatedSubtitles } = require("./prepare/pipelinePreparation");
+const { processVideo } = require("./video/pipelineVideo");
+const { publishPackage } = require("./publish/pipelinePublication");
+const { notifyPublishedPackage, isOrdinaryHandoffOutcome } = require("./import/pipelineImport");
 const { runResourceTask } = require("./concurrencyLock");
 const { rejectInput } = require("./inputRejection");
 const { checkInputSize, pruneBelowMinimumCompanion } = require("./inputSize");
 const { prepareContract, finishContract, holdUnprovenFinishedCheckpoint } = require("./pipeline/pipelineContract");
 const { mediaTools } = require("./media/evidence/mediaTools");
-const { rejectInferiorPublication } = require("./pipelineQualityRejection");
-const { recordProcessingDecision } = require("./pipelineDecisionAudit");
+const { rejectInferiorPublication } = require("./publish/pipelineQualityRejection");
+const { recordProcessingDecision } = require("./publish/pipelineDecisionAudit");
 const { parseInPlaceRejectionAction, pipelineSettings } = require("./pipelineSettings");
-const { bindLibraryFile, handleInPlaceRejection, replaceFileInPlaceAtomic } = require("./inPlaceReplacement");
+const { bindLibraryFile, handleInPlaceRejection, replaceFileInPlaceAtomic } = require("./publish/inPlaceReplacement");
 const { setTimeout: delay } = require("node:timers/promises");
 
 function pipelineContext(args, context, dependencies) {

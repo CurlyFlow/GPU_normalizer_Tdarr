@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import sys
 
+import helper_runtime_domains  # noqa: F401
 from media_history_store import verify_committed, retain_committed, publication_record_digest
 from media_private_state import private_json, retain_private, state_records
 from media_package_transaction import publish_package, package_namespace

@@ -3,6 +3,7 @@ import json
 import urllib.parse
 import urllib.request
 
+import helper_runtime_domains  # noqa: F401
 from arr_import_recovery import bounded_request, expired, repeat_expired
 
 READS = {('StagedJSONDB', 'getAll'), ('FileJSONDB', 'getById'), ('LibrarySettingsJSONDB', 'getAll')}

@@ -2,7 +2,7 @@
 
 const { details } = require("./mediaPipelineDetails");
 const { preparePipeline, finishPipeline } = require("./pipelineLifecycle");
-const { recoverPublishedFile } = require("./publishedImportRecovery");
+const { recoverPublishedFile } = require("./import/publishedImportRecovery");
 const { withReportableErrors } = require("./plugin/reportableError");
 
 function createMediaPipelinePlugin(pluginRoot) {

@@ -3,6 +3,7 @@ from pathlib import Path
 from itertools import islice
 import time
 
+import helper_runtime_domains  # noqa: F401
 from media_download_rejection import failure_message, rejection_lease, request_key, source_identity
 from media_flow_authority import FlowAuthority, MEDIA_SUFFIXES
 from media_private_state import private_json, retain_private

@@ -17,6 +17,7 @@ import stat
 import time
 from types import SimpleNamespace
 
+import helper_runtime_domains  # noqa: F401
 from arr_import_recovery import arr_get, PolicyError
 from media_decision_audit import read_decision
 from media_file_observation import is_full_sample, path_metadata, regular_file_descriptor, same_file_metadata
@@ -25,7 +26,6 @@ from media_history_store import publication_record_digest, verify_committed
 from media_package_transaction import package_namespace, sync_directory
 from media_private_state import private_json, replace_private, retain_private, state_records
 from media_retirement_policy import (
-    HOLD_BACKOFF_SECONDS,
     HoldReason,
     SETTLE_GRACE_SECONDS,
     STAGED_LIMIT as _STAGED_LIMIT,
@@ -37,19 +37,16 @@ from media_retirement_policy import (
     hold_cooldown as _hold_cooldown,
     hold_count as _hold_count,
     hold_reason_code as _hold_reason_code,
-    imported_archive,
-    imported_file_matches as _imported_file_matches,
     is_arr_transport_error as _is_arr_transport_error,
     is_retirable_plan as _retirable,
     next_hold_count as _next_hold_count,
     package_entries,
     parse_iso_timestamp,
     private_directory as _private_directory,
-    published_titles as _published_titles,
     require_retention_clear as _require_retention_clear,
     resolve_archive_view as archive_view,
     resolve_package_targets as _resolve_package_targets,
-    retention_clear,
+    sanitize_hold_detail,
     staged_job_path as _staged_job_path,
     terminal_digest as _terminal,
     unique_publication as _unique_publication,
@@ -139,9 +136,13 @@ def _call_with_hold_reason(code, func, *args, **kwargs):
         raise HoldReason(code, str(error)) from error
 
 
-def _write_hold(head, at, reason, authority, *, hold_count=1):
-    replace_private(head, {'state': 'hold', 'at': at, 'reason': reason, 'holdCount': hold_count},
-                    before_commit=authority.assert_owner)
+def _write_hold(head, at, reason, authority, *, hold_count=1, detail=None, sub_reason=None):
+    payload = {'state': 'hold', 'at': at, 'reason': reason, 'holdCount': hold_count}
+    if isinstance(detail, str) and detail:
+        payload['detail'] = detail
+    if isinstance(sub_reason, str) and re.fullmatch(r'[a-z0-9-]{1,48}', sub_reason):
+        payload['subReason'] = sub_reason
+    replace_private(head, payload, before_commit=authority.assert_owner)
 
 
 def _retention_base(plan_path, plan):
@@ -283,12 +284,19 @@ def enroll(plan, after, application):
 def _published_at(plan_path, ticket):
     try:
         after = read_decision(plan_path.parent, ticket['decision'], '.decision-after')
-        ts = parse_iso_timestamp(after.get('completedAt'))
-        if ts is not None:
-            return ts
-    except (ValueError, KeyError, TypeError, OSError):
-        pass
-    return plan_path.with_suffix('.result').lstat().st_mtime
+    except (ValueError, KeyError, TypeError, OSError, RecursionError) as exc:
+        raise HoldReason('terminal-mismatch', 'Terminal decision receipt is missing or unreadable') from exc
+    if not isinstance(after, dict):
+        raise HoldReason('terminal-mismatch', 'Terminal decision receipt is invalid')
+    if 'completedAt' not in after or after['completedAt'] is None:
+        try:
+            return plan_path.with_suffix('.result').lstat().st_mtime
+        except OSError as exc:
+            raise HoldReason('terminal-mismatch', 'Publication receipt is missing or unreadable') from exc
+    ts = parse_iso_timestamp(after['completedAt'])
+    if ts is None:
+        raise HoldReason('terminal-mismatch', 'Terminal decision completedAt is invalid')
+    return ts
 
 
 def _observe(request, authority, plan_path, read_file, read, now, *, cache=None):
@@ -324,7 +332,7 @@ def _observe(request, authority, plan_path, read_file, read, now, *, cache=None)
         cache.check_unique(plan_path, source, output, download)
     else:
         _unique_publication(plan_path, source, output, download)
-    targets = _resolve_package_targets(inputs, obs_read, entries, download, result)
+    targets = _resolve_package_targets(inputs, obs_read, entries, download, result, plan_path=plan_path)
     published_at = _published_at(plan_path, ticket)
     libraries = request['libraries']()
     excluded = [request[root] for root in ('stateRoot', 'stagingRoot', 'completedRoot')]
@@ -332,7 +340,7 @@ def _observe(request, authority, plan_path, read_file, read, now, *, cache=None)
     for target in targets:
         media_file = target['mediaFile']
         if not target['hasFile'] or not isinstance(media_file, dict):
-            raise HoldReason('import-mismatch', 'Arr entity has no valid current file')
+            raise HoldReason('import-mismatch', 'Arr entity has no valid current file', sub_reason='no-entity-file')
         archive = archive_view(inputs, obs_read, media_file, libraries)
         item_mode, identity, arch_mode, event_ts = verify_entry_file(
             target['entry'], media_file, target['hasFile'], target['eventPair'],
@@ -395,8 +403,9 @@ def _check_one(request, authority, ticket, read_file, read, clock, *, require_jo
         return authority.acquire(authority.job_file.parent if require_job else None,
                                  request['stagingRoot'], request['completedRoot'])
 
-    def hold_with_reason(reason):
-        _write_hold(head, hold_at, reason, authority, hold_count=_next_hold_count(previous, reason))
+    def hold_with_reason(reason, *, detail=None, sub_reason=None):
+        _write_hold(head, hold_at, reason, authority, hold_count=_next_hold_count(previous, reason),
+                    detail=detail, sub_reason=sub_reason)
 
     entered_retiring, hold_at, previous = False, None, None
     try:
@@ -413,7 +422,10 @@ def _check_one(request, authority, ticket, read_file, read, clock, *, require_jo
                     return 1
                 hold_at = clock()
                 base = _retention_base(plan_path, plan_data)
-                hold_with_reason('pinned-or-active' if base.exists() else 'no-retention-dir')
+                if base.exists():
+                    hold_with_reason('pinned-or-active', detail='Retention directory pinned or active')
+                else:
+                    hold_with_reason('no-retention-dir', detail='Retention directory absent')
                 return 0
             if previous and clock() - previous['at'] < _hold_cooldown(previous):
                 return 0
@@ -421,20 +433,23 @@ def _check_one(request, authority, ticket, read_file, read, clock, *, require_jo
             _write_hold(head, started, 'in-progress', authority, hold_count=_hold_count(previous) or 1)
             res = private_json(ticket.with_suffix('.result'))
             if not _sole_owner(authority, require_job, Path(res['originalSource']).parent, Path(res['notifyPath']).parent):
-                hold_with_reason('not-sole-owner')
+                hold_with_reason('not-sole-owner', detail='Another active Tdarr job shares package scope')
                 return 0
         checked = _observe(request, authority, plan_path, read_file, read, clock(),
                            cache=cache if cache is not None else _SWEEP_CACHE.get())
         current_at = clock()
-        refreshed = _resolve_package_targets(request['cleanup'], read, checked.entries, checked.download, checked.result)
+        refreshed = _resolve_package_targets(request['cleanup'], read, checked.entries, checked.download,
+                                             checked.result, plan_path=plan_path)
         if sorted(t['entityId'] for t in refreshed) != checked.entity_ids or not all(t['hasFile'] for t in refreshed):
             raise HoldReason('import-mismatch', 'Import changed during verification')
         paths, proof = checked.paths, checked.proof
         original, retained = paths['original'], [int(n) for n in proof['retainedIdentity'][:7]]
+        ordered = sorted(checked.verified, key=lambda v: v['entityId'])
         record = build_v3_record(
             current_at, checked.mode, checked.entity_ids, checked.archive_mode,
             plan_path.stem, proof['retainedIdentity'], proof['transaction'],
             archive=proof['archiveIdentity'], archives=checked.archives, registration=checked.registration,
+            entry_modes=[v['itemMode'] for v in ordered] if checked.mode == 'pack' else None,
         )
         lock = paths['journal'].with_suffix('.json.lock')
         with ExitStack() as stack:
@@ -490,7 +505,12 @@ def _check_one(request, authority, ticket, read_file, read, clock, *, require_jo
                 with lease():
                     current_head = private_json(head, missing_ok=True)
                     if not isinstance(current_head, dict) or current_head.get('state') != 'retiring':
-                        hold_with_reason(_hold_reason_code(error))
+                        cleanup_cfg = request.get('cleanup') if isinstance(request.get('cleanup'), dict) else {}
+                        arr_cred = cleanup_cfg.get('arr_api_key')
+                        detail = (sanitize_hold_detail(str(error), (arr_cred,) if arr_cred else ())
+                                  if isinstance(error, HoldReason) else None)
+                        hold_with_reason(_hold_reason_code(error), detail=detail,
+                                         sub_reason=getattr(error, 'sub_reason', None))
             except FlowOwnershipError as hold_error:
                 if hold_error.code != 'TDARR_OWNER_CONFLICT':
                     raise
