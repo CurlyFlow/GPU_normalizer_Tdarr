@@ -11,7 +11,6 @@ import runtime_domains  # noqa: F401  (domain folders onto the import path)
 from cuda_buffers import allocate_runtime_buffers, free_runtime_buffers
 from cuda_driver import chk
 from cuda_kernel_manifest import load_cuda_kernel_set
-from device_slot_export import wait_for_device_slot_export_release
 from device_setup import build_kernel_arg_bindings, close_cuda_session, create_host_io_buffers, free_host_io_buffers, initialize_runtime_buffers, open_cuda_session
 from first_pass_json import emit_first_pass_input_json, emit_first_pass_json
 from loudnorm_math import ebur128_filter_coeffs
@@ -114,8 +113,6 @@ def main():
                 apply_result = apply_stage.apply_result
                 emit_first_pass_json(cuda, args, cfg, buffers, apply_result)
         finally:
-            if 'mode_ctx' in locals():
-                wait_for_device_slot_export_release(mode_ctx)
             if 'host_io' in locals():
                 free_host_io_buffers(cuda, host_io)
             free_runtime_buffers(cuda, buffers)

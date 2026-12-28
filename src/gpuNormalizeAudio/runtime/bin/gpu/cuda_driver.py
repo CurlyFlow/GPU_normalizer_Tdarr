@@ -3,10 +3,6 @@ import ctypes
 import time
 
 
-class CUipcMemHandle(ctypes.Structure):
-    _fields_ = [('reserved', ctypes.c_char * 64)]
-
-
 def load_cuda():
     cuda = ctypes.CDLL('libcuda.so.1')
     cuda.cuInit.argtypes = [ctypes.c_uint]
@@ -31,11 +27,6 @@ def load_cuda():
     cuda.cuMemcpyHtoD_v2.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
     cuda.cuMemcpyDtoH_v2.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
     cuda.cuMemcpyDtoD_v2.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
-    try:
-        cuda.cuIpcGetMemHandle.argtypes = [ctypes.POINTER(CUipcMemHandle), ctypes.c_void_p]
-        cuda._has_ipc_api = True
-    except AttributeError:
-        cuda._has_ipc_api = False
     try:
         cuda.cuMemHostAlloc.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint]
         cuda.cuMemFreeHost.argtypes = [ctypes.c_void_p]
@@ -71,10 +62,6 @@ def has_async_apply_api(cuda):
 
 def has_ctx_push_api(cuda):
     return bool(getattr(cuda, '_has_ctx_push_api', False))
-
-
-def has_ipc_api(cuda):
-    return bool(getattr(cuda, '_has_ipc_api', False))
 
 
 def chk(rc, label):

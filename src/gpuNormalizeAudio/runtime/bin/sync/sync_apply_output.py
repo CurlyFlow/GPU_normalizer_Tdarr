@@ -3,7 +3,6 @@ import threading
 import time
 
 from cuda_driver import alloc_pinned_host_buffer, chk
-from device_slot_export import device_slot_output_only_enabled, maybe_export_device_slot
 from first_pass_output_metrics import inline_first_pass_output_sums, inline_output_sums_native_audit, native_first_pass_output_sums
 from first_pass_output_native import capture_first_pass_output_metrics_native
 
@@ -341,15 +340,6 @@ def copy_sync_output(
     swr_downsampler=None,
     is_final=False,
 ):
-    maybe_export_device_slot(
-        ctx,
-        this_output_bytes=this_output_bytes,
-        this_frames=this_frames,
-        frame_offset=frame_offset,
-    )
-    if device_slot_output_only_enabled():
-        result.apply_wall_time += time.perf_counter() - stage_t0
-        return
     if inline_first_pass_output_sums(ctx) and getattr(fo, 'loudnorm_null_write', False):
         if inline_output_sums_native_audit(ctx):
             t0 = time.perf_counter()
