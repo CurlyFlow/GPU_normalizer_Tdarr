@@ -4,23 +4,28 @@ const path = require("node:path");
 const { renderShellCommand } = require("../commandRenderer");
 const { inputDefaults } = require("../audio/audioInputDefaults");
 const { wireMp4ChapterMetadataInput } = require("../media/container/mediaIsoCarriers");
+const { fragmentedTextInputArgs } = require("../media/container/mediaMovieFile");
 const {
   exactMovieTimescale,
+  isMovieContainer,
   privateAacMovieArgs,
-  buildCopyOriginalAudioSpecs,
-  buildFinalAudioSpecs,
+} = require("./movieClockMath");
+const {
   buildMkvToMp4PromotionArgs,
   coarseAudioStartShift,
-  directMuxInputFormatForPlan,
-  directNormalizedSpec,
-  encodedDirectNormalizedSpec,
-  isMovieContainer,
-  pushAacEncodeArgs,
-  pushBasePackageMaps,
-  pushContainerCopyCodecs,
   pushMp4CleanSubtitleArgs,
   pushMp4MetadataTagsArgs,
   pushPreservedVideoTimescaleArgs,
+} = require("./containerPromotionPolicy");
+const {
+  buildCopyOriginalAudioSpecs,
+  buildFinalAudioSpecs,
+  directMuxInputFormatForPlan,
+  directNormalizedSpec,
+  encodedDirectNormalizedSpec,
+  pushAacEncodeArgs,
+  pushBasePackageMaps,
+  pushContainerCopyCodecs,
   pushOutputAudioCodecs,
   pushOutputAudioMetadata,
   sourceAudioSpec,
@@ -39,7 +44,8 @@ function buildCopyOriginalCommand({
 }) {
   const resolvedAudioSpecs = audioSpecs || buildCopyOriginalAudioSpecs(audioStreams, audioPlansToCopy);
   const copyArgs = [
-    ffmpegPath, "-hide_banner", "-nostats", "-nostdin", "-progress", "pipe:2", "-y", "-i", inputFile,
+    ffmpegPath, "-hide_banner", "-nostats", "-nostdin", "-progress", "pipe:2", "-y",
+    ...fragmentedTextInputArgs(inputFile, inputStreams), "-i", inputFile,
   ];
   pushBasePackageMaps(copyArgs, resolvedAudioSpecs, { container, inputStreams });
   pushContainerCopyCodecs(copyArgs);
@@ -163,6 +169,7 @@ function buildFinalMuxCommand({
   movieTimescale = null,
   normalizedInputOffsets = null,
   preserveInputTimestamps = false,
+  inputTimestampOffset = null,
   inputFormatStartTime = null,
   cp1252Subtitles = [],
   chapterMetaPath = null,
@@ -194,7 +201,8 @@ function buildFinalMuxCommand({
   }
   const muxArgs = [ffmpegPath, "-hide_banner", "-nostats", "-nostdin", "-progress", "pipe:2", "-y"];
   if (preserveInputTimestamps) muxArgs.push("-copyts");
-  muxArgs.push("-i", inputFile);
+  if (inputTimestampOffset) muxArgs.push("-itsoffset", String(inputTimestampOffset));
+  muxArgs.push(...fragmentedTextInputArgs(inputFile, inputStreams), "-i", inputFile);
   for (const spec of resolvedAudioSpecs) {
     if (spec.kind !== "normalizedFile") continue;
     const offset = normalizedInputOffsets?.get?.(spec.plan.normalizedAudio);
@@ -240,7 +248,8 @@ function buildDirectMuxCommand({
 
   const directMuxArgs = [
     ffmpegPath, "-hide_banner", ...(noProgress || quietLog ? ["-loglevel", "error"] : []), "-nostats", "-nostdin",
-    ...(noProgress ? [] : ["-progress", "pipe:2"]), "-y", "-i", inputFile,
+    ...(noProgress ? [] : ["-progress", "pipe:2"]), "-y",
+    ...fragmentedTextInputArgs(inputFile, inputStreams), "-i", inputFile,
   ];
   const directMuxInputIndex = new Map(directMuxInputPlans.map((plan, idx) => [plan.idx, idx + 1]));
   for (const plan of directMuxInputPlans) {

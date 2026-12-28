@@ -1,7 +1,7 @@
 "use strict";
 
 const { renderShellCommand } = require("../commandRenderer");
-const { privateAacMovieArgs } = require("../output/outputAudioSpecs");
+const { privateAacMovieArgs } = require("../output/movieClockMath");
 
 // Max Gain suppresses normalization, not the explicitly requested stereo track.
 // The f64/192k stereo preparation is the same declared reference transformation;

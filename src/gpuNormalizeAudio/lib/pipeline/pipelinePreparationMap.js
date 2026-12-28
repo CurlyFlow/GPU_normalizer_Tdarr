@@ -2,7 +2,8 @@
 
 const path = require("node:path");
 const { isRegeneratedChapterCarrier } = require("../audio/audioChannelHelpers");
-const { canonicalMp4Language } = require("../media/evidence/mediaMetadataEvidence");
+const { stripRegeneratedChapterCarrier } = require("../media/evidence/mediaDomainPolicy");
+const { canonicalMp4Language, isMkvToMp4Promotion } = require("../media/evidence/mediaMetadataEvidence");
 const { fileDigest } = require("../media/evidence/mediaEvidenceFiles");
 const { validateReceipt } = require("../media/clock/mediaClockProtocol");
 const { inspectMedia } = require("../media/evidence/mediaSourceProbe");
@@ -47,10 +48,16 @@ function bindPreparationMap(source, prepared, retainedIndices, originalId) {
   if (selected.some((stream, index) => stream.index !== retainedIndices[index])) {
     throw Error("Preparation selection changes the source stream order");
   }
-  const promotedMkv = path.extname(source._id).toLowerCase() === ".mkv"
-    && path.extname(prepared._id).toLowerCase() === ".mp4";
+  const sourceMedia = { format: source.ffProbeData?.format, chapters: source.ffProbeData?.chapters, streams: before };
+  const preparedMedia = { format: prepared.ffProbeData?.format, chapters: prepared.ffProbeData?.chapters, streams: after };
+  const hasFormatNames = Boolean(sourceMedia.format?.format_name && preparedMedia.format?.format_name);
+  const promotedMkv = hasFormatNames
+    ? isMkvToMp4Promotion(sourceMedia, preparedMedia)
+    : (path.extname(source._id).toLowerCase() === ".mkv" && path.extname(prepared._id).toLowerCase() === ".mp4");
   const comparableAfter = promotedMkv
-    ? after.filter(stream => !isRegeneratedChapterCarrier("mp4", stream))
+    ? (hasFormatNames && Array.isArray(preparedMedia.chapters)
+      ? stripRegeneratedChapterCarrier(preparedMedia, after).streams
+      : after.filter(stream => !isRegeneratedChapterCarrier("mp4", stream)))
     : after;
   if (promotedMkv && comparableAfter.some((stream, index) => stream.index !== index)) {
     throw Error("Regenerated MP4 chapter carrier must be trailing");

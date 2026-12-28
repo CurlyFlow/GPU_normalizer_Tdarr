@@ -72,6 +72,48 @@ static int send_pcm_frame(AVCodecContext *enc, AVFormatContext *ofmt, AVStream *
     return drain_encoder(enc, ofmt, ost, pkt);
 }
 
+static int drain_fifo_frames(AVCodecContext *enc, AVFormatContext *ofmt, AVStream *ost,
+                             AVFrame *frame, AVPacket *pkt, int64_t *next_pts,
+                             float **fifo, int channels, int frame_size, int *fifo_len) {
+    int consumed = 0;
+    while (*fifo_len - consumed >= frame_size) {
+        if (av_frame_make_writable(frame) < 0) return -1;
+        for (int c = 0; c < channels; c++) {
+            memcpy(frame->extended_data[c], fifo[c] + consumed, (size_t)frame_size * sizeof(float));
+        }
+        if (send_pcm_frame(enc, ofmt, ost, frame, pkt, next_pts, frame_size) < 0) return -1;
+        consumed += frame_size;
+    }
+    if (consumed > 0) {
+        *fifo_len -= consumed;
+        if (*fifo_len > 0) {
+            for (int c = 0; c < channels; c++) {
+                memmove(fifo[c], fifo[c] + consumed, (size_t)*fifo_len * sizeof(float));
+            }
+        }
+    }
+    return 0;
+}
+
+static int ensure_fifo_capacity(float **fifo, int channels, int *fifo_cap, int needed) {
+    const int max_fifo_cap = 16 * 1024 * 1024;
+    if (needed < 0 || needed > max_fifo_cap) return -1;
+    if (needed <= *fifo_cap) return 0;
+    int next_cap = *fifo_cap > 0 ? *fifo_cap : 32768;
+    while (next_cap < needed) {
+        if (next_cap > max_fifo_cap / 2) { next_cap = max_fifo_cap; break; }
+        next_cap *= 2;
+    }
+    if (next_cap < needed) return -1;
+    for (int c = 0; c < channels; c++) {
+        float *grown = av_realloc_array(fifo[c], (size_t)next_cap, sizeof(float));
+        if (!grown) return -1;
+        fifo[c] = grown;
+    }
+    *fifo_cap = next_cap;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "-version")) {
         printf("aac-encode-mt.v1 libavformat=%u libavcodec=%u libswresample=%u libavutil=%u\n",
@@ -219,10 +261,19 @@ int main(int argc, char **argv) {
     av_channel_layout_copy(&frame->ch_layout, &ch_layout);
     if (av_frame_get_buffer(frame, 32) < 0) return 1;
 
-    const int fifo_cap = 32768;
+    int estimated_out = swr_get_out_samples(swr, read_frames);
+    if (estimated_out < 0) estimated_out = read_frames;
+    int fifo_cap = 32768;
+    if (estimated_out <= INT_MAX - frame_size && estimated_out + frame_size > fifo_cap) {
+        fifo_cap = estimated_out + frame_size;
+    }
+    if (fifo_cap > 16 * 1024 * 1024) {
+        fprintf(stderr, "aac_encode_mt: resampler ratio exceeds fifo limit\n");
+        return 1;
+    }
     float *fifo[16] = {0};
     for (int c = 0; c < channels; c++) {
-        fifo[c] = av_malloc((size_t)fifo_cap * sizeof(float));
+        fifo[c] = av_realloc_array(NULL, (size_t)fifo_cap, sizeof(float));
         if (!fifo[c]) return 1;
     }
     int fifo_len = 0;
@@ -242,7 +293,8 @@ int main(int argc, char **argv) {
 
         if (nb_in > 0) {
             int max_out = swr_get_out_samples(swr, nb_in);
-            if (max_out < 0 || max_out > fifo_cap - fifo_len) {
+            if (max_out < 0 || max_out > INT_MAX - fifo_len
+                || ensure_fifo_capacity(fifo, channels, &fifo_cap, fifo_len + max_out) < 0) {
                 fprintf(stderr, "aac_encode_mt: fifo overflow\n");
                 rc = 1; break;
             }
@@ -252,24 +304,8 @@ int main(int argc, char **argv) {
             int conv = swr_convert(swr, out_ptrs, max_out, in_ptrs, nb_in);
             if (conv < 0) { rc = 1; break; }
             fifo_len += conv;
-
-            int consumed = 0;
-            while (fifo_len - consumed >= frame_size) {
-                if (av_frame_make_writable(frame) < 0) { rc = 1; break; }
-                for (int c = 0; c < channels; c++) {
-                    memcpy(frame->extended_data[c], fifo[c] + consumed, (size_t)frame_size * sizeof(float));
-                }
-                if (send_pcm_frame(enc, ofmt, ost, frame, pkt, &next_pts, frame_size) < 0) { rc = 1; break; }
-                consumed += frame_size;
-            }
-            if (rc) break;
-            if (consumed > 0) {
-                fifo_len -= consumed;
-                if (fifo_len > 0) {
-                    for (int c = 0; c < channels; c++) {
-                        memmove(fifo[c], fifo[c] + consumed, (size_t)fifo_len * sizeof(float));
-                    }
-                }
+            if (drain_fifo_frames(enc, ofmt, ost, frame, pkt, &next_pts, fifo, channels, frame_size, &fifo_len) < 0) {
+                rc = 1; break;
             }
         }
         if (carry > 0 && nb_in > 0) {
@@ -287,6 +323,15 @@ int main(int argc, char **argv) {
     if (!rc) {
         while (1) {
             int max_out = fifo_cap - fifo_len;
+            if (max_out < frame_size) {
+                if (fifo_len > INT_MAX - frame_size
+                    || ensure_fifo_capacity(fifo, channels, &fifo_cap, fifo_len + frame_size) < 0) {
+                    fprintf(stderr, "aac_encode_mt: fifo overflow\n");
+                    rc = 1;
+                    break;
+                }
+                max_out = fifo_cap - fifo_len;
+            }
             uint8_t *out_ptrs[16];
             for (int c = 0; c < channels; c++) out_ptrs[c] = (uint8_t *)(fifo[c] + fifo_len);
             int conv = swr_convert(swr, out_ptrs, max_out, NULL, 0);
@@ -297,23 +342,9 @@ int main(int argc, char **argv) {
             }
             if (conv == 0) break;
             fifo_len += conv;
-            int consumed = 0;
-            while (fifo_len - consumed >= frame_size) {
-                if (av_frame_make_writable(frame) < 0) { rc = 1; break; }
-                for (int c = 0; c < channels; c++) {
-                    memcpy(frame->extended_data[c], fifo[c] + consumed, (size_t)frame_size * sizeof(float));
-                }
-                if (send_pcm_frame(enc, ofmt, ost, frame, pkt, &next_pts, frame_size) < 0) { rc = 1; break; }
-                consumed += frame_size;
-            }
-            if (rc) break;
-            if (consumed > 0) {
-                fifo_len -= consumed;
-                if (fifo_len > 0) {
-                    for (int c = 0; c < channels; c++) {
-                        memmove(fifo[c], fifo[c] + consumed, (size_t)fifo_len * sizeof(float));
-                    }
-                }
+            if (drain_fifo_frames(enc, ofmt, ost, frame, pkt, &next_pts, fifo, channels, frame_size, &fifo_len) < 0) {
+                rc = 1;
+                break;
             }
         }
     }

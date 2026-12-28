@@ -2,7 +2,12 @@
 
 const assert = require("node:assert/strict");
 const { isOutOfDurationMp4Chapter } = require("../container/mediaIsoCarriers");
-const { canonicalMp4Language } = require("../../output/outputAudioSpecs");
+const { canonicalMp4Language } = require("../../output/containerPromotionPolicy");
+const { secondsToMicros } = require("../../output/movieClockMath");
+const { TRANSCODE_EPHEMERAL_SIDE_DATA } = require("./mediaDomainPolicy");
+
+const ONE_MS = { numerator: 1n, denominator: 1000n };
+const ZERO_OFFSET = { numerator: 0n, denominator: 1n };
 
 const MKV_MP4_GENERATED_STREAM_TAG = /^(?:creation_time|encoder|handler_name|vendor_id)$/;
 // movenc.c mov_write_hdlr_tag writes this fixed name when a track has none. An
@@ -49,6 +54,27 @@ function rational(value, base) {
   if (!/^-?\d+$/.test(String(value)) || !/^\d+\/[1-9]\d*$/.test(base || "")) throw Error("Invalid chapter clock");
   const [numerator, denominator] = base.split("/").map(BigInt);
   return { numerator: BigInt(value) * numerator, denominator };
+}
+
+function mediaEndRational(format) {
+  const duration = secondsToMicros(format?.duration);
+  if (duration === null || duration <= 0n) return null;
+  const start = format?.start_time === undefined || format?.start_time === null
+    ? 0n
+    : secondsToMicros(format.start_time);
+  if (start === null) return null;
+  return { numerator: start + duration, denominator: 1000000n };
+}
+
+function addRational(left, right) {
+  const ld = BigInt(left.denominator), rd = BigInt(right.denominator);
+  return { numerator: BigInt(left.numerator) * rd + BigInt(right.numerator) * ld, denominator: ld * rd };
+}
+
+function compareRational(left, right) {
+  const lhs = BigInt(left.numerator) * BigInt(right.denominator);
+  const rhs = BigInt(right.numerator) * BigInt(left.denominator);
+  return lhs < rhs ? -1 : (lhs > rhs ? 1 : 0);
 }
 
 function sameTimeWithin(before, after, offset, toleranceNum, toleranceDen) {
@@ -108,6 +134,9 @@ function verifyMetadataCarriers(before, after, offset, options = {}) {
     }
   }
   if (source.length !== candidateChapters.length) throw Error("Chapter coverage changed");
+  const beforeMediaEnd = mediaEndRational(before.format);
+  const afterMediaEnd = mediaEndRational(after.format);
+  const isMp4Output = String(after.format?.format_name || "").split(",").includes("mov");
   source.forEach((chapter, index) => {
     const actual = candidateChapters[index];
     const beforeChapterTags = tags(chapter.tags);
@@ -121,11 +150,14 @@ function verifyMetadataCarriers(before, after, offset, options = {}) {
         beforeChapterTags.title = actualChapterTags.title;
       }
     }
+    if (beforeChapterTags.title === "") delete beforeChapterTags.title;
+    if (actualChapterTags.title === "") delete actualChapterTags.title;
     assert.deepEqual(actualChapterTags, beforeChapterTags, "Chapter metadata changed");
     for (const key of ["start", "end"]) {
       const beforeTime = rational(chapter[key], chapter.time_base);
       const afterTime = rational(actual[key], actual.time_base);
-      const zeroOriginStart = containerPromotion && index === 0 && key === "start"
+      const zeroOriginStart = (containerPromotion || (isMp4Output && BigInt(offset.numerator) > 0n))
+        && index === 0 && key === "start"
         && beforeTime.numerator === 0n && afterTime.numerator === 0n;
       // ISO MP4 (`movenc.c`) chapter tracks are contiguous timed text samples:
       // each chapter's end becomes the next chapter's start when the source had
@@ -136,8 +168,26 @@ function verifyMetadataCarriers(before, after, offset, options = {}) {
         bridgedGapEnd = beforeTime.numerator * nextStart.denominator < nextStart.numerator * beforeTime.denominator
           && sameTimeWithin(nextStart, afterTime, offset, 1n, 1000n);
       }
+      // ISO MP4 (`movenc.c` / `mov_read_chpl`) can extend the last chapter's end
+      // to the container EOF when the source ended before media EOF, or clamp it
+      // down to the container EOF when the source last chapter overran media EOF.
+      let extendedTrailingEnd = false;
+      let clampedTrailingEnd = false;
+      if (containerPromotion && key === "end" && index + 1 === source.length
+          && beforeMediaEnd && afterMediaEnd) {
+        const chapterStart = rational(chapter.start, chapter.time_base);
+        extendedTrailingEnd = compareRational(afterTime, addRational(beforeTime, offset)) > 0
+          && compareRational(beforeTime, addRational(beforeMediaEnd, ONE_MS)) <= 0
+          && sameTimeWithin(afterMediaEnd, afterTime, ZERO_OFFSET, 1n, 1000n)
+          && compareRational(afterMediaEnd, addRational(addRational(beforeMediaEnd, offset), ONE_MS)) <= 0;
+        clampedTrailingEnd = compareRational(beforeTime, addRational(beforeMediaEnd, ONE_MS)) > 0
+          && compareRational(chapterStart, beforeMediaEnd) < 0
+          && sameTimeWithin(afterMediaEnd, afterTime, ZERO_OFFSET, 1n, 1000n)
+          && sameTimeWithin(beforeMediaEnd, afterMediaEnd, offset, 1n, 1000n);
+      }
       // Allow 1ms chapter tick rounding across Matroska (TimestampScale) and MP4 (movenc) remuxes.
-      const matches = zeroOriginStart || bridgedGapEnd || sameTimeWithin(beforeTime, afterTime, offset, 1n, 1000n);
+      const matches = zeroOriginStart || bridgedGapEnd || extendedTrailingEnd || clampedTrailingEnd
+        || sameTimeWithin(beforeTime, afterTime, offset, 1n, 1000n);
       if (!matches) {
         throw Error(
           `Chapter presentation boundary changed (chapter ${index} ${key}: `
@@ -246,9 +296,13 @@ function quantizeRational(value, scaleDen) {
 
 // Matroska stores Mastering Display Metadata as 32-bit IEEE-754 floats, whereas ISO MP4
 // `mdcv` stores SMPTE ST 2086 unsigned fixed-point 1/50000 chromaticity and 1/10000 luminance.
-function canonicalSideDataList(list, { containerPromotion = false } = {}) {
-  if (!Array.isArray(list) || list.length === 0) return list ?? null;
-  const normalized = list.map(entry => {
+function canonicalSideDataList(list, { containerPromotion = false, stripTranscodeSideData = false } = {}) {
+  if (!Array.isArray(list) || list.length === 0) return stripTranscodeSideData ? null : (list ?? null);
+  const filtered = stripTranscodeSideData
+    ? list.filter(entry => !TRANSCODE_EPHEMERAL_SIDE_DATA.has(entry?.side_data_type))
+    : list;
+  if (filtered.length === 0) return null;
+  const normalized = filtered.map(entry => {
     if (!entry || typeof entry !== "object") return entry;
     const copy = { ...entry };
     if (containerPromotion && copy.side_data_type === "Mastering display metadata") {
@@ -305,6 +359,7 @@ function verifyPreparedMediaCarriers(source, candidate, streamMaps, offset) {
 module.exports = {
   canonicalMp4Language,
   canonicalSideDataList,
+  isEquivalentInterlacedFieldOrder,
   isMkvToMp4Promotion,
   verifyMetadataCarriers,
   verifyPreparedMediaCarriers,

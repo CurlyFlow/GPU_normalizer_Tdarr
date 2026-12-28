@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const { withMovie } = require("../media/container/mediaMovieFile");
 const { audioPresentation } = require("../media/audio/mediaAudioWindow");
-const { isMovieContainer, exactMovieTimescale, movieClockDenominator } = require("./outputAudioSpecs");
+const { isMovieContainer, exactMovieTimescale, movieClockDenominator } = require("./movieClockMath");
 
 function movieHeaderTimescale(file) {
   if (!isMovieContainer(path.extname(String(file || "")).slice(1).toLowerCase())) return null;

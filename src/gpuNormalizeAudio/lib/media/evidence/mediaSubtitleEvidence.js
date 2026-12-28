@@ -54,7 +54,7 @@ function runSubtitleSrt(file, selector, ffmpeg, codec, inputPrefix = []) {
 
 function decodeSubtitleSrt(file, selector, ffmpeg, { codec = "text", label = "Subtitle text could not be decoded" } = {}) {
   const utf8 = runSubtitleSrt(file, selector, ffmpeg, codec);
-  if (!utf8.error && utf8.status === 0 && !unexpectedSubtitleDiagnostics(utf8.stderr)) return { text: utf8.stdout, encoding: "utf8" };
+  // Check Invalid UTF-8 before exit status so even an exit-0 warning triggers CP1252 fallback.
   if (!utf8.error && isInvalidSubtitleUtf8(utf8.stderr)) {
     const legacy = runSubtitleSrt(file, selector, ffmpeg, codec, ["-sub_charenc:s", LEGACY_SUBTITLE_CHARENC]);
     if (!legacy.error && legacy.status === 0 && !unexpectedSubtitleDiagnostics(legacy.stderr)) {
@@ -62,6 +62,7 @@ function decodeSubtitleSrt(file, selector, ffmpeg, { codec = "text", label = "Su
     }
     throw subtitleDecodeError(label, legacy);
   }
+  if (!utf8.error && utf8.status === 0 && !unexpectedSubtitleDiagnostics(utf8.stderr)) return { text: utf8.stdout, encoding: "utf8" };
   throw subtitleDecodeError(label, utf8);
 }
 
@@ -74,7 +75,7 @@ function detectCp1252SubtitleStreams(file, streamIndices, ffmpeg) {
       const args = ["-hide_banner", "-v", "error", "-nostdin", "-xerror", "-copyts", "-i", file];
       unique.forEach((index, pos) => args.push("-map", `0:${index}`, "-c:s", "text", "-f", "srt", path.join(dir, `s${pos}.srt`)));
       const batch = repeatRead(() => spawnSync(ffmpeg, args, { encoding: "utf8", timeout: 180000, maxBuffer: 8 * 1024 * 1024 }));
-      if (batch.error || (batch.status === 0 && !unexpectedSubtitleDiagnostics(batch.stderr)) || !isInvalidSubtitleUtf8(batch.stderr)) return [];
+      if (batch.error || !isInvalidSubtitleUtf8(batch.stderr)) return [];
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -197,18 +198,21 @@ function resolveFragmentedMovTextEnds(file, selector, cues, tools) {
       }
     }
   }
-  if (codec !== "mov_text" || timeBase !== "1/1000" || !packets.length || !packets.every((p) => p.durMissing)) {
+  const tbMatch = /^1\/([1-9]\d{0,9})$/.exec(timeBase);
+  if (codec !== "mov_text" || !tbMatch || !packets.length || !packets.every((p) => p.durMissing)) {
     return cues;
   }
+  const tbDen = BigInt(tbMatch[1]);
+  const toMs = (pts) => (pts * 1000n + (pts >= 0n ? tbDen / 2n : -(tbDen / 2n))) / tbDen;
   const resolved = [];
   let cursor = 0;
   for (const cue of cues) {
-    while (cursor < packets.length && (packets[cursor].size <= 2 || packets[cursor].pts < cue.start)) cursor += 1;
-    if (cursor >= packets.length || packets[cursor].pts !== cue.start) return cues;
+    while (cursor < packets.length && (packets[cursor].size <= 2 || toMs(packets[cursor].pts) < cue.start)) cursor += 1;
+    if (cursor >= packets.length || toMs(packets[cursor].pts) !== cue.start) return cues;
     let nextIdx = cursor + 1;
-    while (nextIdx < packets.length && packets[nextIdx].pts <= cue.start) nextIdx += 1;
+    while (nextIdx < packets.length && toMs(packets[nextIdx].pts) <= cue.start) nextIdx += 1;
     if (nextIdx >= packets.length) return cues;
-    resolved.push({ ...cue, end: packets[nextIdx].pts });
+    resolved.push({ ...cue, end: toMs(packets[nextIdx].pts) });
     cursor = nextIdx;
   }
   return resolved;
@@ -235,6 +239,7 @@ module.exports = {
   canonicalSubtitleSrt,
   prewarmCanonicalSubtitles,
   normalizeSubtitleCueText,
+  resolveFragmentedMovTextEnds,
   subtitleCues,
   visibleCues,
   verifyTextSubtitleSemantic,

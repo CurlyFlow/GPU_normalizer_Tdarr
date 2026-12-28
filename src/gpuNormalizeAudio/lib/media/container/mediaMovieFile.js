@@ -49,4 +49,30 @@ function withMovie(file, inspect) {
   throw Object.assign(Error('Movie kept moving during inspection'), { code: 'EVIDENCE_MOVING' });
 }
 
-module.exports = { withMovie };
+const FRAGMENTED_TEXT_DURATIONS = ['-bsf:s', 'setts=duration=if(eq(NEXT_PTS\\,NOPTS)\\,DURATION\\,NEXT_PTS-PTS)'];
+const ISO_TOP_BOX_TYPES = new Set(['ftyp', 'moov', 'moof', 'free', 'wide', 'mdat', 'skip', 'pnot']);
+
+function isIsoBoxHeader(filePath) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const header = Buffer.alloc(12);
+    if (fs.readSync(fd, header, 0, 12, 0) < 8) return false;
+    return ISO_TOP_BOX_TYPES.has(header.toString('ascii', 4, 8));
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function fragmentedTextInputArgs(filePath, streams = null) {
+  if (!filePath || typeof filePath !== 'string') return [];
+  if (Array.isArray(streams) && !streams.some(stream => stream?.codec_name === 'mov_text')) return [];
+  try {
+    if (!isIsoBoxHeader(filePath)) return [];
+    return withMovie(filePath, (_reader, top) => top.some(box => box.type === 'moof')) ? FRAGMENTED_TEXT_DURATIONS : [];
+  } catch (error) {
+    if (error.errno || error.code === 'EVIDENCE_MOVING') throw error;
+    return [];
+  }
+}
+
+module.exports = { FRAGMENTED_TEXT_DURATIONS, fragmentedTextInputArgs, withMovie };

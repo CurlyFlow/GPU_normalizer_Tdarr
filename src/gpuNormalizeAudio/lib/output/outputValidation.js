@@ -3,11 +3,11 @@
 const {
   shouldEncodeCopiedAudioForMp4,
 } = require("../audio/audioChannelHelpers");
+const { isMovieContainer } = require("./movieClockMath");
 const {
   MP4_CONVERTIBLE_SUBTITLE_CODECS,
   canonicalMp4Language,
-  isMovieContainer,
-} = require("./outputAudioSpecs");
+} = require("./containerPromotionPolicy");
 const {
   intNum,
   langTag,

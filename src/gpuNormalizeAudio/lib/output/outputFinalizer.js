@@ -20,11 +20,13 @@ const { transportAudioOutput } = require("../audio/audioOutputTransport");
 const { maybeRetainNormalizedEofContext } = require("../media/audio/mediaAudioEofContext");
 const { gainSkippedStereoCommand } = require("../audio/audioGainPolicy");
 const { tryDirectClockFinalMux } = require("./finalClockMux");
-const { isEmbeddedTextSubtitle, isMovieContainer } = require("./outputAudioSpecs");
+const { exactPositiveStartShift, isMovieContainer } = require("./movieClockMath");
+const { isEmbeddedTextSubtitle } = require("./containerPromotionPolicy");
 const { computeMkvNormalizedInputOffsets } = require("./mkvMuxOffsets");
 const { buildMp4LeadingChapterMetadata, ensureMp4Av1DoviBoxes } = require("../media/container/mediaIsoCarriers");
-const { isMp4Container } = require("../audio/audioChannelHelpers");
+const { isMp4Container, isRegeneratedChapterCarrier } = require("../audio/audioChannelHelpers");
 const { fileExists } = require("../media/evidence/mediaDigestCore");
+const { stripRegeneratedChapterCarrier } = require("../media/evidence/mediaDomainPolicy");
 const { inspectMedia } = require("../media/evidence/mediaSourceProbe");
 const { detectCp1252SubtitleStreams } = require("../media/evidence/mediaSubtitleEvidence");
 const { mediaTools } = require("../media/evidence/mediaTools");
@@ -41,16 +43,52 @@ function externalVerifyDeferred(args) {
   return !hasMediaPipelineContext(args) && process.env.LOUDNORM_GPU_DEFER_EXTERNAL_VERIFY === "1";
 }
 
-function stripGeneratedMp4ChapterCarrier(rawOutput, expectedStreams, actualStreams, container, allowGeneratedChapterCarrier) {
-  if (!allowGeneratedChapterCarrier || !isMp4Container(container)) return actualStreams;
-  if (expectedStreams.some((stream) => stream.type === "data")) return actualStreams;
-  const last = actualStreams.at(-1);
-  if (!last || last.codec_type !== "data" || last.codec_name !== "bin_data") return actualStreams;
-  const chapterLine = new RegExp(
-    `^\\s*Stream #0:${last.index}(?:\\[[^\\]]+\\])?(?:\\([^)]+\\))?.*?:\\s+Data:\\s*bin_data\\s*\\(text\\s*/`,
-    "m",
-  );
-  return chapterLine.test(String(rawOutput || "")) ? actualStreams.slice(0, -1) : actualStreams;
+function isDataStream(stream) {
+  return (stream?.codec_type || stream?.type) === "data";
+}
+
+function probeCandidateForChapterCarrier(args, outputPath, expectedStreams, actualStreams, container) {
+  if (!isMp4Container(container) || actualStreams.length !== expectedStreams.length + 1) return null;
+  if (!outputPath || !fileExists(outputPath)) return null;
+  return inspectMedia(outputPath, mediaTools(args).ffprobe);
+}
+
+function reconcileMp4ChapterCarrier(rawOutput, expectedStreams, actualStreams, {
+  container,
+  allowGeneratedChapterCarrier = false,
+  allowDroppedChapterCarrier = false,
+  probedMedia = null,
+} = {}) {
+  let expected = expectedStreams;
+  let actual = actualStreams;
+  if (!isMp4Container(container)) return { expected, actual };
+  if (allowGeneratedChapterCarrier && !expected.some(isDataStream)) {
+    const last = actual.at(-1);
+    if (last && last.codec_type === "data" && last.codec_name === "bin_data") {
+      if (probedMedia) {
+        const result = stripRegeneratedChapterCarrier(probedMedia);
+        const kept = new Set(result.streams);
+        const dropped = result.stripped ? probedMedia.streams.find((stream) => !kept.has(stream)) : null;
+        if (dropped && dropped.index === last.index) {
+          actual = actual.slice(0, -1);
+        }
+      } else {
+        const chapterLine = new RegExp(
+          `^\\s*Stream #0:${last.index}(?:\\[[^\\]]+\\])?(?:\\([^)]+\\))?.*?:\\s+Data:\\s*bin_data\\s*\\(text\\s*/`,
+          "m",
+        );
+        if (chapterLine.test(String(rawOutput || ""))) {
+          actual = actual.slice(0, -1);
+        }
+      }
+    }
+  } else if (allowDroppedChapterCarrier && !actual.some(isDataStream)) {
+    const expectedData = expected.filter(isDataStream);
+    if (expectedData.length === 1 && isDataStream(expected.at(-1))) {
+      expected = expected.slice(0, -1);
+    }
+  }
+  return { expected, actual };
 }
 
 async function publishOutputPackage({
@@ -73,6 +111,7 @@ async function publishOutputPackage({
   directClockUsed = false,
   requireCpuAudit = false,
   allowGeneratedChapterCarrier = false,
+  allowDroppedChapterCarrier = false,
   verifyLabel = "validate GPU normalize output streams",
 }) {
   const transaction = {
@@ -87,10 +126,20 @@ async function publishOutputPackage({
     ffmpegPath,
     outputPath: tmpOutputFilePath,
   }), { label: verifyLabel });
-  validateOutputStreams(
+  const initialActual = parseOutputProbe(verifyRes.output);
+  const initialStreams = reconcileMp4ChapterCarrier(
+    verifyRes.output,
     outputContract,
-    stripGeneratedMp4ChapterCarrier(verifyRes.output, outputContract, parseOutputProbe(verifyRes.output), container, allowGeneratedChapterCarrier),
+    initialActual,
+    {
+      container,
+      allowGeneratedChapterCarrier,
+      probedMedia: allowGeneratedChapterCarrier
+        ? probeCandidateForChapterCarrier(args, tmpOutputFilePath, outputContract, initialActual, container)
+        : null,
+    },
   );
+  validateOutputStreams(initialStreams.expected, initialStreams.actual);
   const deferVerify = externalVerifyDeferred(args);
   const wrapped = hasMediaPipelineContext(args);
   const strictCpuAudit = args?.variables?.mediaPipelineCpuValueAudit === true
@@ -115,10 +164,21 @@ async function publishOutputPackage({
       transaction.tmpOutputFilePath = transported;
       const transportProbe = await runChecked(buildOutputProbeCommand({ ffmpegPath, outputPath: transported }),
         { label: "validate transported package streams" });
-      validateOutputStreams(
+      const transportActual = parseOutputProbe(transportProbe.output);
+      const transportStreams = reconcileMp4ChapterCarrier(
+        transportProbe.output,
         outputContract,
-        stripGeneratedMp4ChapterCarrier(transportProbe.output, outputContract, parseOutputProbe(transportProbe.output), container, allowGeneratedChapterCarrier),
+        transportActual,
+        {
+          container,
+          allowGeneratedChapterCarrier,
+          allowDroppedChapterCarrier,
+          probedMedia: allowGeneratedChapterCarrier
+            ? probeCandidateForChapterCarrier(args, transported, outputContract, transportActual, container)
+            : null,
+        },
       );
+      validateOutputStreams(transportStreams.expected, transportStreams.actual);
     }
   }
   if (!deferVerify) {
@@ -164,6 +224,53 @@ async function publishOutputPackage({
   return { outputFileObj: { _id: outputFilePath }, outputNumber: 1, variables: args.variables };
 }
 
+function resolveChapterCarrierPolicy({ args, container, inputFile, inputStreams, promoteMkvToMp4 }) {
+  const inputHasData = inputStreams.some((stream) => (stream?.codec_type || stream?.type) === "data");
+  const inputChapterCarriers = inputStreams.filter((stream) => isRegeneratedChapterCarrier(container, stream));
+  let sourceMedia = null;
+  let hasChapters = false;
+  if (isMp4Container(container)) {
+    const embeddedChapters = args.inputFileObj?.ffProbeData?.chapters;
+    if (!promoteMkvToMp4 && Array.isArray(embeddedChapters) && embeddedChapters.length > 0) {
+      hasChapters = true;
+    } else if (inputFile && fileExists(inputFile) && (promoteMkvToMp4 || !inputHasData || inputChapterCarriers.length > 0)) {
+      sourceMedia = inspectMedia(inputFile, mediaTools(args).ffprobe);
+      hasChapters = Array.isArray(sourceMedia?.chapters) && sourceMedia.chapters.length > 0;
+    }
+  }
+  return {
+    sourceMedia,
+    allowGeneratedChapterCarrier: hasChapters,
+    allowDroppedChapterCarrier: hasChapters
+      && inputStreams.filter((stream) => (stream?.codec_type || stream?.type) === "data").length === 1
+      && inputChapterCarriers.length === 1,
+  };
+}
+
+function buildFinalMuxCallOptions({
+  container,
+  promoteMkvToMp4,
+  mkvOffsets,
+  cp1252Subtitles,
+  chapterMetaPath,
+  sourceMedia,
+  inputStreams,
+  args,
+}) {
+  const formatStartTime = sourceMedia?.format?.start_time ?? args.inputFileObj?.ffProbeData?.format?.start_time;
+  const mp4StartShift = (isMovieContainer(container) && !promoteMkvToMp4)
+    ? exactPositiveStartShift(sourceMedia?.streams || inputStreams, formatStartTime)
+    : null;
+  return {
+    normalizedInputOffsets: mkvOffsets,
+    preserveInputTimestamps: mkvOffsets.size > 0 || mp4StartShift !== null,
+    ...(mp4StartShift ? { inputTimestampOffset: mp4StartShift } : {}),
+    ...(cp1252Subtitles.length ? { cp1252Subtitles } : {}),
+    ...(chapterMetaPath ? { chapterMetaPath } : {}),
+    ...(promoteMkvToMp4 ? { inputFormatStartTime: formatStartTime } : {}),
+  };
+}
+
 function createOutputFinalizer({ model, runtimeContext, observeValues = observeAudioOutputValues, verifyValues = verifyAudioOutputValues,
   transportAudio = transportAudioOutput, retainEofContext = maybeRetainNormalizedEofContext, requireCpuAudit = false }) {
   const { args, pluginStartedAt } = model.core;
@@ -202,16 +309,22 @@ function createOutputFinalizer({ model, runtimeContext, observeValues = observeA
       : { buildMux, audioSpecs: finalAudioSpecs, outputContract: finalOutputContract };
     if (directMuxCompleted && gainSkipped.size) throw Error("Direct mux cannot publish changed gain outcomes");
     if (directMuxCompleted && promoteMkvToMp4) throw Error("Direct mux cannot perform MKV to MP4 promotion");
+    const inputStreams = args.inputFileObj?.ffProbeData?.streams || [];
+    const inputFile = args.inputFileObj?._id;
+    const {
+      sourceMedia,
+      allowGeneratedChapterCarrier,
+      allowDroppedChapterCarrier,
+    } = resolveChapterCarrierPolicy({ args, container, inputFile, inputStreams, promoteMkvToMp4 });
     let directClockUsed = false;
-    let allowGeneratedChapterCarrier = false;
     if (directMuxCompleted) {
       logProfileStage(args, { scope: "plugin", name: "final_mux", wall_sec: 0, direct_paired: 1 });
     } else {
       const directClock = await tryDirectClockFinalMux({
         args,
         container,
-        inputFile: args.inputFileObj?._id,
-        inputStreams: args.inputFileObj?.ffProbeData?.streams || [],
+        inputFile,
+        inputStreams,
         audioSpecs: resolved.audioSpecs,
         tmpOutputFilePath,
       });
@@ -226,17 +339,12 @@ function createOutputFinalizer({ model, runtimeContext, observeValues = observeA
         const mkvOffsets = computeMkvNormalizedInputOffsets({
           args,
           container,
-          inputFile: args.inputFileObj?._id,
+          inputFile,
           audioSpecs: resolved.audioSpecs,
         });
-        const inputStreams = args.inputFileObj?.ffProbeData?.streams || [];
-        const inputFile = args.inputFileObj?._id;
-        let sourceMedia = null;
         let chapterMetaPath = null;
         try {
-          if (promoteMkvToMp4 && inputFile && fileExists(inputFile)) {
-            sourceMedia = inspectMedia(inputFile, mediaTools(args).ffprobe);
-            allowGeneratedChapterCarrier = Array.isArray(sourceMedia?.chapters) && sourceMedia.chapters.length > 0;
+          if (promoteMkvToMp4 && sourceMedia) {
             const chapterMeta = buildMp4LeadingChapterMetadata(sourceMedia);
             if (chapterMeta) {
               chapterMetaPath = path.join(path.dirname(tmpOutputFilePath), `.chapters-${randomUUID()}.ffmeta`);
@@ -251,13 +359,16 @@ function createOutputFinalizer({ model, runtimeContext, observeValues = observeA
               mediaTools(args).ffmpeg,
             )
             : [];
-          const muxRes = await runChecked(resolved.buildMux({
-            normalizedInputOffsets: mkvOffsets,
-            preserveInputTimestamps: mkvOffsets.size > 0,
-            ...(cp1252Subtitles.length ? { cp1252Subtitles } : {}),
-            ...(chapterMetaPath ? { chapterMetaPath } : {}),
-            ...(promoteMkvToMp4 ? { inputFormatStartTime: sourceMedia?.format?.start_time ?? args.inputFileObj?.ffProbeData?.format?.start_time } : {}),
-          }), {
+          const muxRes = await runChecked(resolved.buildMux(buildFinalMuxCallOptions({
+            container,
+            promoteMkvToMp4,
+            mkvOffsets,
+            cp1252Subtitles,
+            chapterMetaPath,
+            sourceMedia,
+            inputStreams,
+            args,
+          })), {
             label: "mux normalized audio streams",
             parseLine: (line) => {
               const fraction = ffmpegProgressFraction(line, durationSeconds);
@@ -292,6 +403,7 @@ function createOutputFinalizer({ model, runtimeContext, observeValues = observeA
       directClockUsed,
       requireCpuAudit,
       allowGeneratedChapterCarrier,
+      allowDroppedChapterCarrier,
     });
   };
 
@@ -304,4 +416,5 @@ function createOutputFinalizer({ model, runtimeContext, observeValues = observeA
 module.exports = {
   createOutputFinalizer,
   externalVerifyDeferred,
+  reconcileMp4ChapterCarrier,
 };

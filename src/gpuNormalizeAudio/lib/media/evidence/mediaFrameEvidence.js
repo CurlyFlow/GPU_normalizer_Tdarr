@@ -38,7 +38,11 @@ function framehashToFileOnce(file, selector, codec, ffmpegPath, evidence, native
       settled = true;
       cancelLimit();
       if (error) {
-        try { fs.rmSync(evidence, { force: true }); } catch {}
+        try {
+          fs.rmSync(evidence, { force: true });
+        } catch (cleanupErr) {
+          if (cleanupErr?.code !== "ENOENT") process.stderr.write(`WARN: failed removing partial framehash: ${cleanupErr.code || cleanupErr.message}\n`);
+        }
         return reject(error);
       }
       return resolve(evidence);
@@ -92,7 +96,11 @@ function* framehash(file, selector, codec, ffmpegPath, directory, nativeVideo = 
         const result = runEvidence(ffmpegPath, framehashArgs(file, selector, codec, output, null), [output]);
         const unexpected = unexpectedMediaDiagnostics(result.stderr);
         if (result.error || result.status !== 0 || unexpected) {
-          try { fs.rmSync(output, { force: true }); } catch {}
+          try {
+            fs.rmSync(output, { force: true });
+          } catch (cleanupErr) {
+            if (cleanupErr?.code !== "ENOENT") process.stderr.write(`WARN: failed removing partial framehash: ${cleanupErr.code || cleanupErr.message}\n`);
+          }
           throw new Error(`Complete packet/frame evidence failed: ${String(unexpected || result.error || "missing exit").slice(-1000)}`);
         }
         return output;

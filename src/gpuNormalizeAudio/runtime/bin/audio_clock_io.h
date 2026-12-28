@@ -10,7 +10,7 @@
 #include "libavutil/error.h"
 #include "libavutil/mem.h"
 
-typedef struct ClockIO { int fd; int64_t bound; } ClockIO;
+typedef struct ClockIO { int fd; int64_t bound; int64_t pos; } ClockIO;
 
 /* While the tiered cache swaps a file, its path is missing or stale for an instant. */
 static int clock_moving(int attempt)
@@ -40,19 +40,23 @@ static int clock_read(void *opaque, uint8_t *buffer, int size)
     ClockIO *file = opaque;
     ssize_t count;
     do { count = read(file->fd, buffer, size); } while (count < 0 && errno == EINTR);
+    if (count > 0) file->pos += (int64_t)count;
     return count > 0 ? (int)count : count == 0 ? AVERROR_EOF : AVERROR(errno);
 }
 
 static int clock_write(void *opaque, const uint8_t *buffer, int size)
 {
     ClockIO *file = opaque;
-    off_t position = lseek(file->fd, 0, SEEK_CUR);
-    if (position < 0 || size > file->bound - position) return AVERROR(EFBIG);
+    if (file->pos < 0 || size < 0 || size > file->bound - file->pos) return AVERROR(EFBIG);
     for (int written = 0; written < size;) {
         ssize_t count = write(file->fd, buffer + written, size - written);
         if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) return AVERROR(count < 0 ? errno : EIO);
+        if (count <= 0) {
+            file->pos = lseek(file->fd, 0, SEEK_CUR);
+            return AVERROR(count < 0 ? errno : EIO);
+        }
         written += (int)count;
+        file->pos += (int64_t)count;
     }
     return size;
 }
@@ -63,7 +67,9 @@ static int64_t clock_seek(void *opaque, int64_t offset, int whence)
     struct stat info;
     if (whence == AVSEEK_SIZE) return clock_stat(file->fd, &info) ? AVERROR(errno) : info.st_size;
     off_t result = lseek(file->fd, offset, whence & ~AVSEEK_FORCE);
-    return result < 0 ? AVERROR(errno) : result;
+    if (result < 0) return AVERROR(errno);
+    file->pos = (int64_t)result;
+    return result;
 }
 
 static void clock_free_io(AVIOContext **context)

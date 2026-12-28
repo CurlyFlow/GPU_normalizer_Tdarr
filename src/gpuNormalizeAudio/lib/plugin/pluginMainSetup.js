@@ -16,7 +16,7 @@ const {
 } = require("./pluginPlanSetup");
 const { rejectInput } = require("../inputRejection");
 const { inputDefaults } = require("../audio/audioInputDefaults");
-const { installedNormalizerVersion } = require("../output/outputAudioSpecs");
+const { installedNormalizerVersion } = require("../output/containerPromotionPolicy");
 const { fileExists } = require("../media/evidence/mediaDigestCore");
 const { inspectMedia } = require("../media/evidence/mediaSourceProbe");
 const { mediaTools } = require("../media/evidence/mediaTools");

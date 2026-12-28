@@ -14,7 +14,7 @@ const {
 } = require("../audio/audioLanguageOrder");
 const fs = require("fs");
 const { inputDefaults } = require("../audio/audioInputDefaults");
-const { canPromoteMkvToMp4 } = require("../output/outputAudioSpecs");
+const { canPromoteMkvToMp4 } = require("../output/containerPromotionPolicy");
 
 function hasMediaPipelineContext(args) {
   return Boolean(
@@ -231,7 +231,6 @@ function createPluginRuntimeConfig({
 }
 
 module.exports = {
-  createPluginAudioConfig,
   createPluginAudioConfig,
   createPluginRuntimeConfig,
   sourcePortPlannerMode,

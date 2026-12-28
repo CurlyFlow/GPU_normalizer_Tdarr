@@ -4,6 +4,7 @@ import array
 import ctypes
 from dataclasses import dataclass
 import os
+import sys
 
 from cuda_driver import alloc_pinned_host_buffer, chk, has_async_apply_api, load_cuda, load_module
 from runtime_env import env_flag
@@ -61,9 +62,12 @@ def create_host_io_buffers(cuda, cfg):
     input_bytes = max(chunk_bytes, stats_chunk_bytes, apply_input_chunk_bytes)
     pinned_requested = env_flag('LOUDNORM_GPU_PINNED_SYNC_IO')
     if pinned_requested and has_async_apply_api(cuda):
+        allocated = []
         try:
             in_ptr, in_raw, host_in = alloc_pinned_host_buffer(cuda, input_bytes, 'sync host input')
+            allocated.append(in_ptr)
             out_ptr, out_raw, host_out = alloc_pinned_host_buffer(cuda, output_chunk_bytes, 'sync host output')
+            allocated.append(out_ptr)
             return HostIoBuffers(
                 host_in=host_in,
                 host_out=host_out,
@@ -73,8 +77,15 @@ def create_host_io_buffers(cuda, cfg):
                 pinned_raws=(in_raw, out_raw),
                 pinned=1,
             )
-        except Exception:
-            pass
+        except (OSError, RuntimeError, ValueError, ctypes.ArgumentError, TypeError) as exc:
+            for ptr in allocated:
+                if ptr.value:
+                    try:
+                        cuda.cuMemFreeHost(ptr)
+                    except Exception:
+                        pass
+                    ptr.value = None
+            sys.stderr.write(f'WARN: pinned sync host I/O unavailable ({exc}); falling back to pageable buffers\n')
     host_in = bytearray(input_bytes)
     host_out = bytearray(output_chunk_bytes)
     return HostIoBuffers(

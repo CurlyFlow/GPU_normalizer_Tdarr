@@ -87,6 +87,9 @@ function videoEvidence(source, output, comparePayload, options = {}) {
     const frames = !before.headers.some(line => /^#media_type 0: (?!video$)/.test(line));
     const matroskaCoarse = before.base.numerator === 1n && before.base.denominator === 1000n
       && after.base.numerator === 1n && after.base.denominator === 1000n;
+    const sameBase = before.base.numerator === after.base.numerator
+      && before.base.denominator === after.base.denominator;
+    const allowDurationCheck = matroskaCoarse || (sameBase && frames);
     while (true) {
       const left = before.rows.next();
       const right = after.rows.next();
@@ -116,7 +119,7 @@ function videoEvidence(source, output, comparePayload, options = {}) {
       uniformOutputDur &&= next[3] === outputDur;
       const sameDur = sameTime(packetTime(next[3], after.base), packetTime(prior[3], before.base));
       if (!sameDur) {
-        assert.ok(matroskaCoarse && BigInt(next[3]) > 0n, 'Video packet duration changed');
+        assert.ok(allowDurationCheck && BigInt(next[3]) > 0n, 'Video packet duration changed');
         pendingDur = { expectedNextDts: BigInt(next[1]) + BigInt(next[3]),
           sourceNextDts: BigInt(next[1]) + BigInt(prior[3]), priorDur: BigInt(prior[3]), nextDur: BigInt(next[3]) };
       }
@@ -129,8 +132,11 @@ function videoEvidence(source, output, comparePayload, options = {}) {
       // No later DTS proves the last duration. FFmpeg shortens it by the start offset on
       // every MP4 copy, so the output may also state one regular frame step again: the
       // shortest one, because the last gap of a variable frame rate can be seconds.
-      assert.ok(pendingDur.priorDur > 0n && pendingDur.nextDur > 0n
-        && (pendingDur.nextDur <= pendingDur.priorDur * 2n + 2n || (frames && step !== null && pendingDur.nextDur <= step + 1n)), 'Video packet duration changed');
+      const allowedEof = matroskaCoarse
+        ? (pendingDur.nextDur <= pendingDur.priorDur * 2n + 2n || (frames && step !== null && pendingDur.nextDur <= step + 1n))
+        : (pendingDur.nextDur <= pendingDur.priorDur
+          || (step !== null && pendingDur.priorDur < step && pendingDur.nextDur <= step + 1n));
+      assert.ok(pendingDur.priorDur > 0n && pendingDur.nextDur > 0n && allowedEof, 'Video packet duration changed');
     }
     if (guessed && !uniformOutputDur) {
       assert.equal(guessed.nextDts, guessed.expectedNextDts, 'Video packet duration changed');
@@ -346,6 +352,38 @@ function compareAudioTimelines(before, after, offset, expectedDecodedSamples = n
         `Audio timeline end changed relative to video: ${endShift.numerator}/${endShift.denominator}s, expected ${expectedEndShift.numerator}/${expectedEndShift.denominator}s`);
       const beforeGaps = before.positiveGaps || [];
       const afterGaps = after.positiveGaps || [];
+      const isMidLaceAnchorSnap = (() => {
+        let beforeSegCursor = 0;
+        let afterSegCursor = 0;
+        return (gap) => {
+          if (before.rate !== after.rate) return false;
+          if (gap.delta.numerator * coarseTick.denominator > 8n * coarseTick.numerator * gap.delta.denominator) {
+            return false;
+          }
+          while (beforeSegCursor + 1 < before.segments.length
+            && before.segments[beforeSegCursor + 1].samples <= gap.samples) {
+            beforeSegCursor += 1;
+          }
+          const beforeSeg = before.segments[beforeSegCursor];
+          if (!beforeSeg) return false;
+          while (afterSegCursor + 1 < after.segments.length
+            && after.segments[afterSegCursor + 1].samples < gap.samples) {
+            afterSegCursor += 1;
+          }
+          const afterSeg = after.segments[afterSegCursor];
+          if (!afterSeg || afterSeg.samples <= beforeSeg.samples || afterSeg.samples >= gap.samples) {
+            return false;
+          }
+          const expectedBefore = {
+            numerator: beforeSeg.start.numerator * BigInt(before.rate)
+              + (gap.samples - beforeSeg.samples) * beforeSeg.start.denominator,
+            denominator: beforeSeg.start.denominator * BigInt(before.rate),
+          };
+          const diff = subtract(subtract(gap.start, expectedBefore), offset);
+          const absNum = diff.numerator < 0n ? -diff.numerator : diff.numerator;
+          return absNum * coarseTick.denominator <= 2n * coarseTick.numerator * diff.denominator;
+        };
+      })();
       let cursor = 0;
       for (const gap of afterGaps) {
         while (cursor < beforeGaps.length
@@ -353,9 +391,12 @@ function compareAudioTimelines(before, after, offset, expectedDecodedSamples = n
           cursor += 1;
         }
         const prior = beforeGaps[cursor];
-        assert.ok(prior && sameTime({ numerator: gap.samples, denominator: BigInt(after.rate) },
-          { numerator: prior.samples, denominator: BigInt(before.rate) }),
-        `Audio forward gap added at sample ${gap.samples}`);
+        const matchesPrior = prior && sameTime({ numerator: gap.samples, denominator: BigInt(after.rate) },
+          { numerator: prior.samples, denominator: BigInt(before.rate) });
+        if (!matchesPrior) {
+          assert.ok(isMidLaceAnchorSnap(gap), `Audio forward gap added at sample ${gap.samples}`);
+          continue;
+        }
         const shift = subtract(gap.start, prior.start);
         assert.ok(sameWithinTick(shift, offset),
           `Audio forward gap shifted at sample ${gap.samples}: ${shift.numerator}/${shift.denominator}s, expected ${offset.numerator}/${offset.denominator}s`);

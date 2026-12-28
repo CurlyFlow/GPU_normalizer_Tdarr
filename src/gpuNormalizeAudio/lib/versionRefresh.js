@@ -10,14 +10,14 @@ const { isRegeneratedChapterCarrier } = require("./audio/audioChannelHelpers");
 const { isOutOfDurationMp4Chapter } = require("./media/container/mediaIsoCarriers");
 const { mediaTools } = require("./media/evidence/mediaTools");
 const { inspectMedia } = require("./media/evidence/mediaSourceProbe");
+const { isMovieContainer } = require("./output/movieClockMath");
 const {
   installedNormalizerVersion,
-  isMovieContainer,
   pushChapterCarrierExclusions,
   pushMp4CleanSubtitleArgs,
   pushMp4MetadataTagsArgs,
   pushPreservedVideoTimescaleArgs,
-} = require("./output/outputAudioSpecs");
+} = require("./output/containerPromotionPolicy");
 
 const PCE_REPAIR_LAYOUTS = new Map([
   [5, "5.0"],

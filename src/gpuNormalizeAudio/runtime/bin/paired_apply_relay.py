@@ -15,7 +15,7 @@ def _set_pipe_size(fd, size):
         return
     try:
         fcntl.fcntl(fd, F_SETPIPE_SZ, size)
-    except Exception:
+    except OSError:
         pass
 
 
@@ -39,6 +39,17 @@ def splice_relay(argv):
         os.close(out)
 
 
+def _write_all(stream, data):
+    view = memoryview(data)
+    total = len(view)
+    written = 0
+    while written < total:
+        n = stream.write(view[written:])
+        if n is None or n <= 0:
+            raise BrokenPipeError('short write returned 0 bytes')
+        written += n
+
+
 def fifo_write_relay(argv):
     size = int(argv[0])
     path = argv[1]
@@ -52,7 +63,7 @@ def fifo_write_relay(argv):
                 data = os.read(0, chunk)
                 if not data:
                     break
-                fo.write(data)
+                _write_all(fo, data)
     finally:
         if out is not None:
             os.close(out)
@@ -74,7 +85,7 @@ def decode_relay(argv):
                 item = relay_queue.get()
                 if item is stop:
                     break
-                out.write(item)
+                _write_all(out, item)
 
     def term(*_):
         os._exit(143)
@@ -110,7 +121,7 @@ def tee_decode_relay(argv):
                 item = relay_queue.get()
                 if item is stop:
                     break
-                out.write(item)
+                _write_all(out, item)
 
     def term(*_):
         os._exit(143)
@@ -135,15 +146,15 @@ def tee_decode_relay(argv):
 def pipe_sizer(argv):
     size = int(argv[0])
     fds = []
-    for path in argv[1:]:
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-            _set_pipe_size(fd, size)
-            fds.append(fd)
-        except Exception:
-            pass
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
+        for path in argv[1:]:
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError:
+                continue
+            fds.append(fd)
+            _set_pipe_size(fd, size)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         while True:
             time.sleep(60)
     finally:

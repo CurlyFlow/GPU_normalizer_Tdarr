@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { pluginRoot, runtimeBin } = require("../pluginPaths");
 const { intNum } = require("../common");
-const { AAC_MOVIE_TIMESCALE, privateAacMovieArgs } = require("../output/outputAudioSpecs");
+const { AAC_MOVIE_TIMESCALE, privateAacMovieArgs } = require("../output/movieClockMath");
 const {
   createOutputFinalizer,
 } = require("../output/outputFinalizer");

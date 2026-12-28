@@ -1,6 +1,6 @@
 "use strict";
 
-const outputDataLayer = "^src/gpuNormalizeAudio/lib/(audioChannelHelpers|audioInputDefaults|outputAudioSpecs|outputMux|outputValidation|commandRenderer|common)\\.js$";
+const outputDataLayer = "^src/gpuNormalizeAudio/lib/(?:(?:audio/)?(?:audioChannelHelpers|audioInputDefaults)|(?:output/)?(?:outputAudioSpecs|outputMux|outputValidation|containerPromotionPolicy|movieClockMath)|commandRenderer|common)\\.js$";
 
 module.exports = {
   forbidden: [
@@ -28,7 +28,7 @@ module.exports = {
       from: { path: outputDataLayer },
       to: {
         path: "^src/gpuNormalizeAudio/lib/",
-        pathNot: outputDataLayer,
+        pathNot: `${outputDataLayer}|^src/gpuNormalizeAudio/lib/(?:pluginPaths\\.js|media/container/)`,
       },
     },
     {

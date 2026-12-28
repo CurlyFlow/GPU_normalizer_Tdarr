@@ -120,11 +120,21 @@ int clock_movie_timescale(const AVFormatContext *input, const ClockPlan *plan)
         scale = (int64_t)next;
     }
     for (unsigned i = 0; i < input->nb_chapters; i++) {
-        AVRational base = input->chapters[i]->time_base;
+        const AVChapter *chapter = input->chapters[i];
+        AVRational base = chapter->time_base;
         if (base.num <= 0 || base.den <= 0) return -1;
-        __int128 next = (__int128)(scale / av_gcd(scale, base.den)) * base.den;
-        if (next > INT32_MAX) return -1;
-        scale = (int64_t)next;
+        int64_t edges[2] = { chapter->start, chapter->end };
+        int64_t rden = base.den / av_gcd(base.num, base.den);
+        for (int e = 0; e < 2; e++) {
+            int64_t value = edges[e];
+            if (value == AV_NOPTS_VALUE || value == INT64_MIN) return -1;
+            int64_t abs_val = value < 0 ? -value : value;
+            int64_t g = av_gcd(abs_val, rden);
+            int64_t min_den = rden / (g > 0 ? g : 1);
+            __int128 next = (__int128)(scale / av_gcd(scale, min_den)) * min_den;
+            if (next > INT32_MAX) return -1;
+            scale = (int64_t)next;
+        }
     }
     for (unsigned i = 0; i < plan->count; i++) {
         int64_t denominator = plan->tracks[i].end_den;
@@ -159,7 +169,7 @@ int clock_video_timescale(const AVFormatContext *output)
     for (unsigned i = 0; i < output->nb_streams; i++) {
         const AVStream *st = output->streams[i];
         if (st->codecpar->codec_type != AVMEDIA_TYPE_VIDEO) continue;
-        if (st->time_base.num != 1 || st->time_base.den <= 0 || st->time_base.den >= 10000) return 0;
+        if (st->time_base.num != 1 || st->time_base.den <= 0 || st->time_base.den > 1000000) return 0;
         if (scale && scale != st->time_base.den) return 0;
         scale = st->time_base.den;
     }

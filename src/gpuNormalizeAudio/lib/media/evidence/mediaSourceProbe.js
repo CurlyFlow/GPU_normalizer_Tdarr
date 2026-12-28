@@ -6,6 +6,7 @@ const { repeatRead } = require("../../ownedProcessLifetime");
 const BENIGN_MEDIA_DIAGNOSTICS = [
   /^\[mov,mp4,m4a,3gp,3g2,mj2 @ 0x[0-9a-f]+\] Referenced QT chapter track not found$/,
   /^\[mpeg2video @ 0x[0-9a-f]+\] ignoring pic cod ext after \d+$/,
+  /^\[h264 @ 0x[0-9a-f]+\] non-existing SPS \d+ referenced(?: in buffering period)?$/i,
 ];
 
 function unexpectedMediaDiagnostics(stderr) {
