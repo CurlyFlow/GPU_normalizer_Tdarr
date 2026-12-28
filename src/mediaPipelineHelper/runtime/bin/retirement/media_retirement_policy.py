@@ -322,6 +322,8 @@ def is_cacheable_endpoint(endpoint):
     if not sep:
         return False
     parts = query.split('&')
+    if path == 'parse':
+        return query.startswith('title=') and '&' not in query
     if path == 'queue':
         return re.fullmatch(r'page=[1-9]\d*&pageSize=1000', query) is not None
     if path == 'history':
@@ -726,27 +728,108 @@ def _targets_from_binding(kind, inputs, read, entries, binding):
     return targets
 
 
-def resolve_entity_first(kind, inputs, read, entries, result, *, plan_path=None):
-    binding = read_arr_binding(plan_path)
-    if kind == 'radarr' and len(entries) != 1:
-        raise HoldReason('admission-invalid', 'Multi-file pack only supported for Sonarr')
-    bound = _targets_from_binding(kind, inputs, read, entries, binding)
-    if bound is not None:
-        return bound
-    if kind == 'radarr':
-        movie = match_movie_entity(read(inputs, 'movie'), result)
-        if movie is None:
-            raise HoldReason('unregistered-download', 'Unregistered download')
-        entity, media_file, has_file = fetch_single_entity('radarr', inputs, read, movie['id'])
-        return [{'entry': entries[0], 'entityId': entity['id'], 'seriesId': None,
-                 'mediaFile': media_file, 'hasFile': has_file, 'eventPair': None}]
+def _unique_candidates(values):
+    out, seen = [], set()
+    for raw in values:
+        if isinstance(raw, str):
+            clean = raw.strip()
+            if clean and clean != '.' and clean not in seen:
+                seen.add(clean)
+                out.append(clean)
+    return out
+
+
+def _parse_arr_title(inputs, read, title):
+    if not isinstance(title, str) or not title.strip() or title.strip() == '.':
+        return None
+    try:
+        return read(inputs, 'parse?' + urlencode({'title': title.strip()}))
+    except urllib.error.HTTPError as error:
+        if error.code in (400, 404):
+            error.close()
+            return None
+        raise
+
+
+def _parse_radarr_movie(inputs, read, result):
+    notify = result.get('notifyPath') or ''
+    origin = result.get('originalSource') or ''
+    candidates = _unique_candidates([
+        result.get('publishedName'),
+        PurePosixPath(notify).stem if isinstance(notify, str) and notify else '',
+        PurePosixPath(origin).parent.name if isinstance(origin, str) and origin else '',
+        PurePosixPath(origin).stem if isinstance(origin, str) and origin else '',
+    ])
+    found_ids = set()
+    for title in candidates:
+        resp = _parse_arr_title(inputs, read, title)
+        movie = resp.get('movie') if isinstance(resp, dict) else None
+        if isinstance(movie, dict) and type(movie.get('id')) is int and movie['id'] > 0:
+            found_ids.add(movie['id'])
+    if len(found_ids) > 1:
+        raise HoldReason('unregistered-download', 'Conflicting Arr parse movie match')
+    if not found_ids:
+        raise HoldReason('unregistered-download', 'Unregistered download')
+    return next(iter(found_ids))
+
+
+def _parse_sonarr_entry(inputs, read, entry, parent_name):
+    candidates = _unique_candidates([
+        entry.get('sourceName'),
+        PurePosixPath(entry['publishedPath']).name,
+        entry.get('publishedName'),
+        parent_name,
+    ])
+    matched = set()
+    for title in candidates:
+        resp = _parse_arr_title(inputs, read, title)
+        if not isinstance(resp, dict):
+            continue
+        series, eps = resp.get('series'), resp.get('episodes')
+        sid = series.get('id') if isinstance(series, dict) else None
+        if type(sid) is not int or sid <= 0 or not isinstance(eps, list) or len(eps) != 1:
+            continue
+        ep = eps[0]
+        eid = ep.get('id') if isinstance(ep, dict) else None
+        if type(eid) is not int or eid <= 0 or ep.get('seriesId') != sid:
+            continue
+        matched.add((sid, eid))
+    if len(matched) > 1:
+        raise HoldReason('unregistered-download', 'Conflicting Arr parse series match')
+    if not matched:
+        raise HoldReason('unregistered-download', 'Unregistered download')
+    return next(iter(matched))
+
+
+def _parse_sonarr_targets(inputs, read, entries, result, binding):
+    parent_name = PurePosixPath(result['originalSource']).parent.name
+    bound_sid = binding['seriesId'] if binding and binding['arr'] == 'sonarr' else None
+    pairs, seen_eps, series_ids = [], set(), set()
+    for entry in entries:
+        sid, eid = _parse_sonarr_entry(inputs, read, entry, parent_name)
+        if (bound_sid is not None and sid != bound_sid) or eid in seen_eps:
+            raise HoldReason('unregistered-download', 'Conflicting Arr parse series match')
+        seen_eps.add(eid)
+        series_ids.add(sid)
+        pairs.append((entry, sid, eid))
+    if len(series_ids) != 1:
+        raise HoldReason('unregistered-download', 'Conflicting Arr parse series match')
+    targets = []
+    for entry, sid, eid in pairs:
+        _, media_file, has_file = fetch_single_entity('sonarr', inputs, read, eid)
+        targets.append({'entry': entry, 'entityId': eid, 'seriesId': sid,
+                        'mediaFile': media_file, 'hasFile': has_file, 'eventPair': None})
+    return targets
+
+
+def _resolve_sonarr_local(inputs, read, entries, result, binding):
     show_names, parsed_per_entry = [], []
     parent_name = PurePosixPath(result['originalSource']).parent.name
     for entry in entries:
         cands = parse_episode_candidates([entry['sourceName'], PurePosixPath(entry['publishedPath']).name,
                                           entry['publishedName'], parent_name])
         if not cands:
-            raise HoldReason('unregistered-download', 'Unregistered download')
+            return None
         parsed_per_entry.append(cands)
         show_names.extend(show for show, *_ in cands)
     if binding is not None and binding['arr'] == 'sonarr' and binding.get('seriesId'):
@@ -754,7 +837,7 @@ def resolve_entity_first(kind, inputs, read, entries, result, *, plan_path=None)
     else:
         series = match_series_entity(read(inputs, 'series'), show_names)
         if series is None:
-            raise HoldReason('unregistered-download', 'Unregistered download')
+            return None
         sid = series['id']
     episodes = read(inputs, f'episode?seriesId={sid}')
     ep_files = read(inputs, f'episodefile?seriesId={sid}')
@@ -765,13 +848,32 @@ def resolve_entity_first(kind, inputs, read, entries, result, *, plan_path=None)
         matched = next((hits[0] for _, season, ep_nums in cands
                         if (hits := match_episode_entities(episodes, season, ep_nums))), None)
         if matched is None or matched['id'] in seen_eps:
-            raise HoldReason('unregistered-download', 'Unregistered download')
+            return None
         seen_eps.add(matched['id'])
         fid = matched.get('episodeFileId')
         media_file = file_by_id.get(fid) if matched.get('hasFile') and type(fid) is int and fid > 0 else None
         targets.append({'entry': entry, 'entityId': matched['id'], 'seriesId': sid,
                         'mediaFile': media_file, 'hasFile': bool(matched.get('hasFile')), 'eventPair': None})
     return targets
+
+
+def resolve_entity_first(kind, inputs, read, entries, result, *, plan_path=None):
+    binding = read_arr_binding(plan_path)
+    if kind == 'radarr' and len(entries) != 1:
+        raise HoldReason('admission-invalid', 'Multi-file pack only supported for Sonarr')
+    bound = _targets_from_binding(kind, inputs, read, entries, binding)
+    if bound is not None:
+        return bound
+    if kind == 'radarr':
+        movie = match_movie_entity(read(inputs, 'movie'), result)
+        movie_id = movie['id'] if movie is not None else _parse_radarr_movie(inputs, read, result)
+        entity, media_file, has_file = fetch_single_entity('radarr', inputs, read, movie_id)
+        return [{'entry': entries[0], 'entityId': entity['id'], 'seriesId': None,
+                 'mediaFile': media_file, 'hasFile': has_file, 'eventPair': None}]
+    local = _resolve_sonarr_local(inputs, read, entries, result, binding)
+    if local is not None:
+        return local
+    return _parse_sonarr_targets(inputs, read, entries, result, binding)
 
 
 def _history_entry_target(kind, inputs, read, entry, pair):

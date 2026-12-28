@@ -62,6 +62,23 @@ function isValidCp1252SubtitleList(value) {
     && value.every((index, i) => Number.isInteger(index) && index >= 0 && (i === 0 || index > value[i - 1]));
 }
 
+const DRM_CODEC_TAGS = new Set(["enca", "encv", "encs"]);
+
+function assertRetainedCodecs(retained) {
+  for (const stream of retained) {
+    if (!["video", "audio", "subtitle"].includes(stream.codec_type)) continue;
+    const codec = String(stream.codec_name || "").trim().toLowerCase();
+    const tag = String(stream.codec_tag_string || "").trim().toLowerCase();
+    if (!codec || codec === "none" || codec === "unknown" || DRM_CODEC_TAGS.has(tag)) {
+      throw new Error(
+        `Retained ${stream.codec_type} stream #${stream.index} `
+        + `(language=${stream.tags?.language || "und"}, tag=${tag || "none"}) `
+        + `has an unknown or DRM-encrypted codec (${codec || "none"}); original package retained`,
+      );
+    }
+  }
+}
+
 function planPreparation(file, original, settings, exists = fs.existsSync, cp1252Subtitles = []) {
   const streams = file.ffProbeData?.streams;
   if (!Array.isArray(streams) || streams.length === 0) {
@@ -95,6 +112,7 @@ function planPreparation(file, original, settings, exists = fs.existsSync, cp125
       || Number(s.disposition?.attached_pic) === 1;
   });
   const retained = streams.filter(stream => !removed.includes(stream));
+  assertRetainedCodecs(retained);
   // Clean MKVs stay untouched for single-hop promotion in GPU Normalize Audio.
   // When Media prepare must already remux to drop streams/attachments, promote
   // directly to MP4 so FFmpeg's matroska muxer cannot corrupt in-band HEVC,
