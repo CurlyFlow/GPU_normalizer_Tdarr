@@ -29,7 +29,7 @@ def superseded_plans(path, base, registration):
             continue
         registered = other.with_suffix('.history-registration')
         provenance = private_json(registered) if registered.exists() else None
-        if provenance is not None and provenance.get('nzo_id') != registration['nzo_id']:
+        if registration is not None and provenance is not None and provenance.get('nzo_id') != registration['nzo_id']:
             continue
         if (provenance not in (None, registration)
                 or any(plan.get(key) != base.get(key) for key in ('source', 'target'))
@@ -84,9 +84,13 @@ def correct_publication(path, scope, assert_owner, ffprobe='ffprobe', ffmpeg='ff
     if (Path(base['source']).parent.parent != Path(scope['stagingRoot'])
             or Path(base['target']).parent.parent != Path(scope['completedRoot'])):
         raise ValueError('Original publication escapes the correction scope')
-    registration = private_json(path.with_suffix('.history-registration'))
+    registration_path = path.with_suffix('.history-registration')
+    registration = private_json(registration_path) if registration_path.exists() else None
     original = private_json(path.with_suffix('.result'))
-    if not path.with_suffix('.history-verified').exists():
+    if registration is not None:
+        if not path.with_suffix('.history-verified').exists():
+            raise ValueError('Original publication has no independent proof')
+    elif not verify_committed(path, base):
         raise ValueError('Original publication has no independent proof')
     identity = hashlib.sha256(('naming-correction:' + str(path)).encode()).hexdigest()
     revised_path = root / (identity + '.plan')
@@ -119,7 +123,8 @@ def correct_publication(path, scope, assert_owner, ffprobe='ffprobe', ffmpeg='ff
         retain_private(revised_path.with_suffix('.result'), result)
         if not retain_committed(revised_path, revised):
             raise ValueError('Corrected publication lacks full byte proof')
-        retain_private(revised_path.with_suffix('.history-registration'), registration)
+        if registration is not None:
+            retain_private(revised_path.with_suffix('.history-registration'), registration)
         retain_private(revised_path.with_suffix('.publication-correction'), {
             'previous': revised['correctionOf'], 'result': publication_record_digest(result)})
         owned()
@@ -133,12 +138,20 @@ def correct_request(request, read_staged, read_arr):
     scope = {key: request[key] for key in ('stagingRoot', 'completedRoot', 'stateRoot')}
     path = Path(request['plan'])
     base = private_json(path)
-    registration = private_json(path.with_suffix('.history-registration'))
+    registration_path = path.with_suffix('.history-registration')
+    registration = private_json(registration_path) if registration_path.exists() else None
     correction_id = hashlib.sha256(('naming-correction:' + str(path)).encode()).hexdigest()
     if not (path.parent / (correction_id + '.plan')).exists():
         queue = read_arr('queue?page=1&pageSize=1000')
         rows = queue.get('records', [])
-        selected = [row for row in rows if row.get('downloadId') == registration['nzo_id']]
+        if registration is not None:
+            selected = [row for row in rows if row.get('downloadId') == registration['nzo_id']]
+        else:
+            selected = [row for row in rows if Path(row.get('outputPath') or '') == Path(base['destination'])]
+            download_ids = {row.get('downloadId') for row in selected}
+            only_id = next(iter(download_ids)) if len(download_ids) == 1 else None
+            if not isinstance(only_id, str) or not only_id.strip():
+                selected = []
         if queue.get('totalRecords') != len(rows) or not selected:
             raise ValueError('Current tracked publication ownership is unavailable')
         for row in selected:

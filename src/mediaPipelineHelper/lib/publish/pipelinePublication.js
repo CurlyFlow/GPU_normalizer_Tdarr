@@ -20,6 +20,16 @@ function logArrQueueObservation(jobLog, observation) {
   }
 }
 
+function logArrQueueBlocklist(jobLog, blocklist) {
+  if (blocklist?.status === "blocklisted") {
+    jobLog(`Rejected download blocklisted in Arr queue (${blocklist.matchedIds.length} rows); Arr regrab allowed.`);
+  } else if (blocklist?.status === "ambiguous-held") {
+    jobLog(`Rejected download matched ambiguous Arr queue rows (${blocklist.matchedIds.length}); left unchanged.`);
+  } else if (blocklist?.status === "unavailable") {
+    jobLog("Arr queue blocklist after rejection could not be completed.");
+  }
+}
+
 function publicationRequest(args, rejection, resumeOnly, prepareRejection) {
   const beforeEvidence = args.variables?.mediaPipelineAudit?.beforeEvidence;
   const boundRejection = rejection && beforeEvidence ? { ...rejection,
@@ -84,6 +94,7 @@ async function publishPackage(args, { resumeOnly = false, prepareRejection = fal
   }
   if (rejection) {
     logArrQueueObservation(args.jobLog, result.arrQueueObservation);
+    logArrQueueBlocklist(args.jobLog, result.arrQueueBlocklist);
     return { outputFileObj: args.originalLibraryFile, outputNumber: 2,
       variables: { ...args.variables, removeFromTdarr: true,
         ...(result.auditAfter ? { mediaPipelineRejectionAudit: { before: result.auditBefore, after: result.auditAfter } } : {}) } };
@@ -92,4 +103,4 @@ async function publishPackage(args, { resumeOnly = false, prepareRejection = fal
     variables: { ...args.variables, gpuNormalizeAudioNaming: result } };
 }
 
-module.exports = { publishPackage, logArrQueueObservation };
+module.exports = { publishPackage, logArrQueueObservation, logArrQueueBlocklist };

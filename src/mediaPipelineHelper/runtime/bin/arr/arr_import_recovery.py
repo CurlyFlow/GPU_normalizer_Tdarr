@@ -628,17 +628,59 @@ def arr_scan(inputs, command):
     return json.loads(bounded_request(request, timeout=15))
 
 
-def arr_delete_queue_item(inputs, row_id):
-    """Remove a superseded completed queue item and its stock client entry via Arr API."""
+def arr_delete_queue_item(inputs, row_id, *, blocklist=False, skip_redownload=False):
+    """Remove a completed queue item and its client entry via Arr API; optionally blocklist."""
     if type(row_id) is not int or row_id <= 0:
         raise ValueError('A positive queue item id is required')
-    endpoint = f'queue/{row_id}?' + urlencode({'removeFromClient': 'true', 'blocklist': 'false'})
+    query = {'removeFromClient': 'true', 'blocklist': 'true' if blocklist else 'false'}
+    if blocklist:
+        query['skipRedownload'] = 'true' if skip_redownload else 'false'
+    endpoint = f'queue/{row_id}?' + urlencode(query)
     request = urllib.request.Request(
         inputs['arr_host'].rstrip('/') + '/api/v3/' + endpoint,
         headers={'X-Api-Key': inputs['arr_api_key'], 'Accept': 'application/json'},
         method='DELETE',
     )
     bounded_request(request, timeout=15)
+
+
+def blocklist_rejected_queue_item(inputs, package_name, *, read=None, delete=None):
+    """Blocklist and remove one unambiguous rejected queue package so Arr can regrab."""
+    if (not isinstance(inputs, dict) or inputs.get('arr') not in IMPORT_COMMAND
+            or not _nonempty_clean_str(package_name)):
+        return {'status': 'skipped', 'matchedIds': []}
+    read_queue = read or (lambda endpoint: arr_get(inputs, endpoint))
+    delete_row = delete or (
+        lambda row_id: arr_delete_queue_item(inputs, row_id, blocklist=True, skip_redownload=False)
+    )
+    try:
+        records = arr_get_all_pages(read_queue, 'queue', max_pages=5)
+    except Exception as error:
+        return {'status': 'unavailable', 'error': type(error).__name__, 'matchedIds': []}
+    matched = [
+        row for row in records
+        if (isinstance(row, dict)
+            and type(row.get('id')) is int and row['id'] > 0
+            and str(row.get('status') or '').lower() == 'completed'
+            and row.get('trackedDownloadState') in {'importPending', 'importBlocked'}
+            and isinstance(row.get('outputPath'), str) and row['outputPath']
+            and PurePosixPath(row['outputPath']).name == package_name)
+    ]
+    if not matched:
+        return {'status': 'absent', 'matchedIds': []}
+    download_ids = [row.get('downloadId') for row in matched]
+    distinct = {value for value in download_ids if isinstance(value, str) and value.strip()}
+    if any(not isinstance(value, str) or not value.strip() for value in download_ids) or len(distinct) != 1:
+        return {'status': 'ambiguous-held', 'matchedIds': [row['id'] for row in matched]}
+    download_id = next(iter(distinct))
+    cleared = []
+    for row_id in [row['id'] for row in matched]:
+        try:
+            delete_row(row_id)
+            cleared.append(row_id)
+        except Exception as error:
+            return {'status': 'unavailable', 'error': type(error).__name__, 'matchedIds': cleared}
+    return {'status': 'blocklisted', 'downloadId': download_id, 'matchedIds': cleared}
 
 
 def clear_superseded_queue_items(inputs, original_folder_name, published_folder, entity_ids, *, read=None, delete=None):

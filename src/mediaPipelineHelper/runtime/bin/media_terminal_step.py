@@ -188,7 +188,10 @@ def main():
                 enroll(Path(request['decisionAudit']['publicationPlan']), Path(result['afterEvidence']), application)
         elif 'completedRejection' in request:
             from media_completed_rejection import try_completed_rejection
-            from arr_import_recovery import arr_get, inspect_rejected_arr_queue
+            from arr_import_recovery import arr_get, blocklist_rejected_queue_item, inspect_rejected_arr_queue
+            require_ack = request.pop('requireDownloaderAck', True)
+            if type(require_ack) is not bool:
+                raise ValueError('Invalid completed rejection configuration')
             connection = request.pop('completedRejection')
             if (set(connection) != {'application', 'host', 'apiKey'}
                     or connection['application'] != request.get('application')):
@@ -197,31 +200,39 @@ def main():
             result = try_completed_rejection(
                 request, read_staged, lambda endpoint: arr_get(inputs, endpoint),
                 read_file, configured_file_remover(config),
-                inspect_arr=lambda sab, message: inspect_rejected_arr_queue(inputs, sab, message),
+                inspect_arr=(lambda sab, message: inspect_rejected_arr_queue(inputs, sab, message)) if require_ack else None,
+                require_downloader_ack=require_ack,
+                blocklist_arr=None if require_ack else (lambda name: blocklist_rejected_queue_item(inputs, name)),
             )
         elif 'inputRecovery' in request:
             from media_input_recovery_audit import record_input_recovery
             result = record_input_recovery(request, read_staged, min_file_size_bytes=min_file_size_bytes)
         elif 'rejection' in request:
             from media_rejection_step import reject_download
-            from arr_import_recovery import inspect_rejected_arr_queue
+            from arr_import_recovery import blocklist_rejected_queue_item, inspect_rejected_arr_queue
             prepare = request.pop('prepareRejection', False)
             require_ack = request.pop('requireDownloaderAck', False)
             if type(prepare) is not bool or type(require_ack) is not bool:
                 raise ValueError('Invalid rejection configuration')
             arr_connection = request.pop('arrConnection', None)
             inspect_arr = None
+            blocklist_arr = None
             if arr_connection is not None:
                 if not isinstance(arr_connection, dict) or set(arr_connection) != {'application', 'host', 'apiKey'}:
                     raise ValueError('Exact Arr rejection inspection connection is required')
                 if not prepare:
                     inputs = {'arr': arr_connection['application'], 'arr_host': arr_connection['host'],
                               'arr_api_key': arr_connection['apiKey']}
-                    inspect_arr = lambda sab, message: inspect_rejected_arr_queue(inputs, sab, message)
+                    if require_ack:
+                        inspect_arr = lambda sab, message: inspect_rejected_arr_queue(inputs, sab, message)
+                    elif all(isinstance(arr_connection.get(k), str) and arr_connection[k].strip()
+                             for k in ('application', 'host', 'apiKey')):
+                        blocklist_arr = lambda name: blocklist_rejected_queue_item(inputs, name)
             result = reject_download(request, read_staged, prepare_only=prepare,
                                      min_file_size_bytes=min_file_size_bytes,
                                      remove_file=configured_file_remover(config),
                                      inspect_arr=inspect_arr,
+                                     blocklist_arr=blocklist_arr,
                                      require_downloader_ack=require_ack)
         elif 'retainOriginal' in request:
             from media_verified_replacement import replacement_request

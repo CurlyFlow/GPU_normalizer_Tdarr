@@ -25,6 +25,7 @@ from media_flow_authority import FlowAuthority, FlowOwnershipError
 from media_history_store import publication_record_digest, verify_committed
 from media_package_transaction import package_namespace, sync_directory
 from media_private_state import private_json, replace_private, retain_private, state_records
+from staging_fake_guard import sweep_staging_fake_folders
 from media_retirement_policy import (
     HoldReason,
     SETTLE_GRACE_SECONDS,
@@ -541,6 +542,21 @@ def _due_tickets(root, now):
     return [ticket for *_, ticket in sorted(due)]
 
 
+def _run_fake_guard(request, state_root, read_staged, read, now):
+    staging_root = request.get('stagingRoot')
+    completed_root = request.get('completedRoot')
+    arr_inputs = request.get('cleanup')
+    if (not isinstance(staging_root, str) or not isinstance(completed_root, str)
+            or not isinstance(arr_inputs, dict) or not _connection_valid(arr_inputs)
+            or not Path(staging_root).is_dir() or not Path(completed_root).is_dir()):
+        return None
+    try:
+        return sweep_staging_fake_folders(staging_root, completed_root, state_root, arr_inputs, read_staged,
+                                          read=lambda endpoint: read(arr_inputs, endpoint), now=now)
+    except Exception:
+        return {'status': 'error', 'scanned': 0, 'blocklisted': 0, 'removed': 0, 'skipped': 0}
+
+
 def sweep(request, read_staged, read_file, *, read=arr_get, now=time.time):
     job = request['fileObjects']['originalLibraryFile']
     authority = FlowAuthority(job['_id'], job['DB'], request['stateRoot'], read_staged)
@@ -558,7 +574,7 @@ def sweep(request, read_staged, read_file, *, read=arr_get, now=time.time):
                 if error.code == 'TDARR_OWNER_CONFLICT':
                     return 0
                 raise
-            count, checked, deadline = 0, 0, now() + FINISH_SWEEP_SECONDS
+            count, checked, deadline, transport_error = 0, 0, now() + FINISH_SWEEP_SECONDS, False
             token = _SWEEP_CACHE.set(_SweepCache(authority.state_root, read))
             try:
                 for ticket in due:
@@ -575,10 +591,13 @@ def sweep(request, read_staged, read_file, *, read=arr_get, now=time.time):
                         raise
                     except _HOLD_ERRORS as error:
                         if _is_arr_transport_error(error):
+                            transport_error = True
                             break
                         continue
             finally:
                 _SWEEP_CACHE.reset(token)
+            if not transport_error:
+                _run_fake_guard(request, authority.state_root, read_staged, read, now)
             return count
     except BlockingIOError:
         return 0
@@ -604,6 +623,7 @@ def sweep_idle(request, read_staged, read_file, *, read=arr_get, now=time.time):
             with authority.acquire(None, staging_root, completed_root):
                 due = _due_tickets(authority.state_root, now())
             checked = observed = retired = held = skipped = attempted = 0
+            transport_error = False
             deadline = now() + budget
             token = _SWEEP_CACHE.set(_SweepCache(authority.state_root, read))
             try:
@@ -626,6 +646,7 @@ def sweep_idle(request, read_staged, read_file, *, read=arr_get, now=time.time):
                                 checked += 1
                                 held += 1
                                 if _is_arr_transport_error(error):
+                                    transport_error = True
                                     break
                                 continue
                             if delta:
@@ -647,13 +668,20 @@ def sweep_idle(request, read_staged, read_file, *, read=arr_get, now=time.time):
                     except _HOLD_ERRORS as error:
                         held += 1
                         if _is_arr_transport_error(error):
+                            transport_error = True
                             break
                         continue
             finally:
                 _SWEEP_CACHE.reset(token)
             pruned = prune_expired_retired(authority.state_root, now())
-            return {'due': len(due), 'checked': checked, 'observed': observed,
-                    'retired': retired, 'held': held, 'skipped': skipped, 'pruned': pruned}
+            summary = {'due': len(due), 'checked': checked, 'observed': observed,
+                       'retired': retired, 'held': held, 'skipped': skipped, 'pruned': pruned}
+            if not transport_error:
+                fake_guard = _run_fake_guard(request, authority.state_root, read_staged, read, now)
+                if isinstance(fake_guard, dict) and (fake_guard.get('blocklisted', 0) > 0
+                                                     or fake_guard.get('removed', 0) > 0):
+                    summary['fakeGuard'] = fake_guard
+            return summary
     except BlockingIOError:
         return {'due': 0, 'checked': 0, 'observed': 0, 'retired': 0, 'held': 0, 'skipped': 0, 'pruned': 0}
 

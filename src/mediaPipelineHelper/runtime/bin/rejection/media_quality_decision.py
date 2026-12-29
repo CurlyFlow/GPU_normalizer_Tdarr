@@ -56,7 +56,19 @@ def non_upgrade_rows(file, publication, registration, queue):
     rows = queue.get('records', [])
     if queue.get('totalRecords') != len(rows) or len(rows) > 1000:
         raise ValueError('Current queue evidence is incomplete')
-    matches = [row for row in rows if row.get('downloadId') == registration['nzo_id']]
+    if registration is not None:
+        matches = [row for row in rows if row.get('downloadId') == registration['nzo_id']]
+    else:
+        candidates = [
+            row for row in rows
+            if Path(row.get('outputPath') or '') in {file, file.parent}
+            and row.get('title') == publication['publishedName']
+        ]
+        download_ids = {row.get('downloadId') for row in candidates}
+        only_id = next(iter(download_ids)) if len(download_ids) == 1 else None
+        if not candidates or not isinstance(only_id, str) or not only_id.strip():
+            return []
+        matches = candidates
     for row in matches:
         reasons = [message for item in row.get('statusMessages', []) for message in item.get('messages', [])]
         if (row.get('status') != 'completed' or row.get('trackedDownloadState') not in {'importPending', 'importBlocked'}
@@ -148,7 +160,8 @@ def quality_snapshot(kind, file, publication, registration, read):
             raise ValueError('Existing library file overlaps the rejected package')
         observations.append({'entityKey': entity_key, 'entityId': entity_id,
             'seriesId': row.get('seriesId') if kind == 'sonarr' else None,
-            'downloadId': registration['nzo_id'], 'outputPath': str(file.parent), **scores,
+            'downloadId': registration['nzo_id'] if registration is not None else row['downloadId'],
+            'outputPath': str(file.parent), **scores,
             'newQuality': imported['quality'], 'newCustomFormats': imported['customFormats'],
             'fileImportAssessment': imported,
             'queueReleaseAssessment': {key: row.get(key) for key in ('quality', 'customFormats', 'customFormatScore')},

@@ -11,7 +11,7 @@ from media_history_store import committed_publication_for_file, finished_media_d
 from media_private_state import private_json, retain_private
 from media_package_transaction import package_namespace
 from media_quality_decision import proved_quality_decision, quality_snapshot, assert_library_unchanged, non_upgrade_rows
-from media_rejection_step import package_inventory, finish_rejection
+from media_rejection_step import cleanup_package, package_inventory, finish_rejection
 
 
 class CompletedAuthority:
@@ -19,13 +19,16 @@ class CompletedAuthority:
         self.path, self.base, self.publication, self.registration = path, base, publication, registration
         self.read_staged, self.active_job = read_staged, active_job
         self.reference = {'plan': str(path), 'planDigest': publication_record_digest(base),
-            'resultDigest': publication_record_digest(publication), 'registrationDigest': publication_record_digest(registration)}
+            'resultDigest': publication_record_digest(publication),
+            **({'registrationDigest': publication_record_digest(registration)} if registration is not None else {})}
 
     def assert_owner(self):
         if Path(self.base['source']).parent.exists():
             raise ValueError('Original staging package exists; completed cleanup is not authoritative')
-        for suffix, key in [('.plan', 'planDigest'), ('.result', 'resultDigest'),
-                            ('.history-registration', 'registrationDigest')]:
+        checks = [('.plan', 'planDigest'), ('.result', 'resultDigest')]
+        if 'registrationDigest' in self.reference:
+            checks.append(('.history-registration', 'registrationDigest'))
+        for suffix, key in checks:
             if publication_record_digest(private_json(self.path.with_suffix(suffix))) != self.reference[key]:
                 raise ValueError('Publication evidence changed')
         stages = self.read_staged()
@@ -59,8 +62,28 @@ def publication_library(publication, active_job):
     return library
 
 
+def _execute_local_completed_cleanup(authority, request, publication, registration, plan, source, read_arr, blocklist_arr):
+    if source.exists():
+        assert_decision_source(plan['audit'])
+    if source.parent.exists():
+        current = quality_snapshot(request['application'], source, publication, registration, read_arr)
+        if current != plan['arrDecision']:
+            raise ValueError('Current non-upgrade decision changed after durable intent')
+    assert_library_unchanged(plan['arrDecision'], read_arr)
+    observation = None
+    if source.parent.exists() and blocklist_arr is not None:
+        try:
+            observation = blocklist_arr(source.parent.name)
+        except Exception as error:
+            observation = {'status': 'unavailable', 'error': type(error).__name__, 'matchedIds': []}
+    cleanup_package(authority, source.parent, plan)
+    return {'rejected': True, 'removedPackage': True, 'nativeStatus': 'LocalCleanup',
+            **({'arrQueueBlocklist': observation} if observation is not None else {})}
+
+
 def reject_completed(request, read_staged, read_arr, read_file, remove_file,
-                     *, wait=time.sleep, now=time.monotonic, inspect_arr=None):
+                     *, wait=time.sleep, now=time.monotonic, inspect_arr=None,
+                     require_downloader_ack=True, blocklist_arr=None):
     required = {'application', 'file', 'stagingRoot', 'completedRoot', 'stateRoot', 'activeJob', 'ffprobe'}
     if not isinstance(request, dict) or set(request) not in (required, required | {'publicationPlan'}):
         raise ValueError('Require one exact configured completed rejection')
@@ -78,7 +101,9 @@ def reject_completed(request, read_staged, read_arr, read_file, remove_file,
     if Path(base['source']).parent.parent != staging:
         raise ValueError('Publication staging provenance differs')
     library = publication_library(publication, active)
-    registration = private_json(path.with_suffix('.history-registration'))
+    registration_path = path.with_suffix('.history-registration')
+    registration = (private_json(registration_path) if (require_downloader_ack or registration_path.exists())
+                    else None)
     authority = CompletedAuthority(path, base, publication, registration, read_staged, request['activeJob'])
     retained_path = path.with_suffix('.quality-rejection-plan')
     with package_namespace(staging, completed):
@@ -115,18 +140,26 @@ def reject_completed(request, read_staged, read_arr, read_file, remove_file,
                     'audit': audit, 'auditPath': str(audit_path), 'arrDecision': decision['arr']}
             authority.assert_owner()
             retain_private(retained_path, plan)
-        receipt_path = state / (request_key(plan['request']) + '.rejection-request')
-        acknowledged = receipt_path.with_suffix('.rejection-result').exists()
-        if source.exists():
-            assert_decision_source(plan['audit'])
-        if not acknowledged:
-            current = quality_snapshot(request['application'], source, publication, registration, read_arr)
-            if current != plan['arrDecision']:
-                raise ValueError('Current non-upgrade decision changed after durable intent')
-        with rejection_lease(receipt_path):
-            result = finish_rejection(authority, receipt_path, plan, failure_message(plan['request']), source,
-                wait, now, before_cleanup=lambda: assert_library_unchanged(plan['arrDecision'], read_arr),
-                inspect_arr=inspect_arr)
+        if require_downloader_ack:
+            receipt_path = state / (request_key(plan['request']) + '.rejection-request')
+            acknowledged = receipt_path.with_suffix('.rejection-result').exists()
+            if source.exists():
+                assert_decision_source(plan['audit'])
+            if not acknowledged:
+                current = quality_snapshot(request['application'], source, publication, registration, read_arr)
+                if current != plan['arrDecision']:
+                    raise ValueError('Current non-upgrade decision changed after durable intent')
+            with rejection_lease(receipt_path):
+                result = finish_rejection(authority, receipt_path, plan, failure_message(plan['request']), source,
+                    wait, now, before_cleanup=lambda: assert_library_unchanged(plan['arrDecision'], read_arr),
+                    inspect_arr=inspect_arr)
+            ack_meta = {'nativeStatus': 'Failed', 'acknowledgement': str(receipt_path.with_suffix('.rejection-result'))}
+        else:
+            result = _execute_local_completed_cleanup(
+                authority, request, publication, registration, plan, source, read_arr, blocklist_arr
+            )
+            ack_meta = {'nativeStatus': 'LocalCleanup',
+                        **({'arrQueueBlocklist': result['arrQueueBlocklist']} if 'arrQueueBlocklist' in result else {})}
         # Only already-absent files from this exact publication/library may lose
         # FileDB rows. Staged job removal remains the active helper's completion.
         files = {publication['originalSource'], str(source)}
@@ -143,7 +176,7 @@ def reject_completed(request, read_staged, read_arr, read_file, remove_file,
                 raise ValueError('FileDB cleanup is not proven')
         assert_library_unchanged(plan['arrDecision'], read_arr)
         after = retain_decision_result(state, plan['audit'], plan['auditPath'],
-            {'nativeStatus': 'Failed', 'acknowledgement': str(receipt_path.with_suffix('.rejection-result')),
+            {**ack_meta,
              'sourceAbsent': not source.exists(), 'packageAbsent': not source.parent.exists(),
              'tdarrFilesAbsent': True, 'existingLibraryFile': 'unchanged',
              'activeStageRemoval': 'on-helper-completion' if request['activeJob'] else 'no-stage-present'})
@@ -152,19 +185,25 @@ def reject_completed(request, read_staged, read_arr, read_file, remove_file,
         return result
 
 
-def try_completed_rejection(request, read_staged, read_arr, read_file, remove_file, *, inspect_arr=None):
+def try_completed_rejection(request, read_staged, read_arr, read_file, remove_file,
+                            *, inspect_arr=None, require_downloader_ack=True, blocklist_arr=None):
     source = Path(request['file'])
     path, _, publication = committed_publication_for_file(request['stateRoot'], source, request.get('publicationPlan'))
     if path.with_suffix('.quality-rejection-plan').exists():
-        return reject_completed(request, read_staged, read_arr, read_file, remove_file, inspect_arr=inspect_arr)
+        return reject_completed(request, read_staged, read_arr, read_file, remove_file,
+                                inspect_arr=inspect_arr, require_downloader_ack=require_downloader_ack,
+                                blocklist_arr=blocklist_arr)
     if not source.exists():
         return {'qualityRejected': False, 'status': 'published-source-absent'}
     registration_path = path.with_suffix('.history-registration')
-    if not registration_path.exists():
+    if require_downloader_ack and not registration_path.exists():
         return {'qualityRejected': False, 'status': 'native-attempt-not-registered'}
-    if not non_upgrade_rows(source, publication, private_json(registration_path), read_arr('queue?page=1&pageSize=1000')):
+    registration = private_json(registration_path) if registration_path.exists() else None
+    if not non_upgrade_rows(source, publication, registration, read_arr('queue?page=1&pageSize=1000')):
         return {'qualityRejected': False, 'status': 'no-supported-non-upgrade-decision'}
-    return reject_completed(request, read_staged, read_arr, read_file, remove_file, inspect_arr=inspect_arr)
+    return reject_completed(request, read_staged, read_arr, read_file, remove_file,
+                            inspect_arr=inspect_arr, require_downloader_ack=require_downloader_ack,
+                            blocklist_arr=blocklist_arr)
 
 
 def main():

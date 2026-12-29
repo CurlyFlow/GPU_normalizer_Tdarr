@@ -167,23 +167,32 @@ def _reject_sibling_episode(authority, source, rejection, media_before, state, p
             'nativeStatus': 'SiblingDeferred', 'auditBefore': str(audit_path), 'auditAfter': str(after)}
 
 
-def _complete_local_rejection(authority, state, plan, source):
+def _complete_local_rejection(authority, state, plan, source, *, blocklist_arr=None):
     authority.assert_owner()
     if plan.get('audit') and source.exists():
         assert_decision_source(plan['audit'])
+    observation = None
+    if blocklist_arr is not None:
+        try:
+            observation = blocklist_arr(source.parent.name)
+        except Exception as error:
+            observation = {'status': 'unavailable', 'error': type(error).__name__, 'matchedIds': []}
     cleanup_package(authority, source.parent, plan)
     after = None
     if plan.get('audit'):
         after = retain_decision_result(state, plan['audit'], plan['auditPath'],
             {'sourceAbsent': not source.exists(), 'packageAbsent': not source.parent.exists(),
              'nativeStatus': 'LocalCleanup', 'tdarrRemoval': 'requested-on-flow-completion',
-             'normalized': False})
+             'normalized': False,
+             **({'arrQueueBlocklist': observation} if observation is not None else {})})
     return {'rejected': True, 'removedPackage': True, 'nativeStatus': 'LocalCleanup',
-            **({'auditBefore': plan['auditPath'], 'auditAfter': str(after)} if after else {})}
+            **({'auditBefore': plan['auditPath'], 'auditAfter': str(after)} if after else {}),
+            **({'arrQueueBlocklist': observation} if observation is not None else {})}
 
 
 def reject_download(request, read_staged, *, wait=time.sleep, now=time.monotonic, prepare_only=False,
-                    min_file_size_bytes=0, remove_file=None, inspect_arr=None, require_downloader_ack=True):
+                    min_file_size_bytes=0, remove_file=None, inspect_arr=None, blocklist_arr=None,
+                    require_downloader_ack=True):
     expected = {'fileObjects', 'rejection', 'stagingRoot', 'completedRoot', 'stateRoot'}
     if not isinstance(request, dict) or set(request) != expected:
         raise ValueError('Exact active plugin rejection request is required')
@@ -223,7 +232,7 @@ def reject_download(request, read_staged, *, wait=time.sleep, now=time.monotonic
         if plan.get('audit') and source.exists():
             assert_decision_source(plan['audit'])
         if not require_downloader_ack:
-            return _complete_local_rejection(authority, state, plan, source)
+            return _complete_local_rejection(authority, state, plan, source, blocklist_arr=blocklist_arr)
         outgoing = plan['request']
         message = failure_message(outgoing)
         path = state / (request_key(outgoing) + '.rejection-request')
