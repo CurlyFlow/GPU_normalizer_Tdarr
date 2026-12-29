@@ -63,7 +63,7 @@ int load_clock_plan(int fd, ClockPlan *plan)
             if (composition < 0 || composition > INT32_MAX) goto done;
         }
         {
-            if (numbers(file, row, 1) || row[0] < 1 || row[0] > CLOCK_SEGMENTS - duration_rows) goto done;
+            if (numbers(file, row, 1) || row[0] < 1 || row[0] > CLOCK_DURATION_RUNS - duration_rows) goto done;
             track->duration_count = row[0]; duration_rows += row[0];
             track->durations = calloc((size_t)row[0], sizeof(*track->durations));
             if (!track->durations) goto done;

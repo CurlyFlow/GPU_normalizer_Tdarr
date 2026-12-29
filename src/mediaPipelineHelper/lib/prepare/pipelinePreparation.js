@@ -16,8 +16,10 @@ const {
   buildMkvToMp4PromotionArgs,
   canPromoteMkvToMp4,
   isEmbeddedTextSubtitle,
+  mkvNegativeStartShift,
   pushChapterCarrierExclusions,
   pushMp4MetadataTagsArgs,
+  shiftedInputs,
 } = require("../output/containerPromotionPolicy");
 const { isRegeneratedChapterCarrier } = require("../audio/audioChannelHelpers");
 
@@ -144,8 +146,9 @@ function planPreparation(file, original, settings, exists = fs.existsSync, cp125
   const container = promoteMp4 ? "mp4" : file.container;
   let inputs;
   let outputs;
+  let inputShift = null;
   if (promoteMp4) {
-    ({ inputs, outputs } = buildMkvToMp4PromotionArgs({
+    ({ inputs, outputs, shift: inputShift } = buildMkvToMp4PromotionArgs({
       inputFile: file._id,
       retainedStreams: retained,
       formatStartTime: file.ffProbeData?.format?.start_time,
@@ -163,7 +166,11 @@ function planPreparation(file, original, settings, exists = fs.existsSync, cp125
       ],
     }));
   } else {
-    inputs = ["-i", file._id];
+    const isMkvInput = String(file.container || "").replace(/^\./, "").trim().toLowerCase() === "mkv";
+    inputShift = (remuxRequired && isMkvInput)
+      ? mkvNegativeStartShift(retained, file.ffProbeData?.format?.start_time)
+      : null;
+    inputs = shiftedInputs(["-i", file._id], inputShift);
     outputs = ["-map", "0", ...removed.flatMap((s) => ["-map", `-0:${s.index}`]), "-map_metadata", "0", "-map_chapters", "0", "-c", "copy"];
     pushChapterCarrierExclusions(outputs, container, streams);
     pushMp4MetadataTagsArgs(outputs, container);
@@ -171,6 +178,7 @@ function planPreparation(file, original, settings, exists = fs.existsSync, cp125
   const extractions = [...targets].filter(([target]) => !exists(target));
   return { changed: remuxRequired || extractions.length > 0, remuxRequired, container,
     inputs, outputs,
+    inputShift,
     retainedStreamIndices: retained.map(stream => stream.index),
     droppedDrmStreams,
     subtitleTargets: [...targets].map(([file, sourceIndex]) => ({ sourceIndex, file })),
@@ -245,7 +253,8 @@ async function prepareMedia(args, settings, runtime) {
     const subtitles = bindSubtitleExtractions(plan.subtitleTargets, extractionFailed);
     const prepared = plan.remuxRequired ? await runtime.execute(args, {
       label: "Preparing selected streams and subtitle companions", container: plan.container,
-      inputs: plan.inputs, outputs: plan.outputs, carrierSource: source._id }) : args.inputFileObj;
+      inputs: plan.inputs, outputs: plan.outputs, carrierSource: source._id,
+      inputShift: plan.inputShift }) : args.inputFileObj;
     args.variables.mediaPipelinePreparation = bindPreparationMap(source, prepared,
       plan.retainedStreamIndices, args.originalLibraryFile._id);
     args.variables.mediaPipelinePreparationPlan = {

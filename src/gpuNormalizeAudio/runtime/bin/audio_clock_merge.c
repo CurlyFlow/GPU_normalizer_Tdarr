@@ -204,7 +204,7 @@ static int run_merge_or_mux(char **arguments, int retime_audio)
     av_log_set_level(AV_LOG_WARNING);
     plan_fd = clock_open_file(arguments[3], &plan_before);
     if (plan_fd < 0 || plan_before.st_uid != getuid() || (plan_before.st_mode & 077) || plan_before.st_size < 1
-        || plan_before.st_size > 8 * 1024 * 1024 || load_clock_plan(plan_fd, &plan)) goto done;
+        || plan_before.st_size > 32 * 1024 * 1024 || load_clock_plan(plan_fd, &plan)) goto done;
     if ((result = open_merge_input(&audio, arguments[0])) < 0 || (result = open_merge_input(&video, arguments[1])) < 0) goto done;
     const char *mux_format = clock_mux_format(video.format);
     if ((result = avformat_alloc_output_context2(&output, NULL, mux_format, NULL)) < 0) goto done;

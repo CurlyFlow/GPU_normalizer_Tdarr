@@ -155,7 +155,7 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
         await fs.rm(temporary, { force: true });
       }
     },
-    async execute(args, { label, container, inputs, outputs, carrierSource, extraOutputs = [] }) {
+    async execute(args, { label, container, inputs, outputs, carrierSource, inputShift = null, extraOutputs = [] }) {
       const directory = path.join(getPluginWorkDir(args), `media-${randomUUID()}`);
       await fs.mkdir(directory, { recursive: true });
       const original = args.originalLibraryFile._id;
@@ -166,7 +166,7 @@ function createMediaRuntime(pluginRoot, tools = mediaTools({})) {
       // repair must reach stream copy even when the source probe failed.
       if (container === "mp4" && carrierSource) {
         sourceMedia = inspectMedia(carrierSource, activeTools.ffprobe);
-        const chapterMeta = buildMp4LeadingChapterMetadata(sourceMedia);
+        const chapterMeta = buildMp4LeadingChapterMetadata(sourceMedia, { inputShift });
         if (chapterMeta) {
           chapterMetaPath = path.join(directory, `.chapters-${randomUUID()}.ffmeta`);
           await fs.writeFile(chapterMetaPath, chapterMeta, { mode: 0o600 });

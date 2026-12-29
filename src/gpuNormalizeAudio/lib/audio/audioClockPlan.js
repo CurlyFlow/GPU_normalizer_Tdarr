@@ -140,7 +140,7 @@ function encodeClockPlan(tracks) {
     previous = streamIndex;
     lines.push([streamIndex, plan.rate, plan.samples, plan.inputStart, plan.lead, plan.segments.length].join(" "));
     for (const segment of plan.segments) lines.push(`${segment.sample} ${segment.pts}`);
-    assert.ok(Array.isArray(durationRuns) && durationRuns.length > 0 && (totalRows += durationRuns.length) <= 100000);
+    assert.ok(Array.isArray(durationRuns) && durationRuns.length > 0 && (totalRows += durationRuns.length) <= 1000000);
     lines.push(String(durationRuns.length));
     let packets = 0n;
     for (const run of durationRuns) {
@@ -153,7 +153,7 @@ function encodeClockPlan(tracks) {
     lines.push(encodedWindow(declaredEnd));
   }
   const text = `${lines.join("\n")}\n`;
-  assert.ok(Buffer.byteLength(text) <= 8 * 1024 * 1024);
+  assert.ok(Buffer.byteLength(text) <= 32 * 1024 * 1024);
   return text;
 }
 

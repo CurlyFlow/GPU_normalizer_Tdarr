@@ -21,7 +21,11 @@ const { maybeRetainNormalizedEofContext } = require("../media/audio/mediaAudioEo
 const { gainSkippedStereoCommand } = require("../audio/audioGainPolicy");
 const { tryDirectClockFinalMux } = require("./finalClockMux");
 const { exactPositiveStartShift, isMovieContainer } = require("./movieClockMath");
-const { isEmbeddedTextSubtitle } = require("./containerPromotionPolicy");
+const {
+  coarseAudioStartShift,
+  isEmbeddedTextSubtitle,
+  mkvNegativeStartShift,
+} = require("./containerPromotionPolicy");
 const { computeMkvNormalizedInputOffsets } = require("./mkvMuxOffsets");
 const { buildMp4LeadingChapterMetadata, ensureMp4Av1DoviBoxes } = require("../media/container/mediaIsoCarriers");
 const { isMp4Container, isRegeneratedChapterCarrier } = require("../audio/audioChannelHelpers");
@@ -345,7 +349,10 @@ function createOutputFinalizer({ model, runtimeContext, observeValues = observeA
         let chapterMetaPath = null;
         try {
           if (promoteMkvToMp4 && sourceMedia) {
-            const chapterMeta = buildMp4LeadingChapterMetadata(sourceMedia);
+            const promoStart = sourceMedia?.format?.start_time ?? args.inputFileObj?.ffProbeData?.format?.start_time;
+            const promoShift = mkvNegativeStartShift(inputStreams, promoStart)
+              ?? coarseAudioStartShift(inputStreams, promoStart);
+            const chapterMeta = buildMp4LeadingChapterMetadata(sourceMedia, { inputShift: promoShift });
             if (chapterMeta) {
               chapterMetaPath = path.join(path.dirname(tmpOutputFilePath), `.chapters-${randomUUID()}.ffmeta`);
               fs.writeFileSync(chapterMetaPath, chapterMeta, { mode: 0o600 });

@@ -118,6 +118,77 @@ function coarseAudioStartShift(streams, formatStartTime) {
   return null;
 }
 
+// Shift MKV inputs uniformly when any retained stream remains negative AFTER
+// FFmpeg's automatic `-format.start_time` rebase (e.g. negative-start TrueHD
+// or audio starting before format.start_time). Returns only the exact shortfall
+// needed so every post-rebase stream starts >= 0 (never double-shifting when
+// format.start_time already covers the earliest stream).
+function mkvNegativeStartShift(streams, formatStartTime) {
+  const originMicros = formatStartTime != null ? secondsToMicros(formatStartTime) : null;
+  if (originMicros === null) return null;
+  const origin = originMicros;
+  let neededNum = 0n;
+  let neededDen = 1n;
+  let g = 1000n;
+  const gcd = (a, b) => { while (b) [a, b] = [b, a % b]; return a; };
+  for (const stream of streams || []) {
+    const type = stream?.codec_type || stream?.type;
+    if (!["video", "audio", "subtitle"].includes(type)) continue;
+    const rawPts = String(stream?.start_pts ?? "");
+    const base = String(stream?.time_base || "").match(/^1\/([1-9]\d{0,9})$/);
+    if (base && /^-?\d+$/.test(rawPts)) {
+      const startPts = BigInt(rawPts);
+      const scale = BigInt(base[1]);
+      // postRebase = startPts / scale - origin / 1_000_000
+      const postNum = startPts * 1000000n - origin * scale;
+      if (postNum < 0n) {
+        const shortNum = -postNum;
+        const shortDen = 1000000n * scale;
+        if (shortNum * neededDen > neededNum * shortDen) {
+          neededNum = shortNum;
+          neededDen = shortDen;
+        }
+      }
+    }
+    if (type === "video" && base) {
+      g = gcd(g, BigInt(base[1]));
+    } else if (type === "audio") {
+      const rate = Number(stream?.sample_rate);
+      if (Number.isSafeInteger(rate) && rate > 0) g = gcd(g, BigInt(rate));
+    }
+  }
+  if (neededNum <= 0n) return null;
+  const k = (neededNum * g + neededDen - 1n) / neededDen;
+  if (k > 10n * g) return null;
+  const shiftMicros = k * (1000000n / g);
+  const shift = microsToSeconds(shiftMicros);
+  let ticksPerSecond = null;
+  const starts = [];
+  for (const stream of streams || []) {
+    if ((stream.codec_type || stream.type) !== "audio") continue;
+    const base = String(stream.time_base || "").match(/^1\/([1-9]\d{0,6})$/);
+    const rate = Number(stream.sample_rate);
+    if (!base || !/^-?\d+$/.test(String(stream.start_pts ?? "")) || !(rate > Number(base[1]))) continue;
+    const scale = BigInt(base[1]);
+    if (ticksPerSecond !== null && ticksPerSecond !== scale) return shift;
+    ticksPerSecond = scale;
+    const originScaled = origin * scale;
+    if (originScaled % 1000000n !== 0n || 1000000n % scale !== 0n) return shift;
+    starts.push(BigInt(stream.start_pts) - originScaled / 1000000n);
+  }
+  if (ticksPerSecond === null) return shift;
+  const tickMicros = 1000000n / ticksPerSecond;
+  if (shiftMicros % tickMicros !== 0n) return shift;
+  const baseTicks = shiftMicros / tickMicros;
+  for (let extra = 0n; extra <= 8n; extra += 1n) {
+    const total = baseTicks + extra;
+    if (starts.every((start) => start + total !== 1n && start + total !== -1n)) {
+      return microsToSeconds(total * tickMicros);
+    }
+  }
+  return shift;
+}
+
 function shiftedInputs(inputs, shift) {
   if (shift === null) return inputs;
   const shifted = [];
@@ -220,7 +291,8 @@ function buildMkvToMp4PromotionArgs({
   outputContainer = "mp4",
   chapterCarrierStreams = retainedStreams,
 }) {
-  const shift = coarseAudioStartShift(retainedStreams, formatStartTime);
+  const shift = mkvNegativeStartShift(retainedStreams, formatStartTime)
+    ?? coarseAudioStartShift(retainedStreams, formatStartTime);
   const inputs = shiftedInputs(["-i", inputFile], shift);
   if (extraInputs.length > 0) inputs.push(...extraInputs);
   const retainedVideos = retainedStreams.filter((stream) => (stream.codec_type || stream.type) === "video");
@@ -286,6 +358,7 @@ module.exports = {
   coarseAudioStartShift,
   installedNormalizerVersion,
   isEmbeddedTextSubtitle,
+  mkvNegativeStartShift,
   pushCanonicalMp4StreamLanguageArgs,
   pushChapterCarrierExclusions,
   pushMp4CleanSubtitleArgs,

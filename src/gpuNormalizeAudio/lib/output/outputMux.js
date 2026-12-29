@@ -13,6 +13,7 @@ const {
 const {
   buildMkvToMp4PromotionArgs,
   coarseAudioStartShift,
+  mkvNegativeStartShift,
   pushMp4CleanSubtitleArgs,
   pushMp4MetadataTagsArgs,
   pushPreservedVideoTimescaleArgs,
@@ -80,7 +81,8 @@ function buildPromotedFinalMuxCommand({
       throw new Error("Cannot combine preserveInputTimestamps (-copyts) with non-zero inputFormatStartTime during MKV to MP4 promotion");
     }
   }
-  const shift = coarseAudioStartShift(inputStreams, inputFormatStartTime);
+  const shift = mkvNegativeStartShift(inputStreams, inputFormatStartTime)
+    ?? coarseAudioStartShift(inputStreams, inputFormatStartTime);
   const muxPrefix = [ffmpegPath, "-hide_banner", "-nostats", "-nostdin", "-progress", "pipe:2", "-y"];
   if (preserveInputTimestamps) muxPrefix.push("-copyts");
   const extraInputs = [];

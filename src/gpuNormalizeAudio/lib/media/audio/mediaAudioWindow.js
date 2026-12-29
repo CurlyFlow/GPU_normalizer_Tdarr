@@ -41,7 +41,7 @@ function readStoredSoundWindow(reader, track, requireAac) {
   const { one, read, full } = reader;
   const stts = one(track.table, 'stts'), entries = Number(read(stts, stts.start + 4, 4));
   assert.deepEqual(full(stts), { version: 0, flags: 0 });
-  assert.ok(entries > 0 && entries <= 100000 && stts.start + 8 + 8 * entries === stts.end,
+  assert.ok(entries > 0 && entries <= 1000000 && stts.start + 8 + 8 * entries === stts.end,
     `Invalid audio duration table (track=${track.id}, entries=${entries}, bytes=${stts.end - stts.start})`);
   let samples = 0n, decode = 0n, firstDuration, lastDuration;
   const durationRuns = [];
@@ -57,7 +57,7 @@ function readStoredSoundWindow(reader, track, requireAac) {
   const ctts = one(track.table, 'ctts', true);
   if (ctts) {
     const info = full(ctts), count = Number(read(ctts, ctts.start + 4, 4));
-    assert.ok(count <= 100000 && ctts.start + 8 + count * 8 === ctts.end);
+    assert.ok(count <= 1000000 && ctts.start + 8 + count * 8 === ctts.end);
     let covered = 0n;
     for (let index = 0; index < count; index++) {
       const cursor = ctts.start + 8 + index * 8, length = read(ctts, cursor, 4);

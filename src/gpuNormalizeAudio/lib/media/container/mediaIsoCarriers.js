@@ -7,6 +7,7 @@ const { randomUUID } = require("node:crypto");
 const { isoBoxes } = require("./mediaIsoBoxes");
 const { fileExists, fileStat, openToRead } = require("../evidence/mediaDigestCore");
 const { reduceRational } = require("../../audio/audioClockPlan");
+const { secondsToMicros } = require("../../output/movieClockMath");
 
 function escapeFfmetadata(value) {
   return String(value ?? "").replace(/([=;#\\\n\r])/g, "\\$1");
@@ -54,12 +55,25 @@ function isOutOfDurationMp4Chapter(chapter, media) {
   return startSec > duration + 1 || (startSec >= duration - 0.001 && endSec <= startSec);
 }
 
+function makeFormatRebaseShift(media) {
+  if (media?.format?.start_time !== undefined && media?.format?.start_time !== null) {
+    const originMicros = secondsToMicros(media.format.start_time);
+    if (originMicros !== null) {
+      if (originMicros >= 0n) return { num: 0n, den: 1n };
+      const reduced = reduceRational(-originMicros, 1000000n);
+      return { num: reduced.numerator, den: reduced.denominator };
+    }
+  }
+  return makeZeroOriginShift(media);
+}
+
 // FFmpeg movenc.c (`mov_create_chapter_track`) anchors chapter sample 0 at dts=0,
 // clamping or shifting `chapters[0]` when `chapters[0].start > 0` (moving a single
 // trailing Credits chapter to 00:00:00). Prepending an explicit untitled `[0..start]`
 // pre-chapter preserves every playable source chapter's exact boundary in MP4/Plex,
-// while dropping unplayable chapters past media EOF.
-function buildMp4LeadingChapterMetadata(media) {
+// while dropping unplayable chapters past media EOF. When the input also carries
+// `-itsoffset` (`inputShift`), chapters shift by FFmpeg's total rebase + inputShift.
+function buildMp4LeadingChapterMetadata(media, { inputShift = null } = {}) {
   const formats = String(media?.format?.format_name || "").split(",");
   if (formats.includes("mov")) return null;
   const chapters = media?.chapters;
@@ -74,7 +88,14 @@ function buildMp4LeadingChapterMetadata(media) {
   const needsLeadingPreChapter = Boolean(firstChapter && firstBase && firstStart > 0n);
   if (!droppedOutOfDuration && !needsLeadingPreChapter) return null;
 
-  const shift = makeZeroOriginShift(media);
+  let shift = makeFormatRebaseShift(media);
+  const extraMicros = inputShift !== null ? secondsToMicros(inputShift) : null;
+  if (extraMicros !== null && extraMicros > 0n) {
+    const combinedNum = shift.num * 1000000n + extraMicros * shift.den;
+    const reduced = reduceRational(combinedNum, shift.den * 1000000n);
+    shift = { num: reduced.numerator, den: reduced.denominator };
+  }
+
   const lcmDen = (a, b) => reduceRational(a, b).numerator * b;
   const lines = [";FFMETADATA1"];
   if (needsLeadingPreChapter) {

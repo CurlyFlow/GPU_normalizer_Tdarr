@@ -43,7 +43,7 @@ function fragmentHeader(reader, moof, trafIndex, box, tracks) {
   const decode = read(tfdt, tfdt.start + 4, time.version ? 8 : 4);
   assert.equal(tfdt.end - tfdt.start, time.version ? 12 : 8);
   const runs = traf.filter(item => item.type === "trun");
-  assert.ok(runs.length > 0 && runs.length <= 100000);
+  assert.ok(runs.length > 0 && runs.length <= 1000000);
   return { track, base, duration, size, sampleFlags, decode, runs };
 }
 
@@ -52,7 +52,7 @@ function recordSample(track, targets, coordinate, row, flags, fragmentStart) {
     const runs = track.durationRuns ||= [], previous = runs.at(-1);
     if (previous?.duration === String(row.duration)) previous.count = String(BigInt(previous.count) + 1n);
     else {
-      assert.ok(runs.length < 100000, "Excessive sample duration runs");
+      assert.ok(runs.length < 1000000, "Excessive sample duration runs");
       runs.push({ count: "1", duration: String(row.duration) });
     }
   }

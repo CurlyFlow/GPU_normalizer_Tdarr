@@ -5,6 +5,7 @@
 #define CLOCK_TRACKS 128
 #define CLOCK_STREAMS 256
 #define CLOCK_SEGMENTS 100000
+#define CLOCK_DURATION_RUNS 1000000
 
 typedef struct ClockSegment { int64_t sample, pts; } ClockSegment;
 typedef struct ClockDuration { int64_t count, duration; } ClockDuration;
