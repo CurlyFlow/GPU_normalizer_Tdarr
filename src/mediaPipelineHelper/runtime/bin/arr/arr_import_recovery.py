@@ -503,7 +503,14 @@ def recover_import(kind, file, download_id, read, submit, receipt, timeout=120, 
             plan, command_id, prior_ids = _submit_new_import(
                 file, allowed_files, intent, prepare, read, submit, record
             )
-        return _poll_import_command(kind, file, download_id, plan, command_id, prior_ids, read, record, timeout, interval)
+        effective_timeout = (
+            max(timeout, min(600, 120 + 25 * len(companions)))
+            if companions and timeout == 120
+            else timeout
+        )
+        return _poll_import_command(
+            kind, file, download_id, plan, command_id, prior_ids, read, record, effective_timeout, interval
+        )
 
 
 EXPIRED_READS = 3
@@ -557,6 +564,8 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 DEFAULT_RESPONSE_LIMIT = 4 * 1024 * 1024
 CATALOG_RESPONSE_LIMIT = 64 * 1024 * 1024
+ARR_READ_TIMEOUT = 15
+ARR_MANUALIMPORT_TIMEOUT = 120
 
 
 def bounded_request(request, timeout, *, limit=DEFAULT_RESPONSE_LIMIT):
@@ -590,7 +599,8 @@ def arr_get(inputs, endpoint):
         headers={'X-Api-Key': inputs['arr_api_key'], 'Accept': 'application/json'},
         method='GET',
     )
-    return json.loads(repeat_expired(lambda: bounded_request(request, timeout=15, limit=CATALOG_RESPONSE_LIMIT)))
+    read_timeout = ARR_MANUALIMPORT_TIMEOUT if str(endpoint).startswith('manualimport?') else ARR_READ_TIMEOUT
+    return json.loads(repeat_expired(lambda: bounded_request(request, timeout=read_timeout, limit=CATALOG_RESPONSE_LIMIT)))
 
 
 def arr_scan(inputs, command):
