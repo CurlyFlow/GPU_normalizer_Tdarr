@@ -181,8 +181,8 @@ function produceAudioTimeline(file, index, stream, ffprobePath, directory, overr
     }
     return parseAudioTimelineFile(output, stream, overrideTick);
   } finally {
-    if (fs.existsSync(output)) fs.unlinkSync(output);
-    fs.rmdirSync(owned);
+    try { fs.rmSync(owned, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+    catch { /* Best-effort temp cleanup; never abort a verified probe on transient tiered-cache ENOTEMPTY/ENOENT. */ }
   }
 }
 
