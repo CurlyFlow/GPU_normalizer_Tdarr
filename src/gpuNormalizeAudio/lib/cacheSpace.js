@@ -1,6 +1,8 @@
 "use strict";
 
+const crypto = require("crypto");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const { runtimeBin } = require("./pluginPaths");
@@ -102,6 +104,11 @@ function freeBytes(root) {
   return Number(stat.bavail) * Number(stat.bsize);
 }
 
+function cacheSpaceLedger(cacheRoot) {
+  const digest = crypto.createHash("sha256").update(path.resolve(cacheRoot)).digest("hex").slice(0, 16);
+  return path.join(os.tmpdir(), "opx-cache-space", digest);
+}
+
 async function admitCacheSpace(args, copies = 1, { free: readFree = freeBytes, wait = sleep } = {}) {
   const jobRoot = args.workDir, source = args.originalLibraryFile && args.originalLibraryFile._id;
   if (typeof jobRoot !== "string" || !path.isAbsolute(jobRoot) || typeof source !== "string"
@@ -110,7 +117,7 @@ async function admitCacheSpace(args, copies = 1, { free: readFree = freeBytes, w
   try { sourceBytes = fs.statSync(source).size; } catch { return; }
   const cacheRoot = path.dirname(jobRoot);
   if (!fs.existsSync(cacheRoot)) return;
-  const ledger = path.join(cacheRoot, ".opx-cache-space");
+  const ledger = cacheSpaceLedger(cacheRoot);
   fs.mkdirSync(ledger, { recursive: true, mode: 0o700 });
   const context = { own: path.join(ledger, `${path.basename(jobRoot)}.json`), jobRoot, need: copies * sourceBytes + MARGIN_BYTES };
   const waitStartedAt = Date.now();
@@ -137,4 +144,4 @@ async function admitCacheSpace(args, copies = 1, { free: readFree = freeBytes, w
   }
 }
 
-module.exports = { admitCacheSpace, tryKernelLock };
+module.exports = { admitCacheSpace, cacheSpaceLedger, tryKernelLock };

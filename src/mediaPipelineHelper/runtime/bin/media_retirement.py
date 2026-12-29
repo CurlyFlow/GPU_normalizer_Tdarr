@@ -12,7 +12,6 @@ import math
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import time
 from types import SimpleNamespace
@@ -25,6 +24,7 @@ from media_flow_authority import FlowAuthority, FlowOwnershipError
 from media_history_store import publication_record_digest, verify_committed
 from media_package_transaction import package_namespace, sync_directory
 from media_private_state import private_json, replace_private, retain_private, state_records
+from media_state_prune import DEFAULT_RETIRED_TTL_SECONDS, prune_retired_state
 from staging_fake_guard import sweep_staging_fake_folders
 from media_retirement_policy import (
     HoldReason,
@@ -59,10 +59,8 @@ from tdarr_media_names import probe_naming_facts
 
 _HOLD_ERRORS = (ValueError, KeyError, TypeError, OSError, AttributeError,
                 IndexError, OverflowError, PolicyError, http.client.HTTPException)
-_PRUNE_ERRORS = (ValueError, KeyError, TypeError, OSError, RecursionError)
 _CLI_STDIN_LIMIT = 4 * 1024 * 1024
 SWEEP_LOCK_NAME = '.cleanup-sweep.lock'
-DEFAULT_RETIRED_TTL_SECONDS = 30 * 86400
 MAX_FINISH_SWEEP_TICKETS = 5
 FINISH_SWEEP_SECONDS = 60
 SWEEP_SECONDS = 900
@@ -518,12 +516,19 @@ def _check_one(request, authority, ticket, read_file, read, clock, *, require_jo
         raise
 
 
-def _due_tickets(root, now):
+def _due_tickets(root, now, *, application=None):
     due = []
     for ticket in state_records(root, '*.cleanup'):
         if not re.fullmatch(r'[a-f0-9]{64}\.cleanup', ticket.name):
             continue
         try:
+            if application is not None:
+                ticket_data = private_json(ticket)
+                if not isinstance(ticket_data, dict):
+                    continue
+                ticket_app = ticket_data.get('application')
+                if ticket_app is not None and ticket_app != application:
+                    continue
             head = private_json(ticket.with_suffix('.cleanup-state'), missing_ok=True)
             plan = private_json(ticket.with_suffix('.plan'))
             if not _retirable(plan):
@@ -569,7 +574,7 @@ def sweep(request, read_staged, read_file, *, read=arr_get, now=time.time):
         with _sweep_lock(authority.state_root):
             try:
                 with authority.acquire(authority.job_file.parent, request['stagingRoot'], request['completedRoot']):
-                    due = _due_tickets(authority.state_root, now())
+                    due = _due_tickets(authority.state_root, now(), application=request['cleanup']['arr'])
             except FlowOwnershipError as error:
                 if error.code == 'TDARR_OWNER_CONFLICT':
                     return 0
@@ -621,7 +626,7 @@ def sweep_idle(request, read_staged, read_file, *, read=arr_get, now=time.time):
         with _sweep_lock(Path(state_root)):
             authority = _IdleRetirementAuthority(library_id, state_root, read_staged)
             with authority.acquire(None, staging_root, completed_root):
-                due = _due_tickets(authority.state_root, now())
+                due = _due_tickets(authority.state_root, now(), application=cleanup['arr'])
             checked = observed = retired = held = skipped = attempted = 0
             transport_error = False
             deadline = now() + budget
@@ -673,7 +678,7 @@ def sweep_idle(request, read_staged, read_file, *, read=arr_get, now=time.time):
                         continue
             finally:
                 _SWEEP_CACHE.reset(token)
-            pruned = prune_expired_retired(authority.state_root, now())
+            pruned = prune_expired_retired(authority.state_root, now(), read_staged=read_staged)
             summary = {'due': len(due), 'checked': checked, 'observed': observed,
                        'retired': retired, 'held': held, 'skipped': skipped, 'pruned': pruned}
             if not transport_error:
@@ -686,83 +691,44 @@ def sweep_idle(request, read_staged, read_file, *, read=arr_get, now=time.time):
         return {'due': 0, 'checked': 0, 'observed': 0, 'retired': 0, 'held': 0, 'skipped': 0, 'pruned': 0}
 
 
-def _dir_absent_or_empty(path):
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return True
-    if not stat.S_ISDIR(info.st_mode):
-        return False
-    with os.scandir(path) as entries:
-        return next(entries, None) is None
-
-
-def _has_retain_pin(root):
-    for _dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        if '.retain' in dirnames or '.retain' in filenames:
-            return True
-    return False
-
-
-def _retired_timestamp(retired):
-    schema = retired.get('schema')
-    if schema == 'media-original-retirement.v3':
-        ts = retired.get('observedAt')
-    elif schema in ('media-original-retirement.v1', 'media-original-retirement.v2'):
-        second = retired.get('second')
-        ts = second.get('at') if isinstance(second, dict) else None
-    else:
-        return None
-    if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts) or ts <= 0:
-        return None
-    return ts
-
-
-def _eligible_expired_retired(root, state_root, cutoff, validate_fn):
-    if (root.parent != state_root or root.is_symlink() or not _private_directory(root)
-            or not _absent(state_root / '.retain') or not _absent(root / 'retired.json.pending')
-            or _has_retain_pin(root)
-            or not _dir_absent_or_empty(root / 'original')
-            or not _dir_absent_or_empty(root / 'incoming')):
-        return False
-    retired = private_json(root / 'retired.json')
-    if not isinstance(retired, dict):
-        return False
-    record = private_json(root / 'acceptance.json')
-    validate_fn(root, record, retired)
-    retired_at = _retired_timestamp(retired)
-    return retired_at is not None and retired_at <= cutoff
-
-
-def prune_expired_retired(state_root, now, *, ttl_seconds=DEFAULT_RETIRED_TTL_SECONDS):
-    """Prune empty, pin-free *.retention dirs whose verified retired.json is past TTL."""
-    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
-        raise ValueError('Invalid current timestamp')
+def prune_expired_retired(state_root, now, *, ttl_seconds=DEFAULT_RETIRED_TTL_SECONDS, read_staged=None):
+    """Prune expired, pin-free *.retention dirs and owned retired sidecars."""
     if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)) or not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
         raise ValueError('Invalid retired TTL')
-    root_dir = Path(state_root)
-    try:
-        if not _private_directory(root_dir) or not _absent(root_dir / '.retain'):
-            return 0
-    except OSError:
-        return 0
     from media_original_retention import _validate_retirement
-    cutoff = now - ttl_seconds
-    pruned = 0
-    for entry in state_records(root_dir, '*.retention'):
-        try:
-            if not _eligible_expired_retired(entry, root_dir, cutoff, _validate_retirement):
-                continue
-            with package_namespace(root_dir, root_dir):
-                if (not _eligible_expired_retired(entry, root_dir, cutoff, _validate_retirement)
-                        or entry.parent != root_dir or entry.is_symlink()):
-                    continue
-                shutil.rmtree(entry)
-                sync_directory(root_dir)
-                pruned += 1
-        except _PRUNE_ERRORS:
-            continue
-    return pruned
+    counts = prune_retired_state(
+        state_root, now, ttl_seconds=ttl_seconds,
+        read_staged=read_staged, validate_fn=_validate_retirement,
+    )
+    return counts['retentionPruned']
+
+
+def _cli_drain_retired(stdin_buffer):
+    import json
+    from media_original_retention import _validate_retirement
+    from tdarr_api import configured_reader
+    raw = stdin_buffer.read(_CLI_STDIN_LIMIT + 1)
+    if len(raw) > _CLI_STDIN_LIMIT:
+        raise SystemExit('--drain-retired request exceeds maximum size')
+    try:
+        payload = json.loads(raw.decode('utf-8'))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise SystemExit('Invalid --drain-retired JSON request') from None
+    if not isinstance(payload, dict) or 'stateRoot' not in payload or 'tdarr' not in payload:
+        raise SystemExit('--drain-retired requires stateRoot and tdarr config')
+    ttl = payload.get('ttlSeconds', DEFAULT_RETIRED_TTL_SECONDS)
+    try:
+        read_tdarr = configured_reader(payload['tdarr'])
+    except ValueError:
+        raise SystemExit('Invalid Tdarr runtime connection') from None
+    state_root = Path(payload['stateRoot'])
+    with _sweep_lock(state_root):
+        return prune_retired_state(
+            state_root, time.time(), ttl_seconds=ttl,
+            read_staged=lambda: read_tdarr('StagedJSONDB', 'getAll', ''),
+            validate_fn=_validate_retirement,
+            imports_dir=payload.get('importsDir'),
+        )
 
 
 def _cli_sweep_idle(stdin_buffer):
@@ -834,5 +800,7 @@ if __name__ == '__main__':
         print(json.dumps(adopt(sys.argv[2], sys.argv[3])))
     elif len(sys.argv) == 2 and sys.argv[1] == 'sweep-idle':
         print(json.dumps(_cli_sweep_idle(sys.stdin.buffer)))
+    elif len(sys.argv) == 2 and sys.argv[1] == '--drain-retired':
+        print(json.dumps(_cli_drain_retired(sys.stdin.buffer)))
     else:
-        raise SystemExit('usage: media_retirement.py <adopt <state-root> <radarr|sonarr> | sweep-idle>')
+        raise SystemExit('usage: media_retirement.py <adopt <state-root> <radarr|sonarr> | sweep-idle | --drain-retired>')
