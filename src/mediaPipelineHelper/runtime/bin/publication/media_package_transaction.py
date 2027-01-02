@@ -42,6 +42,28 @@ def sync_directory(path):
         os.close(descriptor)
 
 
+def remove_empty_directory(directory, parent_root, *, exclude=None):
+    """Remove an empty regular directory directly under parent_root, returning True if removed."""
+    resolved_root = Path(parent_root).resolve(strict=True)
+    target = Path(directory)
+    if (exclude is not None and target == Path(exclude)) or target.parent != resolved_root:
+        return False
+    try:
+        info = target.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(info.st_mode):
+        return False
+    try:
+        os.rmdir(target)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+            return False
+        raise
+    sync_directory(resolved_root)
+    return True
+
+
 def identity(path):
     info = path.lstat()
     regular = stat.S_ISREG(info.st_mode) and info.st_nlink == 1

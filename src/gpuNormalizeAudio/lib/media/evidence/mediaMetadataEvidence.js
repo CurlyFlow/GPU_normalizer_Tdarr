@@ -240,6 +240,12 @@ function verifyStreamMetadata(source, candidate, transformed = false, options = 
     delete before.duration;
     delete after.duration;
   }
+  // FFmpeg's mov demuxer projects a QuickTime `tmcd` data track onto the video
+  // stream as `tags.timecode`. When preparation explicitly drops that `tmcd`
+  // stream (`-write_tmcd 0`), omitting that projected tag is expected.
+  if (options.droppedTmcd && (source.codec_type || source.type) === "video" && after.timecode === undefined) {
+    delete before.timecode;
+  }
   before.language = containerPromotion ? canonicalMp4Language(before.language) : (before.language || "und");
   after.language ||= "und";
   // ISO MP4 (`movenc.c` `mov_write_track_udta_tag`) cannot carry arbitrary Matroska
@@ -342,13 +348,18 @@ function verifyPreparedMediaCarriers(source, candidate, streamMaps, offset) {
   const containerPromotion = isMkvToMp4Promotion(source, candidate);
   const outputIsMovie = String(candidate?.format?.format_name || "").split(",").includes("mov");
   const allowDefaultPromotion = containerPromotion || (outputIsMovie && source.streams.length > candidate.streams.length);
+  const retainedIndices = new Set(streamMaps.map(map => map.sourceIndex));
+  const droppedTmcd = outputIsMovie && source.streams.some(stream =>
+    !retainedIndices.has(stream.index)
+    && stream.codec_type === "data"
+    && String(stream.codec_tag_string || "").trim().toLowerCase() === "tmcd");
   const metadata = verifyMetadataCarriers(source, candidate, offset, { containerPromotion });
   const pairs = streamMaps.map(map => {
     const before = source.streams.find(stream => stream.index === map.sourceIndex);
     const after = candidate.streams.find(stream => stream.index === map.preparedIndex);
     const promotedSubtitle = containerPromotion && before.codec_type === "subtitle"
       && ["subrip", "ass"].includes(before.codec_name) && after.codec_name === "mov_text";
-    verifyStreamMetadata(before, after, promotedSubtitle, { containerPromotion, allowDefaultPromotion,
+    verifyStreamMetadata(before, after, promotedSubtitle, { containerPromotion, allowDefaultPromotion, droppedTmcd,
       sourceFormat: source.format, candidateFormat: candidate.format });
     verifyCopiedStreamProperties(before, after, { containerPromotion });
     return { map, before, after, promotedSubtitle };

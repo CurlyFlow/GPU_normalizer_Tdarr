@@ -175,7 +175,7 @@ async function verifyAudioValueMap(request, map, directory, tools) {
           const inputs = [result.proof.output];
           const encoded = path.join(directory, map.stereo ? "skipped-stereo.m4a" : `skipped-audio${container}`);
           prepareReference(tools.ffmpeg, ["-v", "error", "-nostdin", "-n", "-i", reference,
-            "-map", "0:a:0", "-c:a", "aac", "-b:a", "192k"], encoded);
+            "-map", "0:a:0", "-af", "asettb=1/sr,asetpts=N", "-c:a", "aac", "-b:a", "192k"], encoded);
           reference = encoded;
           if (map.stereo) {
             inputs.push(binding(encoded));
@@ -194,9 +194,11 @@ async function verifyAudioValueMap(request, map, directory, tools) {
       const sourceAudio = inspectStreams(request.sourceFile, tools.ffprobe).filter(stream => stream.type === "audio")[map.sourceIndex];
       const rawLayout = sourceChannelLayout(sourceAudio, Number(sourceAudio?.channels));
       const aacLayout = aacEncodeChannelLayout(rawLayout);
-      const layoutFilter = aacLayout && aacLayout !== rawLayout ? ["-af", `channelmap=channel_layout=${aacLayout}`] : [];
+      const layoutFilter = aacLayout && aacLayout !== rawLayout
+        ? `channelmap=channel_layout=${aacLayout},asettb=1/sr,asetpts=N`
+        : "asettb=1/sr,asetpts=N";
       prepareReference(tools.ffmpeg, ["-v", "error", "-nostdin", "-n", "-i", request.sourceFile,
-        "-map", `0:a:${map.sourceIndex}`, ...layoutFilter, "-c:a", "aac", "-b:a", "192k"], reference);
+        "-map", `0:a:${map.sourceIndex}`, "-af", layoutFilter, "-c:a", "aac", "-b:a", "192k"], reference);
       evidence.reference = { source: fileDigest(request.sourceFile), output: fileDigest(reference), codec: "aac", bitrate: "192k" };
       referenceIndex = 0;
     }

@@ -4,11 +4,11 @@
 
 <br/>
 
-[![Latest Release](https://img.shields.io/badge/release-v1.2.26-10b981?style=for-the-badge&logo=github)](release-notes/1.2.26.md)
+[![Latest Release](https://img.shields.io/badge/release-v1.2.27-10b981?style=for-the-badge&logo=github)](release-notes/1.2.27.md)
 [![CPU Parity](https://img.shields.io/badge/CPU%20parity-100%25%20exact-059669?style=for-the-badge)](#performance)
 [![Speed vs CPU](https://img.shields.io/badge/speed-5.1--5.7x%20vs%20CPU-06b6d4?style=for-the-badge&logo=nvidia&logoColor=white)](#performance)
 [![CUDA Layouts](https://img.shields.io/badge/CUDA-2ch%20%E2%80%A2%205.1%20%E2%80%A2%206.1%20%E2%80%A2%207.1-76b900?style=for-the-badge)](#whats-inside)
-[![Media Pipeline Helper](https://img.shields.io/badge/Media%20Helper-v0.1.12-8b5cf6?style=for-the-badge)](#media-pipeline-helper-optional-3-node-integrity-pipeline)
+[![Media Pipeline Helper](https://img.shields.io/badge/Media%20Helper-v0.1.13-8b5cf6?style=for-the-badge)](#media-pipeline-helper-optional-3-node-integrity-pipeline)
 
 <p>
   <a href="#whats-inside"><b>Features</b></a> ·
@@ -34,7 +34,7 @@ Move FFmpeg EBU R128 `loudnorm` audio normalization onto **NVIDIA CUDA GPUs** in
 ![GPU Normalize Audio & Media Pipeline Helper Feature Overview](pictures/features-showcase.svg)
 
 > [!TIP]
-> **What's new in `v1.2.26` (`Media Pipeline Helper 0.1.12`):** Consolidates persistent state under one root with full retired sidecar pruning (`7d` TTL + `--drain-retired`, protecting active jobs & resumable `.finished` checkpoints), moves `.opx-cache-space` into `/tmp` to eliminate Tdarr cache warnings, raises valid MP4 audio `stts`/`ctts`/duration-run bounds to `1,000,000` (fixing long jittered broadcasts), and shifts negative-start TrueHD / MKV streams + chapters uniformly into `>= 0` ticks with exact relative sync. See [release-notes/1.2.26.md](release-notes/1.2.26.md).
+> **What's new in `v1.2.27` (`Media Pipeline Helper 0.1.13`):** Eliminates IEEE-754 AAC `stts` truncation via exact `asettb=1/sr,asetpts=N` + odd-512 non-AAC→AAC EOF verification, supports Blu-ray DTS XXCh single terminal EOF channel frames & fail-closed self-identity verification, handles sustained coarse-tick AC3 MKV stretch and 23-byte in-band HEVC MKV `+nofillin` copy evidence, prevents MP4 `tmcd` regeneration via `-write_tmcd 0`, safely reclaims stale empty completed folders, and isolates per-attempt verification stdout against tiered-cache eviction races. See [release-notes/1.2.27.md](release-notes/1.2.27.md).
 
 ---
 
@@ -122,14 +122,14 @@ Stop Tdarr before replacing a version used by active jobs. The installer require
 
 <br/>
 
-1. Download `GPU_normalize_audio_tdarr-1.2.26.zip` from [GitHub Releases](https://github.com/CurlyFlow/GPU_normalizer_Tdarr/releases/tag/v1.2.26).
+1. Download `GPU_normalize_audio_tdarr-1.2.27.zip` from [GitHub Releases](https://github.com/CurlyFlow/GPU_normalizer_Tdarr/releases/tag/v1.2.27).
 2. Extract it into your Tdarr plugins directory **keeping the version folder** (do not flatten):
 
    ```text
-   FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.26/index.js
+   FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.27/index.js
    ```
 3. In Tdarr WebUI click **Sync Plugins** (or restart Tdarr Server/Node) and select **GPU Normalize Audio** under **Local** Flow Plugins.
-4. *(Optional 3-Node Pipeline)* The 1-command installer above also installs the **Media Pipeline Helper** its release was proven with. For a manual install, copy it from the release archive: `FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/0.1.12/`. The [helper source](src/mediaPipelineHelper/) alone cannot run as a plugin — its built package includes generated `index.js`, shared JS modules, and runtime lock/mux binaries. Install matching packages on the server and every node.
+4. *(Optional 3-Node Pipeline)* The 1-command installer above also installs the **Media Pipeline Helper** its release was proven with. For a manual install, copy it from the release archive: `FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/0.1.13/`. The [helper source](src/mediaPipelineHelper/) alone cannot run as a plugin — its built package includes generated `index.js`, shared JS modules, and runtime lock/mux binaries. Install matching packages on the server and every node.
 
 </details>
 
@@ -258,7 +258,7 @@ It enrolls only publications whose terminal processing evidence verifies and rep
 
 ## Architecture
 
-Active source for both public plugins lives under [`src/`](src/); immutable release snapshots live under [`FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/`](FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.26/) and [`FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/`](FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/0.1.12/) (older `<= 1.2.8` releases remain available via Git tags and GitHub Releases).
+Active source for both public plugins lives under [`src/`](src/); immutable release snapshots live under [`FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/`](FlowPlugins/LocalFlowPlugins/audio/gpuNormalizeAudio/1.2.27/) and [`FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/`](FlowPlugins/LocalFlowPlugins/video/mediaPipelineHelper/0.1.13/) (older `<= 1.2.8` releases remain available via Git tags and GitHub Releases).
 
 | Layer | Path | What It Owns |
 | --- | --- | --- |
@@ -272,10 +272,10 @@ Active source for both public plugins lives under [`src/`](src/); immutable rele
 
 ## Release History
 
-Use **`1.2.26`** for the latest normalizer (standalone or wrapped with bundled **`Media Pipeline Helper 0.1.12`**): 1-folder state consolidation with full retired sidecar pruning (`7d` TTL + `--drain-retired`), `.opx-cache-space` moved to `/tmp`, `1,000,000`-entry MP4 audio `stts`/`ctts` duration-table support, and uniform positive shifting + chapter shifting for negative-start TrueHD / MKV streams — building on `1.2.25` DRM `enca`/`encs` stream dropping, direct Arr rejection blocklisting, and staging fake-folder guard, `1.2.24` single-hop MKV→MP4 promotion and `media-original-retirement.v3`, `1.2.23` fail-loudly Arr handoff and storm-safe sweeps, `1.2.22` clock/pause/cache tolerance, `1.2.21` in-place change protection, `1.2.20` complete legacy & Radarr v5+ retirement, `1.2.19` reboot-resilient `st_dev` handling, `1.2.18` finish-only **`In-Place Rejection Action`**, and `1.2.16` atomic in-place replacement (zero `Replace Original File` dependency), at `1.2.13` speed with exact `100%` CPU parity ([release notes](release-notes/1.2.26.md)).
+Use **`1.2.27`** for the latest normalizer (standalone or wrapped with bundled **`Media Pipeline Helper 0.1.13`**): exact `asettb=1/sr,asetpts=N` AAC framing without IEEE-754 `stts` truncation + odd-512 non-AAC→AAC EOF verification, Blu-ray DTS XXCh single terminal EOF channel frames & fail-closed self-identity short-circuit, sustained coarse-tick MKV stretch segmentation, 23-byte in-band HEVC `+nofillin` copy evidence, MP4 `-write_tmcd 0`, canonical empty-destination directory cleanup, and cache-eviction retry-path isolation — building on `1.2.26` 1-folder state consolidation, `1,000,000`-entry MP4 audio `stts`/`ctts` bounds, and negative-start TrueHD / MKV uniform shifting, `1.2.25` DRM `enca`/`encs` stream dropping and direct Arr rejection blocklisting, `1.2.24` single-hop MKV→MP4 promotion and `media-original-retirement.v3`, `1.2.23` fail-loudly Arr handoff and storm-safe sweeps, `1.2.22` clock/pause/cache tolerance, `1.2.21` in-place change protection, `1.2.20` complete legacy & Radarr v5+ retirement, `1.2.19` reboot-resilient `st_dev` handling, `1.2.18` finish-only **`In-Place Rejection Action`**, and `1.2.16` atomic in-place replacement (zero `Replace Original File` dependency), at `1.2.13` speed with exact `100%` CPU parity ([release notes](release-notes/1.2.27.md)).
 
 <details>
-<summary><b>Version &amp; Benchmark History (1.2.26 → 0.0.x)</b></summary>
+<summary><b>Version &amp; Benchmark History (1.2.27 → 0.0.x)</b></summary>
 
 <br/>
 
@@ -283,7 +283,8 @@ Use **`1.2.26`** for the latest normalizer (standalone or wrapped with bundled *
 
 | Version | 10 min GPU | 30 min GPU | Summary |
 | --- | ---: | ---: | --- |
-| **`1.2.26`** | not measured | not measured | Bundled `Media Pipeline Helper 0.1.12`: 1-folder state consolidation with full retired sidecar pruning (`7d` TTL + `--drain-retired`), `.opx-cache-space` moved to `/tmp`, `1,000,000`-entry MP4 audio `stts`/`ctts` duration-table support (JS + native C), and uniform positive shifting + chapter shifting for negative-start TrueHD / MKV streams ([notes](release-notes/1.2.26.md)). |
+| **`1.2.27`** | not measured | not measured | Bundled `Media Pipeline Helper 0.1.13`: exact `asettb=1/sr,asetpts=N` AAC framing + odd-512 non-AAC→AAC EOF verification, Blu-ray DTS XXCh single EOF channel frame & fail-closed self-identity verification, sustained coarse-tick MKV stretch segmentation, in-band HEVC `+nofillin` copy evidence, MP4 `-write_tmcd 0`, canonical empty-destination cleanup, and cache-eviction retry-path isolation ([notes](release-notes/1.2.27.md)). |
+| `1.2.26` | not measured | not measured | Bundled `Media Pipeline Helper 0.1.12`: 1-folder state consolidation with full retired sidecar pruning (`7d` TTL + `--drain-retired`), `.opx-cache-space` moved to `/tmp`, `1,000,000`-entry MP4 audio `stts`/`ctts` duration-table support (JS + native C), and uniform positive shifting + chapter shifting for negative-start TrueHD / MKV streams ([notes](release-notes/1.2.26.md)). |
 | `1.2.25` | not measured | not measured | Bundled `Media Pipeline Helper 0.1.11`: DRM `enca`/`encs` track dropping (fail-closed on `encv`), direct Arr queue blocklist + auto-regrab for local & `notQualityUpgrade` rejections without `.history-registration`, bounded Arr-verified staging fake-folder guard, `120s` `manualimport` + scaled season-pack poll timeouts, `/api/v3/parse` retirement backfill, and normalizer/helper domain refactors ([notes](release-notes/1.2.25.md)). |
 | `1.2.24` | not measured | not measured | Bundled `Media Pipeline Helper 0.1.10`: single-hop MKV→MP4 promotion, `-sub_charenc:s CP1252` fallback + failed-extraction rollback, MP4 inter-chapter gap bridging + `1 ms` Matroska chapter rounding, benign `mpeg2video` notice admission, `64 MiB` Arr catalog reads, streaming SHA-256 + `media-original-retirement.v3` with 30d pruning, and exact chapter/Arr failure diagnostics ([notes](release-notes/1.2.24.md)). |
 | `1.2.23` | not measured | not measured | Bundled `Media Pipeline Helper 0.1.9`: fail-loudly Arr handoff verification, multi-episode Sonarr season-pack recovery, `3 MiB` sampled original retirement (`media-original-retirement.v2`), throttled storm-safe sweeps (single-flight lock, `25`-ticket cap, exponential backoff, Arr circuit breaker, `no-retention-dir` skip), fail-closed `sweep-idle`, and reduced Arr polling load ([notes](release-notes/1.2.23.md)). |

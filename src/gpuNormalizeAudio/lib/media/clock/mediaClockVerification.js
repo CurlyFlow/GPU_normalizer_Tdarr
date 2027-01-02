@@ -85,8 +85,9 @@ async function prewarmClockEvidence(spec, evidenceCache, extraFramehashes = []) 
     const srcStream = sourceVideos[map.sourceIndex];
     const candStream = candidateVideos[map.candidateIndex];
     if (srcStream) enqueueFramehash(sourceFile, `0:v:${map.sourceIndex}`,
-      videoCopyMode(sourceFile, srcStream, candStream), [`0:${srcStream.index}`]);
-    if (candStream) enqueueFramehash(candidateFile, `0:v:${map.candidateIndex}`, "copy", [`0:${candStream.index}`]);
+      videoCopyMode(sourceFile, srcStream), [`0:${srcStream.index}`]);
+    if (candStream) enqueueFramehash(candidateFile, `0:v:${map.candidateIndex}`,
+      videoCopyMode(candidateFile, candStream), [`0:${candStream.index}`]);
   }
   for (const extra of extraFramehashes) {
     enqueueFramehash(extra.file, extra.selector, extra.codec || "copy", extra.aliases || []);
@@ -251,6 +252,12 @@ function verifyMappedAudioClocks({ sourceFile, candidateFile, sourceStreams, can
       const sourceTimeline = probeAudioTimeline(sourceFile, map.sourceIndex, source, ffprobePath, directory, sourceTick, evidenceCache);
       const candidateTick = map.compareSamples && sourceTimeline.coarseTick ? sourceTimeline.coarseTick : null;
       const candidateTimeline = probeAudioTimeline(candidateFile, map.candidateIndex, candidate, ffprobePath, directory, candidateTick, evidenceCache);
+      if (map.compareSamples) {
+        assert.deepEqual(candidateTimeline.channelTransitions || null, sourceTimeline.channelTransitions || null,
+          "Decoded audio channel count changed");
+      } else {
+        assert.equal(candidateTimeline.channelTransitions || null, null, "Decoded audio channel count changed");
+      }
       const eofEntry = eofContext?.streams?.[map.candidateIndex];
       let timeline;
       if (usesNormalizedEof(eofEntry, sourceTimeline)) {
@@ -288,12 +295,13 @@ function verifyVideoClocks({ sourceFile, candidateFile, sourceStreams, candidate
     try {
       const srcStream = sourceVideos[map.sourceIndex], candStream = candidateVideos[index];
       const hevc = srcStream?.codec_name === "hevc" && candStream?.codec_name === "hevc";
-      const mode = videoCopyMode(sourceFile, srcStream, candStream);
-      const inBand = mode === "copy-inband-hevc";
+      const srcMode = videoCopyMode(sourceFile, srcStream);
+      const candMode = videoCopyMode(candidateFile, candStream);
+      const inBand = srcMode === "copy-inband-hevc" && candStream?.codec_name === "hevc" && candStream.codec_tag_string === "hvc1";
       if (inBand) verifyInBandConfiguration(sourceFile, map.sourceIndex, candidateFile, index, ffprobePath, ffmpegPath);
       const packets = promotedVideoPackets(sourceFile, candidateFile, map.sourceIndex, index,
-        framehash(sourceFile, `0:v:${map.sourceIndex}`, mode, ffmpegPath, directory, null, evidenceCache),
-        framehash(candidateFile, `0:v:${index}`, "copy", ffmpegPath, directory, null, evidenceCache));
+        framehash(sourceFile, `0:v:${map.sourceIndex}`, srcMode, ffmpegPath, directory, null, evidenceCache),
+        framehash(candidateFile, `0:v:${index}`, candMode, ffmpegPath, directory, null, evidenceCache));
       const { offset: shift, count: accessUnits } = videoEvidence(packets.source, packets.output, true,
         hevc ? { allowEquivalentExtradata: () => inBand || equivalentHevcExtradata(sourceFile, map.sourceIndex, candidateFile, index, ffprobePath) } : {});
       if (inBand) {

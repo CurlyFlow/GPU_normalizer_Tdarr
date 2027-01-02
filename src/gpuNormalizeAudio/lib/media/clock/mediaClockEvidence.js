@@ -218,6 +218,27 @@ function createAudioTimelineAccumulator(rate, tick = null) {
   let previousStart = null;
   let hasBackwardPts = false;
   let hasBackwardStart = false;
+  let anchorDriftFrames = 0;
+  let lastAlignedDrift = null;
+  const withinTicks = (diff, maxTicks) => {
+    const absNum = diff.numerator < 0n ? -diff.numerator : diff.numerator;
+    return absNum * coarseTick.denominator <= maxTicks * coarseTick.numerator * diff.denominator;
+  };
+  const projectEnd = (anchor, totalSamples) => ({
+    numerator: anchor.start.numerator * BigInt(rate) + (totalSamples - anchor.samples) * anchor.start.denominator,
+    denominator: anchor.start.denominator * BigInt(rate),
+  });
+  const smallerAbs = (left, right) => {
+    const lNum = left.numerator < 0n ? -left.numerator : left.numerator;
+    const rNum = right.numerator < 0n ? -right.numerator : right.numerator;
+    return lNum * right.denominator < rNum * left.denominator;
+  };
+  const recordSegment = (segSamples, segStart, stepDelta) => {
+    assert.ok(segments.length < 100000, 'Too many audio discontinuities');
+    segments.push({ samples: segSamples, start: segStart });
+    if (stepDelta && stepDelta.numerator < 0n) hasBackwardPts = true;
+    else if (stepDelta && stepDelta.numerator > 0n) positiveGaps.push({ samples: segSamples, start: segStart, delta: stepDelta });
+  };
   return {
     push({ start: rawStart, frameSamples }) {
       assert.ok(typeof frameSamples === 'bigint' && frameSamples > 0n, 'Invalid decoded audio frame size');
@@ -234,40 +255,43 @@ function createAudioTimelineAccumulator(rate, tick = null) {
         hasBackwardStart = true;
       }
       let continuous = false;
-      let gapDelta = null;
+      let stepDelta = null;
       if (previousEnd !== null) {
         const delta = subtract(start, previousEnd);
+        stepDelta = delta;
         if (!coarseTick) {
           continuous = delta.numerator === 0n;
         } else {
-          const withinCoarse = (diff) => {
-            const absNum = diff.numerator < 0n ? -diff.numerator : diff.numerator;
-            return absNum * coarseTick.denominator <= 2n * coarseTick.numerator * diff.denominator;
-          };
+          const anchor = segments[segments.length - 1];
+          const anchorDelta = subtract(start, projectEnd(anchor, samples));
+          const withinAnchor1 = withinTicks(anchorDelta, 1n);
+          anchorDriftFrames = withinAnchor1 ? 0 : anchorDriftFrames + 1;
           // Coarse container timebases (e.g. Matroska 1/1000s) quantize frame PTS
-          // onto `coarseTick` and may step by 1 tick for PAL/NTSC sync; Matroska
-          // FLAC lacing also accumulates sub-tick truncation across a lace before
-          // snapping back onto the segment's linear clock. Real drops/cuts/overlaps
-          // (> 2 ticks from both previousEnd and segment anchor) remain discontinuities.
-          continuous = withinCoarse(delta);
-          if (!continuous) {
-            const anchor = segments[segments.length - 1];
-            const expected = {
-              numerator: anchor.start.numerator * BigInt(rate) + (samples - anchor.samples) * anchor.start.denominator,
-              denominator: anchor.start.denominator * BigInt(rate),
-            };
-            continuous = withinCoarse(subtract(start, expected));
+          // onto `coarseTick`; Matroska lacing (<= 8 frames) can accumulate sub-tick
+          // truncation before snapping back onto the segment's linear clock. Sustained
+          // drift (> 1 tick from anchor past a lace window, at EOF, or > 8 ticks) is
+          // a real timeline stretch/slip and opens a new segment so clock transport
+          // keeps every frame and EOF within 1 tick of the original.
+          if (withinTicks(delta, 2n)) {
+            const aligned = samples % 1024n === 0n && (start.numerator * BigInt(rate)) % start.denominator === 0n;
+            const sustainedDrift = anchorDriftFrames > 16 && aligned;
+            continuous = withinAnchor1 || (withinTicks(anchorDelta, 8n) && !sustainedDrift);
+            if (!continuous) stepDelta = anchorDelta;
+            else if (anchorDelta.numerator === 0n) lastAlignedDrift = null;
+            else if (aligned) lastAlignedDrift = { samples, start, delta: anchorDelta };
+          } else {
+            continuous = withinTicks(anchorDelta, 2n);
+            if (continuous) {
+              anchorDriftFrames = 0;
+              lastAlignedDrift = null;
+            }
           }
-        }
-        if (!continuous) {
-          if (delta.numerator < 0n) hasBackwardPts = true;
-          else if (delta.numerator > 0n) gapDelta = delta;
         }
       }
       if (!continuous) {
-        assert.ok(segments.length < 100000, 'Too many audio discontinuities');
-        segments.push({ samples, start });
-        if (gapDelta) positiveGaps.push({ samples, start, delta: gapDelta });
+        anchorDriftFrames = 0;
+        lastAlignedDrift = null;
+        recordSegment(samples, start, stepDelta);
       }
       previousStart = start;
       previousEnd = { numerator: start.numerator * BigInt(rate) + frameSamples * start.denominator,
@@ -276,6 +300,14 @@ function createAudioTimelineAccumulator(rate, tick = null) {
     },
     finish() {
       assert.ok(samples > 0n, 'Missing decoded audio frames');
+      if (coarseTick && hasBackwardPts && anchorDriftFrames > 0 && lastAlignedDrift) {
+        const anchor = segments[segments.length - 1];
+        if (lastAlignedDrift.samples > anchor.samples
+            && smallerAbs(subtract(previousEnd, projectEnd(lastAlignedDrift, samples)),
+              subtract(previousEnd, projectEnd(anchor, samples)))) {
+          recordSegment(lastAlignedDrift.samples, lastAlignedDrift.start, lastAlignedDrift.delta);
+        }
+      }
       const result = coarseTick ? { samples, segments, rate, coarseTick } : { samples, segments, rate };
       if (hasBackwardPts) result.hasBackwardPts = true;
       if (hasBackwardStart) result.hasBackwardStart = true;

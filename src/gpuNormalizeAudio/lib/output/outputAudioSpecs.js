@@ -29,9 +29,12 @@ function pushAudioCodec(args, audioIdx, { container, stream, audioBitrate }) {
   if (shouldEncodeCopiedAudioForMp4(container, stream)) {
     const rawLayout = sourceChannelLayout(stream, primaryAudioChannels(stream, 0));
     const targetLayout = aacEncodeChannelLayout(rawLayout);
-    if (targetLayout && targetLayout !== rawLayout) {
-      args.push(`-filter:a:${audioIdx}`, `channelmap=channel_layout=${targetLayout}`);
-    }
+    // Set exact link timebase 1/SR and integer sample PTS N (avoids IEEE-754 truncation in N/SR/TB)
+    // so FFmpeg's AAC encoder emits uniform 1024-sample stts on coarse MKVs.
+    const filter = targetLayout && targetLayout !== rawLayout
+      ? `channelmap=channel_layout=${targetLayout},asettb=1/sr,asetpts=N`
+      : "asettb=1/sr,asetpts=N";
+    args.push(`-filter:a:${audioIdx}`, filter);
     pushAacEncodeArgs(args, audioIdx, audioBitrate);
     return;
   }

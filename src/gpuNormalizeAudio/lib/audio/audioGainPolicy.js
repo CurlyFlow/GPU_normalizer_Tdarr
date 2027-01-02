@@ -12,7 +12,7 @@ function gainSkippedStereoCommand(args, plan, audioBitrate) {
       || String(audioBitrate).toLowerCase() !== "192k") throw Error("Invalid gain-skipped stereo plan");
   return renderShellCommand([args.ffmpegPath, "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
     "-i", plan.sourceInput, "-map", `0:a:${plan.sourceAudioIdx}`, "-vn", "-sn", "-dn",
-    "-af", "aformat=sample_fmts=dbl:sample_rates=192000:channel_layouts=stereo",
+    "-af", "aformat=sample_fmts=dbl:sample_rates=192000:channel_layouts=stereo,asettb=1/sr,asetpts=N",
     "-c:a", "aac", "-b:a", audioBitrate, ...privateAacMovieArgs(plan.normalizedAudio), plan.normalizedAudio]);
 }
 

@@ -88,6 +88,13 @@ function validateRequest(request, { allowVerifiedTransport = false } = {}) {
   });
 }
 
+function allowSelfIdentity(request, value, sourceIndex, candidateIndex) {
+  return request.sourceFile === request.candidateFile && sourceIndex === candidateIndex
+    && !Object.hasOwn(request, "eofContext") && !Object.hasOwn(request, "sourceClockTick")
+    && !Object.hasOwn(request, "verifiedTransport")
+    && value.common_offset?.numerator === "0" && value.common_offset?.denominator === "1";
+}
+
 function validateReceipt(value, request) {
   if (value.schema !== SCHEMA || value.scope !== SCOPE || !Array.isArray(value.errors) || !Array.isArray(value.clockErrors)
       || !["pass", "held"].includes(value.status) || (value.status === "pass") !== (value.errors.length === 0)
@@ -98,7 +105,8 @@ function validateReceipt(value, request) {
       || !Array.isArray(value.videos) || value.videos.length !== videoMap.length) throw Error("Incomplete copied video proof");
   value.videos.forEach((video, index) => {
     if (video.index !== index || video.source_index !== videoMap[index].sourceIndex || !["pass", "fail"].includes(video.status)
-        || (video.status !== "pass" && value.status === "pass")) throw Error("Invalid copied video proof");
+        || (video.status !== "pass" && value.status === "pass")
+        || (video.selfIdentity === true && !allowSelfIdentity(request, value, video.source_index, video.index))) throw Error("Invalid copied video proof");
   });
   if (!Array.isArray(value.audio) || value.audio.length !== request.audioMap.length) throw Error("Incomplete audio clock proof");
   request.audioMap.forEach((map, index) => {
@@ -108,7 +116,8 @@ function validateReceipt(value, request) {
         || !Number.isSafeInteger(resolved.rate) || resolved.rate < 1 || resolved.rate > 1000000
         || (map.rate !== null && resolved.rate !== map.rate)) throw Error("Invalid resolved mapping");
     if (clock.map_id !== map.id || !["pass", "fail"].includes(clock.status)
-        || (clock.status !== "pass" && value.status === "pass")) throw Error("Invalid audio clock proof");
+        || (clock.status !== "pass" && value.status === "pass")
+        || (clock.selfIdentity === true && !allowSelfIdentity(request, value, map.sourceIndex, map.candidateIndex))) throw Error("Invalid audio clock proof");
   });
   const files = [...new Set([request.sourceFile, request.candidateFile])];
   if (!Array.isArray(value.inputs) || value.inputs.length !== files.length || files.some(file => {
@@ -125,6 +134,13 @@ function validateReceipt(value, request) {
         || (item.status === "pass") !== (item.errors.length === 0)
         || (item.status !== "pass" && value.status === "pass")) throw Error("Invalid copied audio verdict");
     if (item.status !== "pass") continue;
+    if (item.selfIdentity === true) {
+      const map = request.audioMap.find(entry => entry.id === item.map_id);
+      if (!map || !allowSelfIdentity(request, value, map.sourceIndex, map.candidateIndex)) {
+        throw Error("Invalid self-identity copied audio verdict");
+      }
+      continue;
+    }
     if (item.packetCopyFallback === true) {
       if (!Number.isSafeInteger(item.packets) || item.packets < 1) throw Error("Invalid copied audio packet fallback");
       continue;

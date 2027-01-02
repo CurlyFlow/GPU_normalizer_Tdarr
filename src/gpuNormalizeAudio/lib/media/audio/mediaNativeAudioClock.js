@@ -71,7 +71,10 @@ function createAudioTimelineParser(expected, overrideTick = null, knownMetadata 
   let metadata = knownMetadata;
   let firstFrameChannels = null;
   let lastFrameChannels = null;
-  let sawNonExpectedChannels = false;
+  let nonExpectedFrames = 0;
+  let lastFrameWasNonExpected = false;
+  let sampleCount = 0n;
+  const channelTransitions = [];
   return {
     pushLine(raw) {
       const line = clockLine(raw);
@@ -96,15 +99,18 @@ function createAudioTimelineParser(expected, overrideTick = null, knownMetadata 
       if (firstFrameChannels === null) {
         firstFrameChannels = frameChannels;
         assert.equal(firstFrameChannels, expectedChannels, "Native audio stream identity changed");
-      } else if (frameChannels !== expectedChannels) {
-        if (knownTerminalChannels === expectedChannels) {
-          assert.equal(frameChannels, expectedChannels, "Decoded audio channel count changed");
-        }
-        sawNonExpectedChannels = true;
+        channelTransitions.push({ samples: 0n, channels: frameChannels });
+      } else if (frameChannels !== lastFrameChannels) {
+        assert.ok(channelTransitions.length < 1000, "Too many audio channel transitions");
+        channelTransitions.push({ samples: sampleCount, channels: frameChannels });
       }
+      const isNonExpected = frameChannels !== expectedChannels;
+      if (isNonExpected) nonExpectedFrames += 1;
+      lastFrameWasNonExpected = isNonExpected;
       lastFrameChannels = frameChannels;
       const samples = nativeInteger(frame.nb_samples, true);
       assert.ok(samples <= 2147483647n, "Invalid AVFrame sample count");
+      sampleCount += samples;
       const start = frame.pts === "N/A" ? null : { numerator: nativeInteger(frame.pts) * baseNum, denominator: baseDen };
       accumulator.push({ start, frameSamples: samples });
     },
@@ -112,10 +118,15 @@ function createAudioTimelineParser(expected, overrideTick = null, knownMetadata 
       assert.equal(streams, 1, "Missing native audio stream metadata");
       const terminalChannels = knownTerminalChannels ?? nativeInteger(metadata.channels, true);
       if (terminalChannels === expectedChannels) {
-        assert.equal(sawNonExpectedChannels, false, "Decoded audio channel count changed");
+        // Allow only an exact stream or a single trailing EOF frame change (e.g. Blu-ray DTS XXCh).
+        assert.ok(nonExpectedFrames === 0 || (nonExpectedFrames === 1 && lastFrameWasNonExpected),
+          "Decoded audio channel count changed");
+      } else {
+        assert.equal(lastFrameChannels, terminalChannels, "Native audio stream identity changed");
       }
-      assert.equal(lastFrameChannels, terminalChannels, "Native audio stream identity changed");
-      return accumulator.finish();
+      const timeline = accumulator.finish();
+      if (channelTransitions.length > 1) timeline.channelTransitions = channelTransitions;
+      return timeline;
     },
   };
 }
@@ -165,15 +176,25 @@ function probeAudioTimeline(file, index, stream, ffprobePath, directory, overrid
 
 function produceAudioTimeline(file, index, stream, ffprobePath, directory, overrideTick) {
   const owned = fs.mkdtempSync(path.join(directory, ".audio-frame-clock-"));
-  const output = path.join(owned, "frames.txt");
+  let attempt = 0;
+  let output = null;
   try {
     const result = repeatRead(() => {
-      const fd = fs.openSync(output, "w", 0o600);
+      const candidate = path.join(owned, `frames-${++attempt}.txt`);
+      const fd = fs.openSync(candidate, "wx", 0o600);
+      let run;
       try {
         // Keep timeout + repeatRead: also called from outputFinalizer via mkvMuxOffsets and mediaOriginalAudioWindow outside verification workers.
-        return spawnSync(ffprobePath, audioProbeArgs(file, index),
-        { stdio: ["ignore", fd, "pipe"], encoding: "utf8", timeout: 900000, maxBuffer: 1024 * 1024 });
+        run = spawnSync(ffprobePath, audioProbeArgs(file, index),
+          { stdio: ["ignore", fd, "pipe"], encoding: "utf8", timeout: 900000, maxBuffer: 1024 * 1024 });
       } finally { fs.closeSync(fd); }
+      if (run.error || run.status !== 0 || unexpectedMediaDiagnostics(run.stderr)) {
+        try { fs.rmSync(candidate, { force: true }); }
+        catch { /* Best-effort failed-attempt cleanup. */ }
+      } else {
+        output = candidate;
+      }
+      return run;
     });
     const unexpected = unexpectedMediaDiagnostics(result.stderr);
     if (result.error || result.status !== 0 || unexpected) {
@@ -282,7 +303,7 @@ function routeMultiAudioLine(raw, byStreamIndex) {
 
 async function probeAudioTimelinesBatchAsync(file, entries, ffprobePath, directory, evidenceCache) {
   if (!evidenceCache?.timelines || entries.length <= 1) {
-    await Promise.all(entries.map(e => probeAudioTimelineAsync(file, e.index, e.stream, ffprobePath, directory, e.tick, evidenceCache)));
+    await Promise.allSettled(entries.map(e => probeAudioTimelineAsync(file, e.index, e.stream, ffprobePath, directory, e.tick, evidenceCache)));
     return;
   }
   const byStreamIndex = new Map();
@@ -293,7 +314,7 @@ async function probeAudioTimelinesBatchAsync(file, entries, ffprobePath, directo
     const streamId = String(entry.stream?.index ?? "");
     const parser = createAudioTimelineParser(entry.stream, entry.tick);
     if (!parser || !/^\d+$/.test(streamId) || byStreamIndex.has(streamId)) {
-      await Promise.all(entries.map(e => probeAudioTimelineAsync(file, e.index, e.stream, ffprobePath, directory, e.tick, evidenceCache)));
+      await Promise.allSettled(entries.map(e => probeAudioTimelineAsync(file, e.index, e.stream, ffprobePath, directory, e.tick, evidenceCache)));
       return;
     }
     const item = { key, parser };
@@ -301,7 +322,7 @@ async function probeAudioTimelinesBatchAsync(file, entries, ffprobePath, directo
     batch.push(item);
   }
   if (batch.length <= 1) {
-    await Promise.all(entries.map(e => probeAudioTimelineAsync(file, e.index, e.stream, ffprobePath, directory, e.tick, evidenceCache)));
+    await Promise.allSettled(entries.map(e => probeAudioTimelineAsync(file, e.index, e.stream, ffprobePath, directory, e.tick, evidenceCache)));
     return;
   }
   try {

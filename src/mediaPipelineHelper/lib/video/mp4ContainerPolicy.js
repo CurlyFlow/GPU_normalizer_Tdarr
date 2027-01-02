@@ -62,9 +62,11 @@ function pushHevcChromaLocationBsfArgs(outputs, stream, videoOrdinal) {
 function pushPlexFinalMp4Flags(outputs) {
   // Place `moov` before `mdat` (`+faststart`) for instant Plex Direct Play start
   // over network/VFS mounts while preserving custom metadata tags and DV/HDR atoms.
+  // Disable automatic `tmcd` data track synthesis when video carries a `timecode` tag.
   outputs.push(
     "-movflags", "+faststart",
     "-movflags", "+use_metadata_tags",
+    "-write_tmcd", "0",
     "-metadata", `media_pipeline_version=${installedHelperVersion()}`,
     "-strict", "-2",
   );

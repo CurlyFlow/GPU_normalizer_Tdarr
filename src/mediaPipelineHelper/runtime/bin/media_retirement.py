@@ -22,7 +22,7 @@ from media_decision_audit import read_decision
 from media_file_observation import is_full_sample, path_metadata, regular_file_descriptor, same_file_metadata
 from media_flow_authority import FlowAuthority, FlowOwnershipError
 from media_history_store import publication_record_digest, verify_committed
-from media_package_transaction import package_namespace, sync_directory
+from media_package_transaction import package_namespace, remove_empty_directory, sync_directory
 from media_private_state import private_json, replace_private, retain_private, state_records
 from media_state_prune import DEFAULT_RETIRED_TTL_SECONDS, prune_retired_state
 from staging_fake_guard import sweep_staging_fake_folders
@@ -495,6 +495,10 @@ def _check_one(request, authority, ticket, read_file, read, clock, *, require_jo
             sync_directory(original.parent)
             retain_private(original.parent.parent / 'retired.json', record)
             replace_private(head, {'state': 'retired', **record}, before_commit=authority.assert_owner)
+            try:
+                remove_empty_directory(checked.output.parent, request['completedRoot'])
+            except OSError:
+                pass
         return 1
     except FlowOwnershipError:
         raise

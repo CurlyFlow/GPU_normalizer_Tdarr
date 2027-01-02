@@ -5,7 +5,7 @@ const path = require("node:path");
 // The benchmark and runtime must prepare the same independent reference input.
 function stereoReferenceRecipe(input, output, sourceAudioIndex, { rebasePositiveStart = false } = {}) {
   const forceMatroska = [".mov", ".mp4"].includes(path.extname(output).toLowerCase());
-  const filter = rebasePositiveStart ? "aformat=channel_layouts=stereo,asetpts=N/SR/TB" : "aformat=channel_layouts=stereo";
+  const filter = rebasePositiveStart ? "aformat=channel_layouts=stereo,asettb=1/sr,asetpts=N" : "aformat=channel_layouts=stereo";
   return {
     recipe: { kind: "stereo-source", sourceAudioIndex, filter,
       rate: 192000, codec: "pcm_f64le", container: forceMatroska ? "matroska" : "auto",
@@ -22,7 +22,7 @@ function singleAudioReferenceRecipe(input, sourceAudioIndex, { rebasePositiveSta
   const avoidNegativeTs = rebasePositiveStart ? "make_zero" : "disabled";
   if (remapChannelLayout) {
     const filter = rebasePositiveStart
-      ? `channelmap=channel_layout=${remapChannelLayout},asetpts=N/SR/TB`
+      ? `channelmap=channel_layout=${remapChannelLayout},asettb=1/sr,asetpts=N`
       : `channelmap=channel_layout=${remapChannelLayout}`;
     // Keep the source filename extension so Tdarr CPU normalizeAudio emits the
     // matching output container (e.g. MP4 elst trimming), while writing lossless

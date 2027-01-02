@@ -93,7 +93,16 @@ function resolveOriginalOrdinal(preparation, source, sourceIndex, stream) {
 }
 
 function isGenuinelyNormalized(map, result) {
-  return normalizesAudio(map) && result.reference.output.file !== result.reference.prepared_input.file;
+  const outFile = result?.reference?.output?.file;
+  return normalizesAudio(map) && Boolean(outFile) && outFile !== result?.reference?.prepared_input?.file;
+}
+
+function qualifiesNormalizedEof(map, result, srcStream, candStream, hasBasis) {
+  if (hasBasis ? isGenuinelyNormalized(map, result) : normalizesAudio(map)) return true;
+  const outFile = result?.reference?.output?.file;
+  return Boolean(srcStream && srcStream.codec_name !== "aac" && candStream?.codec_name === "aac"
+    && (map.kind === "encode"
+      || (map.kind === "normalizeAac" && (!hasBasis || (Boolean(outFile) && outFile === result?.reference?.prepared_input?.file)))));
 }
 
 function originalDecodedSamples(originalWindow) {
@@ -133,12 +142,12 @@ function buildNormalizedEofContext(args, { valueBasis = null, selectionMaps = nu
 
   const streams = selection.maps.map((map, index) => {
     const result = basis ? basis.results[index] : null;
-    if (basis ? !isGenuinelyNormalized(map, result) : !normalizesAudio(map)) {
+    const srcStream = sourceAudio[map.sourceIndex], candStream = candidateAudio[map.candidateIndex];
+    if (!qualifiesNormalizedEof(map, result, srcStream, candStream, Boolean(basis))) {
       return { id: map.id, mode: "strict", sourceIndex: map.sourceIndex,
         candidateIndex: map.candidateIndex, channels: map.channels };
     }
-    if (basis) assert.equal(basis.request.plugin?.sha256, expectedPluginSha256, "Normalized EOF requires pinned CPU plugin");
-    const srcStream = sourceAudio[map.sourceIndex], candStream = candidateAudio[map.candidateIndex];
+    if (basis && normalizesAudio(map)) assert.equal(basis.request.plugin?.sha256, expectedPluginSha256, "Normalized EOF requires pinned CPU plugin");
     assert.ok(srcStream && candStream?.codec_name === "aac" && Number(candStream.channels) === map.channels,
       "Normalized EOF requires mapped AAC candidate output");
     const sourceRate = Number(srcStream.sample_rate), encodedRate = Number(candStream.sample_rate);
@@ -231,7 +240,9 @@ function maybeRetainNormalizedEofContext(args, { valueBasis = null, audioSpecs =
   const maps = basis ? basis.request.maps : approveAudioValueMaps(args, audioValueMaps(args, audioSpecs, outputContract), sourceStreams);
   const normalizedEntries = maps
     .map((map, index) => ({ map, result: basis ? basis.results[index] : null }))
-    .filter(({ map, result }) => (basis ? isGenuinelyNormalized(map, result) : normalizesAudio(map)));
+    .filter(({ map, result }) => qualifiesNormalizedEof(
+      map, result, sourceAudio[map.sourceIndex], candidateAudio[map.candidateIndex], Boolean(basis),
+    ));
   if (!normalizedEntries.length) return null;
   const originalFile = args.variables?.mediaPipeline ? args.originalLibraryFile?._id : sourceFile;
   if (!originalFile || !canonicalPath(originalFile)) return null;
@@ -248,7 +259,6 @@ function maybeRetainNormalizedEofContext(args, { valueBasis = null, audioSpecs =
   let movTracks = null;
   const needsEof = normalizedEntries.some(({ map, result }, index) => {
     const srcStream = sourceAudio[map.sourceIndex], candStream = candidateAudio[map.candidateIndex];
-    const origStream = originalAudio[ordinals[index]];
     if (!srcStream || candStream?.codec_name !== "aac") return false;
     const sourceRate = Number(srcStream.sample_rate), encodedRate = Number(candStream.sample_rate);
     const [windowFile, windowIndex] = preparedOwnsLength(srcStream) ? [sourceFile, map.sourceIndex] : [originalFile, ordinals[index]];
@@ -363,5 +373,5 @@ module.exports = {
   SCHEMA, SCOPE, validateEofBinding, buildNormalizedEofContext, validateNormalizedEofContext,
   retainNormalizedEofContext, maybeRetainNormalizedEofContext, readNormalizedEofContextForWorker,
   assertAudioMapMatchesEofContext, usesNormalizedEof, resolveNormalizedEofCounts,
-  preparedOriginalEnd, verifyNormalizedAacWindow,
+  preparedOriginalEnd, verifyNormalizedAacWindow, isGenuinelyNormalized, qualifiesNormalizedEof,
 };

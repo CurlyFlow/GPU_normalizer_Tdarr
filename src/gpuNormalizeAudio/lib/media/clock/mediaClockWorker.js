@@ -10,7 +10,7 @@ const { verifyClockFiles, createEvidenceCache, prewarmClockEvidence } = require(
 const { verifyCopiedAudio } = require("../audio/mediaCopiedAudio");
 const { moduleEvidence } = require("../audio/mediaReferenceProof");
 const { finishProducer, requireStageProducer } = require("../evidence/mediaStageProducer");
-const { SCHEMA, SCOPE, validateRequest, validateReceipt } = require("./mediaClockProtocol");
+const { SCHEMA, SCOPE, resolveVideoMap, validateRequest, validateReceipt } = require("./mediaClockProtocol");
 const { validateTransportReceipt } = require("../audio/mediaAudioTransportProtocol");
 const { readNormalizedEofContextForWorker, assertAudioMapMatchesEofContext } = require("../audio/mediaAudioEofContext");
 
@@ -49,33 +49,90 @@ async function tryReuseVerifiedTransportClock(request, { audioMap, decoder, prob
   }
 }
 
+function buildSelfIdentityResult(request, sourceStreams, audioMap, identity) {
+  const sourceVideos = sourceStreams.filter(stream => stream.type === "video");
+  const sourceAudio = sourceStreams.filter(stream => stream.type === "audio");
+  let mappedVideos;
+  try {
+    mappedVideos = resolveVideoMap(request.videoMap, sourceVideos.length);
+  } catch {
+    return null;
+  }
+  if (mappedVideos.length !== sourceVideos.length
+      || mappedVideos.some(map => map.sourceIndex !== map.candidateIndex)
+      || (audioMap.length === 0 && mappedVideos.length === 0)
+      || (audioMap.length === 0 && sourceAudio.length > 0)
+      || audioMap.length !== sourceAudio.length) {
+    return null;
+  }
+  for (let index = 0; index < audioMap.length; index++) {
+    const map = audioMap[index];
+    const stream = sourceAudio[map.sourceIndex];
+    if (!stream || map.candidateIndex !== index || map.sourceIndex !== map.candidateIndex
+        || !Number.isSafeInteger(map.rate) || map.rate <= 0 || map.rate !== Number(stream.sample_rate)
+        || map.channels !== Number(stream.channels)
+        || ![4, 8].includes(map.sampleBytes)) {
+      return null;
+    }
+  }
+  return {
+    before: [{ file: request.sourceFile, identity }],
+    clock: {
+      inputs: [{ file: request.sourceFile, identity }],
+      source_video_streams: sourceVideos.length,
+      videoMap: mappedVideos,
+      required_video_streams: mappedVideos.length,
+      videos: mappedVideos.map(map => ({ index: map.candidateIndex, source_index: map.sourceIndex, status: "pass", selfIdentity: true })),
+      audio: audioMap.map(map => ({ map_id: map.id, status: "pass", selfIdentity: true })),
+      common_offset: { numerator: "0", denominator: "1" },
+      errors: [],
+    },
+    clockErrors: [],
+    copiedAudio: audioMap.filter(map => map.compareSamples).map(map => ({
+      map_id: map.id, status: "pass", errors: [], selfIdentity: true,
+    })),
+  };
+}
+
 async function verifyRequest(request) {
   validateRequest(request, { allowVerifiedTransport: true });
   const producer = persistentModuleEvidence(moduleEvidence, module.filename);
   const directory = fs.mkdtempSync(path.join(request.directory, ".media-clock-"));
   const decoder = decoderIdentity(request.ffmpegPath), prober = decoderIdentity(request.ffprobePath);
   const native = decoder.native || decoder;
+  const isSameFile = request.sourceFile === request.candidateFile;
+  const hasEof = Object.hasOwn(request, "eofContext");
+  const hasTick = Object.hasOwn(request, "sourceClockTick");
+  const selfIdentityEligible = isSameFile && !hasEof && !hasTick && !Object.hasOwn(request, "verifiedTransport");
+  const selfBeforeIdentity = selfIdentityEligible ? await fileDigestAsync(request.sourceFile) : null;
   const sourceStreams = inspectStreams(request.sourceFile, (prober.native || prober).executable);
-  const candidateStreams = inspectStreams(request.candidateFile, (prober.native || prober).executable);
+  const candidateStreams = isSameFile
+    ? sourceStreams
+    : inspectStreams(request.candidateFile, (prober.native || prober).executable);
   const candidateAudio = candidateStreams.filter(stream => stream.type === "audio");
   // A clock-only caller may request the observed native rate. This does not
   // establish the intended encoder rate or normalized-value equality.
   const audioMap = request.audioMap.map(map => ({ ...map,
     rate: map.rate === null ? Number(candidateAudio[map.candidateIndex]?.sample_rate) : map.rate }));
-  const hasEof = Object.hasOwn(request, "eofContext");
-  const hasTick = Object.hasOwn(request, "sourceClockTick");
-  const reused = await tryReuseVerifiedTransportClock(request, { audioMap, decoder, prober, hasEof, hasTick });
-  const evidenceCache = createEvidenceCache(directory);
+  const selfIdentity = selfIdentityEligible
+    ? buildSelfIdentityResult(request, sourceStreams, audioMap, selfBeforeIdentity)
+    : null;
+  const reused = selfIdentity ? null : await tryReuseVerifiedTransportClock(request, { audioMap, decoder, prober, hasEof, hasTick });
+  const evidenceCache = selfIdentity ? null : createEvidenceCache(directory);
   let before, clock, clockErrors, copiedAudio;
   try {
-    if (reused) {
+    if (selfIdentity) {
+      ({ before, clock, clockErrors, copiedAudio } = selfIdentity);
+    } else if (reused) {
       before = reused.before;
       clock = reused.clock;
       clockErrors = [];
       copiedAudio = await verifyCopiedAudio({ ...request, audioMap, sourceStreams, candidateStreams, ffmpegPath: native.executable, directory, evidenceCache, allowPacketCopyFastPath: true });
     } else {
       const uniqueFiles = [...new Set([request.sourceFile, request.candidateFile])];
-      const beforePromise = Promise.all(uniqueFiles.map(async file => [file, await fileDigestAsync(file)]));
+      const beforePromise = selfBeforeIdentity
+        ? Promise.resolve([[request.sourceFile, selfBeforeIdentity]])
+        : Promise.all(uniqueFiles.map(async file => [file, await fileDigestAsync(file)]));
       const eofContext = hasEof ? readNormalizedEofContextForWorker(request.eofContext, {
         sourceFile: request.sourceFile, directory: request.directory, decoder, prober, ffprobePath: request.ffprobePath,
       }) : null;
@@ -95,7 +152,7 @@ async function verifyRequest(request) {
       clockErrors = [...clock.errors];
     }
   } finally {
-    evidenceCache.dispose();
+    evidenceCache?.dispose();
   }
   clock.errors.push(...copiedAudio.flatMap(item => item.errors.map(error => `${item.map_id}: ${error}`)));
   if (before.some(input => !clock.inputs.some(actual => actual.file === input.file

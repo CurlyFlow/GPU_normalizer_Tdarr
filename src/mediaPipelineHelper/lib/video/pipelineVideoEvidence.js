@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const { inspectStreams, inspectMedia } = require("../media/evidence/mediaSourceProbe");
-const { framehash } = require("../media/evidence/mediaFrameEvidence");
+const { framehash, videoCopyMode } = require("../media/evidence/mediaFrameEvidence");
 const { copiedVideoShift, transformedPacketShift } = require("../media/clock/mediaClockEvidence");
 const { promotedVideoPackets } = require("../media/container/mediaVideoPresentation");
 const { verifyMappedAudioClocks, equivalentHevcExtradata, createEvidenceCache, prewarmClockEvidence } = require("../media/clock/mediaClockVerification");
@@ -116,8 +116,8 @@ async function verifyVideoStage(request, directory, tools, { initialDigests = nu
         videoProperties(stream, transcoded, containerPromotion, { skipFieldOrder }), "Video native pixels, geometry, color or HDR metadata changed");
       const expectedCodec = transcoded ? "hevc" : stream.codec_name;
       if (actual.codec_name !== expectedCodec) throw Error("Video stage did not produce the intended target codec");
-      const sourcePackets = framehash(request.sourceFile, `0:v:${index}`, "copy", tools.ffmpeg, directory, null, evidenceCache);
-      const candidatePackets = framehash(request.candidateFile, `0:v:${index}`, "copy", tools.ffmpeg, directory, null, evidenceCache);
+      const sourcePackets = framehash(request.sourceFile, `0:v:${index}`, videoCopyMode(request.sourceFile, stream), tools.ffmpeg, directory, null, evidenceCache);
+      const candidatePackets = framehash(request.candidateFile, `0:v:${index}`, videoCopyMode(request.candidateFile, actual), tools.ffmpeg, directory, null, evidenceCache);
       const hevcCopy = !transcoded && stream.codec_name === "hevc" && actual.codec_name === "hevc";
       const packets = transcoded ? null : promotedVideoPackets(request.sourceFile, request.candidateFile,
         index, index, sourcePackets, candidatePackets);

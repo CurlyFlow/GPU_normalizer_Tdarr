@@ -224,7 +224,7 @@ function installedNormalizerVersion() {
 function pushMp4MetadataTagsArgs(args, container) {
   const normalized = String(container || "").toLowerCase();
   if (isMovieContainer(normalized)) {
-    args.push("-movflags", "+use_metadata_tags");
+    args.push("-movflags", "+use_metadata_tags", "-write_tmcd", "0");
   }
   args.push("-metadata", `gpu_normalize_version=${installedNormalizerVersion()}`);
   // FFmpeg movenc.c requires strict_std_compliance <= FF_COMPLIANCE_UNOFFICIAL (-1)

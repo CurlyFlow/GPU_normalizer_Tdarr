@@ -3,7 +3,7 @@
 import copy
 from pathlib import Path
 
-from media_package_transaction import publish_package
+from media_package_transaction import publish_package, remove_empty_directory
 from media_history_store import retain_committed
 from tdarr_media_names import package_identity, process
 
@@ -85,14 +85,19 @@ def publish_finished_media(file, staging_root, completed_root, journal, file_obj
                 or plan['names'].get(file.name) != Path(plan['target']).name):
             raise ValueError('Durable publication plan differs from this workflow')
 
-        if not Path(plan['journal']).exists():
-            assert_evidence_current(file.parent, plan['evidence'])
         def assert_package_owner():
-            lease.assert_owner()
+            if lease.assert_owner() is not True:
+                raise PermissionError('Active job no longer owns the package')
             if (file.parent.exists() and lease.companion_media(file, read_file)
                     != plan['evidence'].get('companionMedia', [])):
                 raise PermissionError('Companion jobs are not settled')
             return True
+
+        journal_path = Path(plan['journal'])
+        if not (journal_path.exists() or journal_path.is_symlink()):
+            assert_package_owner()
+            assert_evidence_current(file.parent, plan['evidence'])
+            remove_empty_directory(Path(plan['destination']), completed_root, exclude=file.parent)
 
         publish_package(file.parent, plan['destination'], plan['journal'], plan['names'],
                         assert_package_owner)
